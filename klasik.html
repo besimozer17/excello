@@ -13,9 +13,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="css/klasik.css?v=37">
-<link rel="stylesheet" href="css/panel.css?v=37">
-<link rel="stylesheet" href="css/blok.css?v=37">
+<link rel="stylesheet" href="css/klasik.css?v=38">
+<link rel="stylesheet" href="css/panel.css?v=38">
+<link rel="stylesheet" href="css/blok.css?v=38">
 </head>
 <body>
 <div id="app">
@@ -43,7 +43,7 @@
     <button id="nameBox" class="namebox" title="Hücreye git">A1</button>
     <button id="btnRecipes" class="fbtn wand" title="Hazır Hesaplar" data-icon="wand"><span class="hide-sm">Hazır Hesap</span></button>
     <button id="btnFx" class="fbtn" title="İşlev sihirbazı"><span class="fx">fx</span></button>
-    <input id="fInput" class="finput" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Değer, =formül ya da komut yazın (ör. list if Adet > 5)">
+    <textarea id="fInput" class="finput" rows="1" wrap="soft" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" aria-label="Formül ve komut çubuğu" title="Enter: onayla / çalıştır · Shift+Enter ya da Alt+Enter: yeni satır" placeholder="Değer, =formül ya da komut yazın (ör. list if Adet > 5)"></textarea>
     <button id="fCancel" class="ic sm fe" aria-label="Vazgeç" data-icon="x"></button>
     <button id="fOk" class="ic sm fe ok" aria-label="Onayla" data-icon="check"></button>
   </div>
@@ -66,18 +66,18 @@
     <div id="stats" class="stats"></div>
   </footer>
 </div>
-<script src="js/formula.js?v=37"></script>
-<script src="js/model.js?v=37"></script>
-<script src="js/cmd.js?v=37"></script>
-<script src="js/ui.js?v=37"></script>
-<script src="js/chart.js?v=37"></script>
-<script src="js/io.js?v=37"></script>
-<script src="js/panel.js?v=37"></script>
-<script src="js/blok.js?v=37"></script>
-<script src="js/ai.js?v=37"></script>
-<script src="js/grid.js?v=37"></script>
-<script src="js/wizard.js?v=37"></script>
-<script src="js/app.js?v=37"></script>
+<script src="js/formula.js?v=38"></script>
+<script src="js/model.js?v=38"></script>
+<script src="js/cmd.js?v=38"></script>
+<script src="js/ui.js?v=38"></script>
+<script src="js/chart.js?v=38"></script>
+<script src="js/io.js?v=38"></script>
+<script src="js/panel.js?v=38"></script>
+<script src="js/blok.js?v=38"></script>
+<script src="js/ai.js?v=38"></script>
+<script src="js/grid.js?v=38"></script>
+<script src="js/wizard.js?v=38"></script>
+<script src="js/app.js?v=38"></script>
 <script>document.querySelectorAll('[data-icon]').forEach(function (e) { e.insertAdjacentHTML('afterbegin', UI.icon(e.dataset.icon)); });</script>
 </body>
 </html>

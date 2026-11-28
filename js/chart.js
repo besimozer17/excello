@@ -25,6 +25,18 @@ function seriesData(model, si, spec) {
     while (values.length < n) values.push(null);
     out.series.push({ name: sr.name || 'Seri ' + (k + 1), values, fmt: y.cells.length ? model.numFmt(y.s, y.cells[0][0], y.cells[0][1]) : null });
   });
+  // gerçek x-y (dağılım; farklı x'li çizgi): her serinin kendi x vektörü SAYISALSA nokta (x, y) olarak çizilir.
+  // Kayıt biçimi aynıdır (series[k].x zaten seri başınadır); eski dosyalar ve kategori türleri (sütun, çubuk, pasta) etkilenmez.
+  const type = spec.type || 'column';
+  if ((type === 'scatter' || type === 'line') && spec.series.every(sr => sr.x)) {
+    const xs = spec.series.map(sr => { const x = vecCells(model, si, sr.x); return { x, vals: x.cells.map(([r, c]) => { const v = model.value(x.s, r, c); return typeof v === 'number' ? v : (v == null || v === '' ? null : NaN); }) }; });
+    const numeric = xs.every(q => q.vals.some(v => v != null) && !q.vals.some(v => v !== null && isNaN(v)));
+    const distinct = new Set(spec.series.map(sr => JSON.stringify(sr.x))).size;
+    if (numeric && (type === 'scatter' || distinct > 1)) {
+      out.xy = true; const c0 = xs[0].x.cells[0]; out.xfmt = c0 ? model.numFmt(xs[0].x.s, c0[0], c0[1]) : null;
+      out.series.forEach((s, k) => { s.xs = xs[k].vals.slice(); while (s.xs.length < n) s.xs.push(null); });
+    }
+  }
   return out;
 }
 function extract(model, si, g, lr) {
@@ -167,6 +179,7 @@ function draw(cv, spec, data, theme) {
     if (type === 'doughnut') { ctx.beginPath(); ctx.arc(cx, cy, rad * 0.55, 0, Math.PI * 2); ctx.fillStyle = th.bg; ctx.fill(); ctx.fillStyle = th.fg; ctx.font = `700 15px ${th.font}`; ctx.textAlign = 'center'; ctx.fillText(short(tot), cx, cy); }
     return;
   }
+  if (data.xy && (type === 'scatter' || type === 'line') && S.every(s => s.xs)) return drawXY(ctx, th, type, S, colors, { L, R, top, B, W, H }, data);
   // eksenler
   const horiz = type === 'bar';
   const stacked = type === 'stacked';
@@ -228,6 +241,29 @@ function draw(cv, spec, data, theme) {
       if (pts.length <= 40) { ctx.fillStyle = th.bg; pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke(); }); }
     });
   }
+}
+// gerçek x-y düzlemi: iki eksen de sayısal; her seri kendi (x, y) noktalarıyla (çizgide x'e göre sıralı)
+function drawXY(ctx, th, type, S, colors, box, data) {
+  let lo = Infinity, hi = -Infinity, xlo = Infinity, xhi = -Infinity;
+  const P = S.map(s => { const pts = []; s.values.forEach((v, i) => { const x = s.xs[i]; if (v == null || x == null) return; pts.push([x, v]); lo = Math.min(lo, v); hi = Math.max(hi, v); xlo = Math.min(xlo, x); xhi = Math.max(xhi, x); }); if (type === 'line') pts.sort((a, b) => a[0] - b[0]); return pts; });
+  if (!isFinite(lo)) { ctx.fillStyle = th.muted; ctx.font = `13px ${th.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('Grafik için sayısal x ve y seçin', box.W / 2, box.H / 2); return; }
+  if (lo === hi) { hi += 1; lo -= 1; } if (xlo === xhi) { xhi += 1; xlo -= 1; }
+  const ys = niceStep(hi - lo, 5); lo = Math.floor(lo / ys) * ys; hi = Math.ceil(hi / ys) * ys;
+  const xs = niceStep(xhi - xlo, Math.max(2, Math.min(7, Math.floor((box.R - box.L) / 70)))); xlo = Math.floor(xlo / xs) * xs; xhi = Math.ceil(xhi / xs) * xs;
+  const yt = [], xt = []; for (let v = lo; v <= hi + ys / 2; v += ys) yt.push(+v.toPrecision(12)); for (let v = xlo; v <= xhi + xs / 2; v += xs) xt.push(+v.toPrecision(12));
+  const xl = v => data.xfmt && X.isDateFormat(data.xfmt) ? X.formatValue(v, data.xfmt) : short(v);
+  ctx.font = `11px ${th.font}`;
+  const tw = Math.max(...yt.map(t => ctx.measureText(short(t)).width));
+  const x0 = box.L + tw + 8, x1 = box.R - Math.max(6, ctx.measureText(xl(xhi)).width / 2 - 8), y0 = box.top + 4, y1 = box.B - 20;
+  const sx = v => x0 + (v - xlo) / (xhi - xlo) * (x1 - x0), sy = v => y1 - (v - lo) / (hi - lo) * (y1 - y0);
+  ctx.strokeStyle = th.grid; ctx.lineWidth = 1; ctx.fillStyle = th.muted;
+  for (const t of yt) { const p = Math.round(sy(t)) + 0.5; ctx.beginPath(); ctx.moveTo(x0, p); ctx.lineTo(x1, p); ctx.stroke(); ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(short(t), x0 - 6, p); }
+  for (const t of xt) { const p = Math.round(sx(t)) + 0.5; ctx.beginPath(); ctx.moveTo(p, y0); ctx.lineTo(p, y1); ctx.stroke(); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(xl(t), p, y1 + 5); }
+  S.forEach((s, j) => {
+    const col = s.color || colors[j % colors.length]; const pts = P[j].map(([x, y]) => [sx(x), sy(y)]); if (!pts.length) return;
+    if (type === 'line') { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.stroke(); if (pts.length <= 40) { ctx.fillStyle = th.bg; pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke(); }); } return; }
+    ctx.fillStyle = col; pts.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill(); });
+  });
 }
 function roundRect(ctx, x, y, w, h, r) { r = Math.max(0, Math.min(r, w / 2, h / 2)); ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 

@@ -133,6 +133,8 @@ html.dark .xp-card-k { background: #0c2a3d; color: #7dd3fc; } html.dark .xp-card
 .xp-hitem.bad .xp-dot { background: #dc2626; }
 .xp-hmain { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .xp-hmain code, .xp-hrow code, .xp-eb-line { font: 12.5px/1.5 Consolas, "Cascadia Mono", ui-monospace, monospace; word-break: break-word; }
+/* geçmiş: uzun / çok satırlı komut kesilmeden, yazıldığı satırlarla gösterilir (çok uzunsa kutu içinde kayar) */
+.xp-hmain code, .xp-hrow code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 15em; overflow: auto; }
 .xp-hmain small { color: var(--muted, #71717a); }
 .xp-hrow { display: block; width: 100%; text-align: left; padding: 6px 8px; margin: 4px 0; border: 1px dashed var(--line-2, #d4d4d8); border-radius: 8px; background: none; color: inherit; cursor: pointer; }
 .xp-lasterr { border: 1px solid #fecaca; background: #fef2f2; color: #7f1d1d; border-radius: 10px; padding: 0 10px 8px; }
@@ -256,14 +258,19 @@ html.dark .xp-prev-tab.on { color: #4ade80; border-bottom-color: #4ade80; }
 .xp-help p { margin: 6px 0 10px; }
 
 /* commandBar (modern görünümde kullanılır) */
-.xp-cbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface, #fff); border-bottom: 1px solid var(--line, #e4e4e7); }
+.xp-cbar { display: flex; align-items: flex-start; gap: 6px; padding: 6px 10px; background: var(--surface, #fff); border-bottom: 1px solid var(--line, #e4e4e7); }
 .xp-namebox { min-width: 60px; height: 34px; padding: 0 10px; border-radius: 8px; border: 0; background: var(--surface-2, #f4f4f5); color: var(--text, #18181b); font: 650 13px var(--font, system-ui); cursor: pointer; font-variant-numeric: tabular-nums; }
 .xp-badgebox { display: contents; }
-.xp-cin { position: relative; flex: 1; min-width: 0; height: 34px; }
-.xp-cinp, .xp-cov { position: absolute; inset: 0; padding: 0 10px; font: 14px/32px Consolas, "Cascadia Mono", ui-monospace, monospace; white-space: pre; border-radius: 8px; letter-spacing: 0; }
-.xp-cinp { width: 100%; border: 1px solid var(--line, #e4e4e7); background: var(--surface, #fff); color: var(--text, #18181b); outline: none; z-index: 1; }
+/* çok satırlı çubuk: girdi (textarea) akışta durur ve yüksekliği JS verir (UI.growField); renkli katman onu birebir örter */
+.xp-cin { position: relative; flex: 1; min-width: 0; min-height: 34px; }
+.xp-cinp, .xp-cov { margin: 0; padding: 6px 10px; font: 14px/20px Consolas, "Cascadia Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; tab-size: 4; border-radius: 8px; letter-spacing: 0; box-sizing: border-box; }
+.xp-cinp { position: relative; display: block; width: 100%; height: 34px; min-height: 34px; resize: none; overflow: hidden; border: 1px solid var(--line, #e4e4e7); background: var(--surface, #fff); color: var(--text, #18181b); outline: none; z-index: 1; scrollbar-width: none; }
+.xp-cinp::-webkit-scrollbar { display: none; }
+.xp-cinp::placeholder { white-space: nowrap; }
 .xp-cinp:focus { border-color: var(--accent, #16a34a); box-shadow: 0 0 0 3px var(--cv-sel, rgba(22,163,74,.12)); }
-.xp-cov { border: 1px solid transparent; overflow: hidden; pointer-events: none; z-index: 2; color: transparent; }
+.xp-cov { position: absolute; inset: 0; border: 1px solid transparent; overflow: hidden; pointer-events: none; z-index: 2; color: transparent; }
+.xp-cbar > .xp-badge, .xp-cbar .xp-badgebox > .xp-badge { align-self: flex-start; margin-top: 6px; }
+.xp-cbar > .xb-tog { align-self: flex-start; margin-top: 4px; }
 .xp-cin.hl .xp-cinp { color: transparent; caret-color: var(--text, #18181b); }
 .xp-cin.hl .xp-cov { color: var(--text, #18181b); }
 .xp-run { color: var(--accent, #16a34a); }
@@ -298,3 +305,11 @@ html.dark .xp-prev-tab.on { color: #4ade80; border-bottom-color: #4ade80; }
 .xp-card-syn { font-style: normal; font-weight: 400; opacity: .65; font-size: 12px; }
 .xp-hint-word { display: block; margin-top: 3px; opacity: .92; white-space: normal; }
 html.dark .xp-how-ex span { background: rgba(96, 165, 250, .16); }
+
+/* görsel ön izlemesi ("Görsel eklensin mi?"; modern görünümde eklemeden önce gösterilir) */
+.xp-picprev-list { display: flex; flex-wrap: wrap; gap: 12px; max-height: 56vh; overflow: auto; }
+.xp-picprev-i { margin: 0; flex: 1 1 200px; max-width: 100%; min-width: 0; border: 1px solid var(--line, #e4e4e7); border-radius: 12px; overflow: hidden; background: var(--surface, #fff); }
+.xp-picprev-i img { display: block; max-width: 100%; max-height: 300px; margin: 0 auto; object-fit: contain; background: var(--surface-2, #f4f4f5); }
+.xp-picprev-i figcaption { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-top: 1px solid var(--line, #e4e4e7); min-width: 0; }
+.xp-picprev-i figcaption b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xp-picprev-i figcaption small { color: var(--muted, #71717a); }

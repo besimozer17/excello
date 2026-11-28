@@ -70,11 +70,12 @@ class Grid {
     const x = this.xOf(c1), y = this.yOf(r1);
     return { x, y, w: this.colX[c2 + 1] - this.colX[c1], h: this.rowY[r2 + 1] - this.rowY[r1] };
   }
-  hit(x, y) {
+  hit(x, y, noPic) {
     this.geo(); const hw = this.hw(), hh = this.hh();
     if (x < hw && y < hh) return { t: 'corner' };
     if (y < hh) { const c = this.colAt(x); const xr = this.xOf(c) + this.cw(c); const xl = this.xOf(c); if (Math.abs(x - xr) < 7) return { t: 'colB', c }; if (Math.abs(x - xl) < 5 && c > 0) return { t: 'colB', c: c - 1 }; return { t: 'col', c }; }
     if (x < hw) { const r = this.rowAt(y); const yb = this.yOf(r) + this.rh(r); if (Math.abs(y - yb) < 6) return { t: 'rowB', r }; return { t: 'row', r }; }
+    if (!noPic) { const ph = this.picHit(x, y); if (ph) return ph; }
     const r = this.rowAt(y), c = this.colAt(x);
     const s = this.app.sel;
     if (s && !this.editing) {
@@ -152,22 +153,6 @@ class Grid {
       const o = info(m.r1, m.c1); ctx.fillStyle = (o.cf && o.cf.bg) || (o.st && o.st.bg) || col.bg; ctx.fillRect(x, y, w - 1, h - 1);
       if (sh.grid !== false) { ctx.strokeStyle = col.grid; ctx.strokeRect(Math.round(x) - 0.5, Math.round(y) - 0.5, Math.round(w), Math.round(h)); }
     }
-    for (const image of sh.images || []) {
-      if (image.row < r0 || image.row > r1 || image.col < c0 || image.col > c1) continue;
-      let img = this.imageCache.get(image.data);
-      if (!img) {
-        img = new Image(); this.imageCache.set(image.data, img);
-        img.onload = () => this.render();
-        img.src = image.data;
-      }
-      if (!img.complete || !img.naturalWidth) continue;
-      const x = this.xOf(image.col), y = this.yOf(image.row), w = image.w ? Math.round(image.w * this.z) : this.cw(image.col), h = image.h ? Math.round(image.h * this.z) : this.rh(image.row);
-      const scale = Math.min((w - 8) / img.naturalWidth, (h - 8) / img.naturalHeight);
-      if (scale <= 0) continue;
-      const iw = img.naturalWidth * scale, ih = img.naturalHeight * scale;
-      ctx.save(); ctx.beginPath(); ctx.rect(x + 2, y + 2, w - 4, h - 4); ctx.clip();
-      ctx.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih); ctx.restore();
-    }
     // 4) kenarlıklar
     for (let r = r0; r <= r1; r++) {
       const h = this.rh(r); if (!h) continue; const y = this.yOf(r);
@@ -219,6 +204,85 @@ class Grid {
         const bx = x - s - 3, by = y + (h - s) / 2; G.XC && rr(ctx, bx, by, s, s, 4); ctx.fill(); ctx.stroke();
         ctx.strokeStyle = active ? '#fff' : col.headFg; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(bx + s * 0.3, by + s * 0.42); ctx.lineTo(bx + s * 0.5, by + s * 0.62); ctx.lineTo(bx + s * 0.7, by + s * 0.42); ctx.stroke(); ctx.lineWidth = 1;
       }
+    }
+    // görseller: hücre içeriğinin üstünde (Excel'deki gibi kayan nesne)
+    this.drawImages(rg);
+  }
+  // ---------- görseller: hücreye bağlı; sürüklenir, köşeden boyutlanır ----------
+  // Model: sh.images[] = { row, col, data, ext, alt?, w?, h?, stretch? }. w / h yoksa görsel bağlı hücreyi doldurur ("hücreye sığdır");
+  // varsa hücrenin sol üst köşesinden başlayan w x h (yakınlaştırmasız piksel) kutuya çizilir. stretch: en-boy oranı serbest (Shift ile boyutlama).
+  picImg(image) {
+    let img = this.imageCache.get(image.data);
+    if (!img) { img = new Image(); this.imageCache.set(image.data, img); img.onload = () => this.render(); img.src = image.data; }
+    return img.complete && img.naturalWidth ? img : null;
+  }
+  picRect(image) {
+    this.geo();
+    if (image.w > 0 && image.h > 0) return { x: this.xOf(image.col), y: this.yOf(image.row), w: Math.max(4, Math.round(image.w * this.z)), h: Math.max(4, Math.round(image.h * this.z)), sized: true };
+    const q = this.cellRect(image.row, image.col); return { x: q.x, y: q.y, w: q.w, h: q.h, sized: false };
+  }
+  // boyutlama sırasında yeni kutu (ekran pikseli): en-boy oranı korunur, Shift ile serbest
+  picNewSize(d) {
+    const bw = d.q0.w, bh = d.q0.h; let w = Math.max(16, bw + d.dx), h = Math.max(16, bh + d.dy);
+    if (!d.shift) { const a = d.aspect || bw / bh; if (Math.abs(d.dx) / bw >= Math.abs(d.dy) / bh) h = w / a; else w = h * a; if (w < 16) { w = 16; h = w / a; } if (h < 16) { h = 16; w = h * a; } }
+    return { w: Math.round(w), h: Math.round(h) };
+  }
+  // sürüklenen görselin bırakılacağı hücre: sol üst köşesine en yakın hücre köşesi
+  picDropCell(d) {
+    const x = Math.max(this.hw() + 1, Math.min(this.W - 2, d.q0.x + d.dx)), y = Math.max(this.hh() + 1, Math.min(this.H - 2, d.q0.y + d.dy));
+    let c = this.colAt(x), r = this.rowAt(y);
+    if (x - this.xOf(c) > this.cw(c) / 2 && c < this.nC - 1) c++;
+    if (y - this.yOf(r) > this.rh(r) / 2 && r < this.nR - 1) r++;
+    return { r, c };
+  }
+  picHit(x, y) {
+    const list = this.sh.images; if (!list || !list.length) return null;
+    const hw = this.hw(), hh = this.hh(), fc = this.fc || 0, fr = this.fr || 0;
+    const pcF = fc > 0 && x < hw + this.colX[fc], prF = fr > 0 && y < hh + this.rowY[fr];
+    const same = im => (im.col < fc) === pcF && (im.row < fr) === prF;
+    const sel = this.app.picSel, tol = isTouchDev() ? 20 : 8;
+    if (sel && list.includes(sel) && same(sel)) { const q = this.picRect(sel); if (Math.abs(x - (q.x + q.w)) <= tol && Math.abs(y - (q.y + q.h)) <= tol) return { t: 'picH', img: sel, r: sel.row, c: sel.col }; }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const im = list[i]; if (!same(im)) continue; const q = this.picRect(im); if (!q.w || !q.h) continue;
+      if (x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h) return { t: 'pic', img: im, r: im.row, c: im.col };
+    }
+    return null;
+  }
+  drawImages(rg) {
+    const list = this.sh.images; if (!list || !list.length) return;
+    const ctx = this.ctx, col = this.col, fr = this.fr || 0, fc = this.fc || 0;
+    const rF = fr > 0 && rg.rows[1] < fr, cF = fc > 0 && rg.cols[1] < fc;
+    const [cx, cy, cw, ch] = rg.clip; const sel = this.app.picSel, d = this.picDrag && this.picDrag.moved ? this.picDrag : null;
+    for (const image of list) {
+      if ((image.row < fr) !== rF || (image.col < fc) !== cF) continue;
+      let q = this.picRect(image); if (!q.w || !q.h) continue;
+      const live = d && d.img === image;
+      if (live) { if (d.t === 'pic') q = { x: d.q0.x + d.dx, y: d.q0.y + d.dy, w: q.w, h: q.h, sized: q.sized }; else { const n = this.picNewSize(d); q = { x: q.x, y: q.y, w: n.w, h: n.h, sized: true }; } }
+      if (q.x > cx + cw || q.y > cy + ch || q.x + q.w < cx || q.y + q.h < cy) continue;
+      const img = this.picImg(image); const pad = q.sized ? 0 : Math.min(4, q.w / 4, q.h / 4);
+      ctx.save(); ctx.beginPath(); ctx.rect(q.x, q.y, q.w, q.h); ctx.clip();
+      if (live && d.t === 'pic') ctx.globalAlpha = 0.75;
+      if (img) {
+        const stretch = live && d.t === 'picH' ? !!d.shift : !!image.stretch;
+        if (stretch && q.sized) ctx.drawImage(img, q.x, q.y, q.w, q.h);
+        else {
+          const scale = Math.min((q.w - pad * 2) / img.naturalWidth, (q.h - pad * 2) / img.naturalHeight);
+          if (scale > 0) { const fw = img.naturalWidth * scale, fh = img.naturalHeight * scale; ctx.drawImage(img, q.x + (q.w - fw) / 2, q.y + (q.h - fh) / 2, fw, fh); }
+        }
+      } else { ctx.fillStyle = col.dark ? '#2c2c31' : '#f1f5f9'; ctx.fillRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); }
+      ctx.restore();
+      if (image === sel) {
+        // seçim çerçevesi + sağ alt köşe tutamacı
+        ctx.save(); ctx.strokeStyle = col.accent; ctx.lineWidth = 1.5; ctx.setLineDash(live ? [5, 4] : []);
+        ctx.strokeRect(Math.round(q.x) + 0.5, Math.round(q.y) + 0.5, Math.round(q.w) - 1, Math.round(q.h) - 1); ctx.setLineDash([]);
+        const t = isTouchDev(), hx = q.x + q.w, hy = q.y + q.h;
+        ctx.fillStyle = col.accent; ctx.strokeStyle = col.bg; ctx.lineWidth = 2; ctx.beginPath();
+        if (t) ctx.arc(hx - 2, hy - 2, 8, 0, 7); else ctx.rect(hx - 9, hy - 9, 10, 10);
+        ctx.fill(); ctx.stroke(); ctx.restore();
+      }
+    }
+    if (d && d.t === 'pic') {   // bırakılacak hücre
+      const t = this.picDropCell(d); if ((t.r < fr) === rF && (t.c < fc) === cF) { const q = this.cellRect(t.r, t.c); ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = col.accent; ctx.lineWidth = 2; ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); ctx.restore(); }
     }
   }
   drawBorders(bd, x, y, w, h) {
@@ -413,7 +477,13 @@ class Grid {
     const sc = this.scroller; let drag = null;
     sc.addEventListener('mousedown', e => {
       if (e.button !== 0 || e.target.closest('.chart')) return;
-      const p = this.local(e); const h = this.hit(p.x, p.y); this.app.closePopups && this.app.closePopups();
+      const p = this.local(e); let h = this.hit(p.x, p.y); this.app.closePopups && this.app.closePopups();
+      if (h.t === 'pic' || h.t === 'picH') {
+        // başvuru seçerken / hücre seçme kipinde / Ctrl ile çoklu seçimde görsel yok sayılır (altındaki hücre seçilir)
+        if ((this.app.pick && this.app.pick.active) || (this.editing && this.canInsertRef()) || e.ctrlKey || e.metaKey || this.app.multiMode) h = this.hit(p.x, p.y, true);
+        else { e.preventDefault(); if (this.editing) this.commitEdit(); this.app.focusGrid(); this.app.selectPic(h.img); drag = this.picDragStart(h, p, e.shiftKey, 4); return; }
+      }
+      if (this.app.picSel) this.app.selectPic(null);
       if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
       const multi = e.ctrlKey || e.metaKey || this.app.multiMode;
       if (h.t === 'col' && !this.app.pick?.active && !this.editing && !multi) { drag = { t: 'colMove', i: h.c, target: h.c, startX: p.x, moved: false }; e.preventDefault(); return; }
@@ -435,13 +505,15 @@ class Grid {
     });
     addEventListener('mousemove', e => {
       const p = this.local(e);
-      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'col' ? 'grab' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
+      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'pic' ? 'move' : h.t === 'picH' ? 'nwse-resize' : h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'col' ? 'grab' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
+      if (drag.t === 'picH') drag.shift = e.shiftKey;
       this.dragMove(drag, p);
     });
     addEventListener('mouseup', e => { if (drag) { const d = drag; drag = null; this.dragEnd(d, e); if (d.multi) { this.app._multiOp = false; this.app.updateStats(); } } });
     sc.addEventListener('dblclick', e => {
       if (e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y);
+      if (h.t === 'pic' || h.t === 'picH') return;
       if (h.t === 'colB') { this.app.autoFit([h.c]); return; }
       if (h.t === 'handle' && !this.editing) { this.app.fillHandleDouble(); return; }
       if (h.t === 'cell') this.startEdit(null, 'edit');
@@ -449,12 +521,24 @@ class Grid {
     sc.addEventListener('contextmenu', e => {
       if (e.target.closest('.chart')) return;
       e.preventDefault(); const p = this.local(e); const h = this.hit(p.x, p.y);
+      if (h.t === 'pic' || h.t === 'picH') { if (this.editing) this.commitEdit(); this.app.selectPic(h.img); this.app.picMenu(e.clientX, e.clientY, h.img); return; }
+      if (this.app.picSel) this.app.selectPic(null);
       if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) this.selectAt(h); }
       this.app.contextMenu(e.clientX, e.clientY, h);
     });
     sc.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); this.app.setZoom(this.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
   }
+  picDragStart(h, p, shift, slop) {
+    const img = this.picImg(h.img);
+    return { t: h.t, img: h.img, x0: p.x, y0: p.y, dx: 0, dy: 0, q0: this.picRect(h.img), moved: false, shift: !!shift, slop: slop || 4, aspect: img ? img.naturalWidth / img.naturalHeight : 0 };
+  }
   dragMove(d, p) {
+    if (d.t === 'pic' || d.t === 'picH') {
+      d.dx = p.x - d.x0; d.dy = p.y - d.y0;
+      if (!d.moved && Math.hypot(d.dx, d.dy) > d.slop) { d.moved = true; this.picDrag = d; this.scroller.style.cursor = d.t === 'pic' ? 'grabbing' : 'nwse-resize'; }
+      if (d.moved) this.render();
+      return;
+    }
     if (d.t === 'colMove') {
       if (!d.moved && Math.abs(p.x - d.startX) > 7) d.moved = true;
       if (d.moved && p.y <= this.hh()) { d.target = this.colAt(Math.max(this.hw() + 1, Math.min(this.W - 1, p.x))); this.scroller.style.cursor = 'grabbing'; }
@@ -477,6 +561,14 @@ class Grid {
     }
   }
   dragEnd(d, e) {
+    if (d.t === 'pic' || d.t === 'picH') {
+      this.picDrag = null; this.scroller.style.cursor = '';
+      if (d.moved) {
+        if (d.t === 'pic') { const t = this.picDropCell(d); this.app.movePic(d.img, t.r, t.c); }
+        else { const n = this.picNewSize(d); this.app.resizePic(d.img, n.w / this.z, n.h / this.z, !!d.shift); }
+      }
+      this.render(); return;
+    }
     if (d.t === 'colMove') {
       this.scroller.style.cursor = '';
       if (d.moved) this.app.moveColumn(d.i, d.target);
@@ -502,10 +594,19 @@ class Grid {
       if (e.target.closest('.chart')) return;
       if (e.touches.length === 2) { if (T && T.timer) clearTimeout(T.timer); const [a, b] = e.touches; T = { mode: 'pinch', d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z0: this.z }; e.preventDefault(); return; }
       if (e.touches.length > 2) return;
-      const p = pt(e.touches[0]); const h = this.hit(p.x, p.y);
+      const p = pt(e.touches[0]); let h = this.hit(p.x, p.y);
+      const pickMode = this.app.pick && this.app.pick.active;
+      if ((h.t === 'pic' || h.t === 'picH') && (pickMode || this.app.selectMode || this.app.multiMode || (this.editing && this.canInsertRef()))) h = this.hit(p.x, p.y, true);
       T = { p0: p, h, t0: Date.now(), mode: null, moved: false };
       this.app.closePopups && this.app.closePopups();
-      const pickMode = this.app.pick && this.app.pick.active;
+      if (h.t === 'pic' || h.t === 'picH') {
+        // görsel: dokun = seç, sürükle = taşı, köşe tutamacı = boyutla, uzun bas = menü
+        e.preventDefault(); if (this.editing) this.commitEdit();
+        this.app.selectPic(h.img); T.mode = 'drag'; T.d = this.picDragStart(h, p, false, 8);
+        T.timer = setTimeout(() => { if (!T || !T.d || T.d.moved || T.mode !== 'drag') return; T.mode = 'piclong'; navigator.vibrate && navigator.vibrate(15); }, 480);
+        return;
+      }
+      if (this.app.picSel) this.app.selectPic(null);
       if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
       if (h.t === 'handle') { T.mode = 'drag'; T.d = { t: 'fill', src: { ...this.app.sel } }; e.preventDefault(); return; }
       if (this.app.multiMode && !pickMode && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
@@ -542,6 +643,7 @@ class Grid {
       if (!T) return; clearTimeout(T.timer);
       const t = T; T = null;
       if (t.mode === 'pinch') { this.app.markGeo(true); return; }
+      if (t.mode === 'piclong') { e.preventDefault(); this.picDrag = null; const r = sc.getBoundingClientRect(); this.app.picMenu(t.p0.x + r.left, t.p0.y + r.top, t.d.img); return; }
       if (t.mode === 'multi') { e.preventDefault(); if (t.d) this.dragEnd(t.d); this.app._multiOp = false; this.app.updateStats(); return; }
       if (t.mode === 'mpending') { e.preventDefault(); if (!t.moved) this.ctrlToggle(t.h); return; }
       if (t.mode === 'mlong') { e.preventDefault(); this.app._multiOp = false; const r = sc.getBoundingClientRect(); this.app.contextMenu(t.p0.x + r.left, t.p0.y + r.top, t.h); return; }
@@ -569,7 +671,7 @@ class Grid {
       }
       this.selectAt(h); lastTap = { t: now, r: h.r, c: h.c };
     }, { passive: false });
-    sc.addEventListener('touchcancel', () => { if (T) clearTimeout(T.timer); T = null; this.app._multiOp = false; });
+    sc.addEventListener('touchcancel', () => { if (T) clearTimeout(T.timer); T = null; this.app._multiOp = false; if (this.picDrag) { this.picDrag = null; this.render(); } });
   }
 
   // ---------- düzenleyici ----------
@@ -586,6 +688,8 @@ class Grid {
     if (e.isComposing) return;
     const k = e.key;
     if (k === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEditAll(); return; }
+    // formül çubuğu çok satırlı: Shift+Enter ve Alt+Enter yeni satır ekler (hücre içi düzenleyicide Shift+Enter yukarı gider)
+    if (k === 'Enter' && el === this.app.fInput && (e.shiftKey || e.altKey) && !e.ctrlKey && !e.metaKey && U.growField) { e.preventDefault(); U.growField.newline(el); return; }
     if (k === 'Enter' && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEdit('down'); return; }
     if (k === 'Enter' && e.shiftKey) { e.preventDefault(); this.commitEdit('up'); return; }
     if (k === 'Enter' && e.altKey) { e.preventDefault(); const a = el.selectionStart; el.value = el.value.slice(0, a) + '\n' + el.value.slice(el.selectionEnd); el.setSelectionRange(a + 1, a + 1); this.syncInputs(el); return; }

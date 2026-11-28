@@ -75,6 +75,60 @@ function imageDataURL(media) {
   return 'data:' + mime + ';base64,' + btoa(binary);
 }
 const isDateNF = nf => X.isDateFormat(nf);
+// gömülü resmin kısa parmak izi (grafik resmi mi, kullanıcının görseli mi ayırmak için; base64 metni üzerinden FNV-1a)
+function imgHash(b64) { b64 = String(b64 || '').replace(/^data:[^,]*,/, ''); let h = 0x811c9dc5; for (let i = 0; i < b64.length; i++) { h ^= b64.charCodeAt(i); h = Math.imul(h, 0x01000193); } return b64.length + ':' + (h >>> 0).toString(36); }
+// görselin özgün (doğal) boyutu: en-boy oranını Excel'e bozmadan yazmak için
+const natCache = new Map();
+function imgNatural(data) {
+  if (natCache.has(data)) return natCache.get(data);
+  const p = new Promise(res => { try { const im = new Image(); im.onload = () => res(im.naturalWidth > 0 && im.naturalHeight > 0 ? { w: im.naturalWidth, h: im.naturalHeight } : null); im.onerror = () => res(null); im.src = data; } catch (e) { res(null); } });
+  if (natCache.size > 200) natCache.clear(); natCache.set(data, p); return p;
+}
+// Uygulamadaki çizimle aynı dikdörtgen (js/grid.js drawImages): kutu = w x h (yoksa bağlı hücre, 4 px pay); stretch değilse
+// görsel kutuya ORANI KORUNARAK sığar ve ortalanır. Dönen: sayfa pikseli { x, y, w, h } — Excel'e bu yazılır (gerilmiş görünmez).
+function imageBox(s, image, nat) {
+  const px = (map, n, def, hid) => { let t = 0; for (let k = 0; k < n; k++) t += hid.has(k) ? 0 : (map[k] || def); return t; };
+  const x0 = px(s.colW, image.col, 88, s.hiddenC), y0 = px(s.rowH, image.row, 26, s.hiddenR);
+  const sized = image.w > 0 && image.h > 0, bw = sized ? image.w : (s.colW[image.col] || 88), bh = sized ? image.h : (s.rowH[image.row] || 26);
+  if ((image.stretch && sized) || !nat) return { x: x0, y: y0, w: bw, h: bh };
+  const pad = sized ? 0 : Math.min(4, bw / 4, bh / 4), k = Math.min((bw - pad * 2) / nat.w, (bh - pad * 2) / nat.h);
+  if (!(k > 0)) return { x: x0, y: y0, w: bw, h: bh };
+  const fw = nat.w * k, fh = nat.h * k; return { x: x0 + (bw - fw) / 2, y: y0 + (bh - fh) / 2, w: fw, h: fh };
+}
+const xmlText = s => String(s).replace(/&(lt|gt|quot|apos|amp|#\d+|#x[0-9a-fA-F]+);/g, (m, k) => k === 'lt' ? '<' : k === 'gt' ? '>' : k === 'quot' ? '"' : k === 'apos' ? "'" : k === 'amp' ? '&' : String.fromCodePoint(k[1] === 'x' ? parseInt(k.slice(2), 16) : +k.slice(1)));
+// Excel, BAŞKA SAYFAYA bakan liste doğrulamasını (lookup … with list) <x14:dataValidations> (extLst) içine yazar; ExcelJS onu okumaz.
+// Küçük zip okuyucu (tarayıcının DecompressionStream'i): sayfa adı → [{ sqref, f, msg }]. Okunamazsa boş döner (zarar yok).
+async function readX14(buf) {
+  const out = new Map();
+  try {
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), td = new TextDecoder();
+    let e = u8.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--; if (e < 0) return out;
+    const n = dv.getUint16(e + 10, true), ents = {}; let p = dv.getUint32(e + 16, true);
+    for (let i = 0; i < n && p + 46 <= u8.length && dv.getUint32(p, true) === 0x02014b50; i++) {
+      const nl = dv.getUint16(p + 28, true); ents[td.decode(u8.subarray(p + 46, p + 46 + nl))] = { m: dv.getUint16(p + 10, true), cs: dv.getUint32(p + 20, true), lo: dv.getUint32(p + 42, true) };
+      p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    const read = async name => {
+      const en = ents[name]; if (!en) return null; const st = en.lo + 30 + dv.getUint16(en.lo + 26, true) + dv.getUint16(en.lo + 28, true), raw = u8.subarray(st, st + en.cs);
+      if (en.m === 0) return td.decode(raw); if (en.m !== 8 || typeof DecompressionStream === 'undefined') return null;
+      return await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    };
+    const attr = (tag, k) => { const m = new RegExp('\\b' + k + '="([^"]*)"').exec(tag); return m ? xmlText(m[1]) : null; };
+    const wbx = await read('xl/workbook.xml'), rels = await read('xl/_rels/workbook.xml.rels'); if (!wbx || !rels) return out;
+    const tgt = {}; for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) tgt[attr(m[0], 'Id')] = attr(m[0], 'Target');
+    for (const m of wbx.matchAll(/<sheet\b[^>]*>/g)) {
+      const t = tgt[attr(m[0], 'r:id')]; if (!t) continue; const path = t[0] === '/' ? t.slice(1) : 'xl/' + t; const xml = await read(path);
+      if (!xml || xml.indexOf('x14:dataValidation') < 0) continue; const list = [];
+      for (const d of xml.matchAll(/<x14:dataValidation\b([^>]*)>([\s\S]*?)<\/x14:dataValidation>/g)) {
+        if (attr(d[1], 'type') !== 'list') continue;
+        const f = /<x14:formula1>\s*<xm:f>([\s\S]*?)<\/xm:f>/.exec(d[2]), q = /<xm:sqref>([\s\S]*?)<\/xm:sqref>/.exec(d[2]);
+        if (f && q) list.push({ sqref: xmlText(q[1]).trim(), f: xmlText(f[1]).trim(), msg: attr(d[1], 'error') || '' });
+      }
+      if (list.length) out.set(attr(m[0], 'name'), list);
+    }
+  } catch (e) { console.warn('x14 doğrulama okunamadı', e); }
+  return out;
+}
 
 // ---------- Okuma ----------
 async function open(file) {
@@ -153,8 +207,9 @@ const rangeRef = g => X.addr(g.r1, g.c1) + (g.r2 !== g.r1 || g.c2 !== g.c1 ? ':'
 async function readExcelJS(buf) {
   await needExcelJS();
   const ewb = new G.ExcelJS.Workbook(); await ewb.xlsx.load(buf);
+  const x14 = await readX14(buf);
   const wb = new M.Workbook(); wb.sheets = [];
-  let meta = null;
+  let meta = null; const known = new Set(), imgRefs = new Map();   // görsel → dosyadaki boyutu (üstveri eşlemesi için)
   ewb.eachSheet(ws => {
     if (ws.name === '_excello') { try { let j = ''; for (let i = 1; i <= 400; i++) { const v = ws.getCell('A' + i).value; if (v == null || v === '') break; j += String(v); } meta = JSON.parse(j); } catch (e) { } return; }
     const s = new M.Sheet(ws.name); wb.sheets.push(s);
@@ -201,7 +256,7 @@ async function readExcelJS(buf) {
       const data = media && imageDataURL(media);
       const row = image.range && image.range.tl && Math.floor(image.range.tl.row);
       const col = image.range && image.range.tl && Math.floor(image.range.tl.col);
-      if (data && Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0) s.images.push({ row, col, data, ext: media.extension || 'png' });
+      if (data && Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0) { const o = { row, col, data, ext: media.extension || 'png' }; s.images.push(o); imgRefs.set(o, image.range); }
     }
     // dondurma
     const vw = ws.views && ws.views[0];
@@ -222,6 +277,10 @@ async function readExcelJS(buf) {
         // aynı kuralları birleştir
         const prev = s.dv.find(x => JSON.stringify({ ...x, range: 0 }) === JSON.stringify({ ...o, range: 0 }) && x.range.c1 === g.c1 && x.range.c2 === g.c2 && g.r1 <= x.range.r2 + 1 && g.r2 >= x.range.r1 - 1);
         if (prev) { prev.range.r1 = Math.min(prev.range.r1, g.r1); prev.range.r2 = Math.max(prev.range.r2, g.r2); } else s.dv.push(o);
+      }
+      for (const d of x14.get(ws.name) || []) for (const part of d.sqref.split(/\s+/)) {
+        const g = refToRange(part); if (!g || s.dv.some(x => x.range.r1 <= g.r1 && x.range.r2 >= g.r2 && x.range.c1 <= g.c1 && x.range.c2 >= g.c2)) continue;
+        const o = { range: g, msg: d.msg, type: 'list' }; if (/^".*"$/.test(d.f)) o.items = d.f.slice(1, -1).split(','); else o.src = d.f; s.dv.push(o);
       }
       // hücre hücre gelen parçaları sırala ve bitişik olanları birleştir
       const sig = x => JSON.stringify({ ...x, range: 0 }) + x.range.c1 + ':' + x.range.c2;
@@ -252,7 +311,38 @@ async function readExcelJS(buf) {
     } catch (e) { }
   });
   if (meta && typeof meta.code === 'string') wb.code = meta.code;   // kullanıcının def metni (js/cmd.js)
-  if (meta && meta.sheets) meta.sheets.forEach(ms => { const s = wb.sheets.find(x => x.name === ms.name); if (s) { s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf; } });
+  if (meta && meta.sheets) meta.sheets.forEach(ms => {
+    const s = wb.sheets.find(x => x.name === ms.name); if (!s) return;
+    s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf;
+    // grafikler dosyaya RESİM olarak da gömülür (Excel'de görünsün diye): geri okurken görsel sayılmaz, grafik üstveriden canlı gelir.
+    // Tanıma: yazarken kaydedilen parmak izi (Excel resmi aynen saklar); o yoksa (eski dosya) grafik bağlantı hücresi + boyutu.
+    if (s.charts.length && s.images.length) {
+      const hs = new Set(ms.cimg || []), old = !ms.cimg, anchors = s.charts.map(ch => { const a = chartAnchor(s, ch); return { r: Math.floor(a.r + 1e-9), c: Math.floor(a.c + 1e-9), w: ch.w || 480, h: ch.h || 300 }; });
+      s.images = s.images.filter(im => { if (hs.has(imgHash(im.data))) return false; const e = (imgRefs.get(im) || {}).ext; return !(old && im.ext === 'png' && anchors.some(a => a.r === im.row && a.c === im.col && e && Math.abs(e.width - a.w) < 2 && Math.abs(e.height - a.h) < 2)); });
+    }
+    // görselin modeli: bağlı hücre (row / col), kutu (w / h; yoksa hücreye sığar), açıklama (alt), serbest oran (stretch).
+    // Dosyada görsel ORANI KORUNMUŞ dikdörtgeniyle durur (er / ec = o dikdörtgenin sol üst hücresi); model üstveriden geri kurulur.
+    // Görsel Excel'de taşınmışsa (hücresi er / ec değilse) yeni yeri geçerlidir.
+    const used = new Set();
+    for (const mi of ms.images || []) {
+      const er = mi.er != null ? mi.er : mi.row, ec = mi.ec != null ? mi.ec : mi.col, free = x => !used.has(x), sameK = x => !!mi.k && imgHash(x.data) === mi.k;
+      const im = s.images.find(x => free(x) && sameK(x) && x.row === er && x.col === ec) || s.images.find(x => free(x) && sameK(x)) || (mi.k ? null : s.images.find(x => free(x) && x.row === er && x.col === ec));
+      if (!im) continue; used.add(im); known.add(im);
+      if (im.row === er && im.col === ec) { im.row = mi.row; im.col = mi.col; }
+      if (mi.w > 0 && mi.h > 0) { im.w = mi.w; im.h = mi.h; if (mi.st) im.stretch = 1; }
+      if (mi.alt) im.alt = mi.alt;
+    }
+  });
+  // başka programın (Excel) dosyasındaki görseller: dosyadaki kutusuyla (gerili) gelir, tek hücreye sıkışmaz
+  if (ewb.creator !== 'Excello') for (const s of wb.sheets) for (const im of s.images) {
+    const g = imgRefs.get(im); if (!g || im.w || known.has(im)) continue; let w = 0, h = 0;
+    if (g.ext && g.ext.width > 0 && g.ext.height > 0) { w = g.ext.width; h = g.ext.height; }
+    else if (g.br && g.tl) {
+      const pos = (map, v, def) => { const n = Math.floor(v); let t = 0; for (let k = 0; k < n; k++) t += map[k] || def; return t + (v - n) * (map[n] || def); };
+      w = pos(s.colW, g.br.col, 88) - pos(s.colW, g.tl.col, 88); h = pos(s.rowH, g.br.row, 26) - pos(s.rowH, g.tl.row, 26);
+    }
+    if (w >= 4 && h >= 4 && isFinite(w) && isFinite(h)) { im.w = Math.round(w); im.h = Math.round(h); im.stretch = 1; }
+  }
   if (!wb.sheets.length) wb.sheets.push(new M.Sheet('Sayfa1'));
   return wb;
 }
@@ -458,10 +548,11 @@ async function writeExcelJS(wb, fmt) {
       if (rule) { rule.priority = 1; try { ws.addConditionalFormatting({ ref, rules: [rule] }); } catch (e) { } }
     }
     // grafikleri resim olarak göm
+    const cimg = [], imeta = [];
     for (const ch of s.charts) {
       try {
         const data = G.XC.extract(wb, si, ch); const png = G.XC.toPNG(ch, data, ch.w || 480, ch.h || 300);
-        const id = ewb.addImage({ base64: png, extension: 'png' });
+        const id = ewb.addImage({ base64: png, extension: 'png' }); cimg.push(imgHash(png));
         const pos = chartAnchor(s, ch);
         ws.addImage(id, { tl: { col: pos.c, row: pos.r }, ext: { width: ch.w || 480, height: ch.h || 300 } });
       } catch (e) { console.warn(e); }
@@ -472,12 +563,17 @@ async function writeExcelJS(wb, fmt) {
       if (!match) continue;
       const extension = image.ext === 'jpeg' ? 'jpeg' : image.ext === 'jpg' ? 'jpeg' : image.ext || 'png';
       const id = ewb.addImage({ base64: match[1], extension });
-      ws.addImage(id, { tl: { col: image.col, row: image.row }, ext: { width: image.w || s.colW[image.col] || 88, height: image.h || s.rowH[image.row] || 26 }, editAs: 'oneCell' });
+      // uygulamadaki görünümle aynı dikdörtgen: oranı korunarak sığdırılmış görsel Excel'de gerilmez
+      const q = imageBox(s, image, await imgNatural(image.data)), pos = chartAnchor(s, q);
+      ws.addImage(id, { tl: { col: pos.c, row: pos.r }, ext: { width: Math.max(1, Math.round(q.w)), height: Math.max(1, Math.round(q.h)) }, editAs: 'oneCell' });
+      const mi = { row: image.row, col: image.col, er: Math.floor(pos.r + 1e-9), ec: Math.floor(pos.c + 1e-9), k: imgHash(image.data) };
+      if (image.w > 0 && image.h > 0) { mi.w = image.w; mi.h = image.h; if (image.stretch) mi.st = 1; } if (image.alt) mi.alt = image.alt; imeta.push(mi);
     }
-    meta.sheets.push({ name: s.name, charts: s.charts });
+    const ms = { name: s.name, charts: s.charts }; if (cimg.length) ms.cimg = cimg; if (imeta.length) ms.images = imeta;
+    meta.sheets.push(ms);
   }
   if (wb.code && String(wb.code).trim()) meta.code = String(wb.code);
-  if (meta.code || meta.sheets.some(m => m.charts && m.charts.length)) {
+  if (meta.code || meta.sheets.some(m => (m.charts && m.charts.length) || m.images)) {
     // gizli (veryHidden) sayfa: yalnız düz metin, formül yok; hücre başına en çok 32 000 karakter
     const ms = ewb.addWorksheet('_excello', { state: 'veryHidden' });
     const j = JSON.stringify(meta); for (let i = 0, n = 1; i < j.length && n <= 400; i += 32000, n++) ms.getCell('A' + n).value = j.slice(i, i + 32000);

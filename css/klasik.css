@@ -78,13 +78,17 @@ html.dark .rb.big { color: #04210f; } html.dark .rb.big .rl { color: #04210f; }
 .fx { font-style: italic; font-weight: 700; font-family: Georgia, "Times New Roman", serif; font-size: 16px; }
 
 /* formül çubuğu */
-.fbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.fbar { display: flex; align-items: flex-start; gap: 6px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .namebox { min-width: 64px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--surface-2); font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); font-size: 13px; }
 .fbtn { height: 34px; padding: 0 10px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; color: var(--text); background: var(--surface-2); font-weight: 600; font-size: 13px; }
 .fbtn.wand { color: var(--accent); background: var(--accent-soft); }
 .fbtn .i { width: 17px; height: 17px; }
 #btnFx.has { color: var(--violet); box-shadow: inset 0 0 0 1.5px var(--violet); }
-.finput { flex: 1; min-width: 0; height: 34px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--surface); outline: none; font-size: 14px; }
+/* çok satırlı çubuk (textarea): yüksekliği UI.growField verir; tek satır = 34 px, en çok 6 satır, sonra kayar */
+.finput { flex: 1; min-width: 0; display: block; height: 34px; min-height: 34px; margin: 0; resize: none; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--surface); outline: none; font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+.finput::placeholder { white-space: nowrap; }
+.fbar > .xp-badge { align-self: flex-start; margin-top: 6px; }
+.fbar > .xb-tog { align-self: flex-start; margin-top: 4px; } .fbar > .ic.sm { margin-top: 1px; }
 .finput:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--cv-sel); }
 .fe { display: none; } .fbar.editing .fe { display: grid; }
 .fe.ok { color: var(--accent); }

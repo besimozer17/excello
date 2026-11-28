@@ -190,9 +190,18 @@ class Modern {
     // ön izleme penceresinde Enter = Onayla, Esc = Vazgeç (tek tuşla geçilebilsin)
     document.addEventListener('keydown', e => {
       const d = U.topDialog(); if (!d || !d.el || !d.el.classList.contains('xp-prevdlg') || e.isComposing) return;
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.target.closest && e.target.closest('textarea'))) { e.preventDefault(); e.stopPropagation(); d.close(true); }
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.target.closest && e.target.closest('textarea:not(.xp-cinp)'))) { e.preventDefault(); e.stopPropagation(); d.close(true); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); d.close(false); }
     }, true);
+    // dosyayı sayfaya sürükle-bırak: görsel → bırakılan (yoksa etkin) hücreye eklenir; başka dosya → açılır (ikisi de ön izlemeli)
+    addEventListener('dragover', e => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    addEventListener('drop', e => {
+      const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (!fs.length) return;
+      e.preventDefault(); if (U.topDialog()) return;
+      const XP = G.XP, imgs = XP && XP.isImageFile ? fs.filter(XP.isImageFile) : [];
+      if (imgs.length) XP.addImages(this.host, imgs, this.dropCell(e), { offerAi: true });
+      else this.openFileObj(fs[0]);
+    });
     const inField = e => e.target.closest && e.target.closest('input,textarea,[contenteditable="true"]');
     document.addEventListener('copy', e => {
       if (inField(e) || U.topDialog() || this.view !== 'list' || !this.msel) return;
@@ -204,6 +213,9 @@ class Modern {
     document.addEventListener('paste', e => {
       if (inField(e) || U.topDialog()) return;
       const text = e.clipboardData.getData('text/plain'); const own = this.ownClip(text);
+      // panoda yalnız resim varsa (ekran görüntüsü, kopyalanan görsel): etkin hücreye görsel olarak eklenir (önce gösterilir)
+      const pics = Array.from(e.clipboardData.items || []).filter(x => x.kind === 'file' && /^image\//i.test(x.type)).map(x => x.getAsFile()).filter(Boolean);
+      if (pics.length && !(text && text.trim()) && G.XP && G.XP.addImages) { e.preventDefault(); G.XP.addImages(this.host, pics, this.hostActive(), { offerAi: true }); return; }
       if (own && own.kind === 'sheet') { e.preventDefault(); this.pasteSheet(this.wb.active); return; }
       if (this.view !== 'list') return;
       if (this.selRect()) { e.preventDefault(); this.selPaste(text, own); return; }
@@ -288,6 +300,7 @@ class Modern {
     else if (this.view === 'summary') this.body.append(this.viewSummary(T));
     else if (this.view === 'chart') this.body.append(this.viewChart(T));
     else this.body.append(this.viewList(T));
+    if (this.view === 'list' || !T.cols.length) { const pics = this.viewPics(T.si); if (pics) this.body.append(pics); }
     this.body.scrollTop = sc;
     if (this.view !== 'list' || !T.cols.length) this.syncBar();
     if (this.panel && this.panel.isOpen && this.panel.isOpen() && this.panel.refresh) { try { this.panel.refresh(); } catch (e) { console.warn(e); } }
@@ -388,7 +401,8 @@ class Modern {
         h('button', { class: 'btn', html: icon('table') + '<span>Sonuç sayfası</span>', title: 'Geçerli görünümü formülle yeni sayfaya bağla', onclick: () => this.createLiveView(T) }),
         h('button', { class: 'btn', html: icon('layers') + '<span>Görünümler</span>', onclick: e => this.viewMenu(T, e.currentTarget) }),
         h('button', { class: 'btn', html: icon('check') + '<span>Veri kontrolü</span>', onclick: () => this.qualityScan(T) }),
-        h('button', { class: 'btn', html: icon('fill') + '<span>Renk</span>', onclick: () => this.colorDialog(T) })),
+        h('button', { class: 'btn', html: icon('fill') + '<span>Renk</span>', onclick: () => this.colorDialog(T) }),
+        h('button', { class: 'btn m-picbtn', html: icon('image') + '<span>Görsel</span>', title: 'Etkin hücreye görsel ekle (panodan Ctrl+V ya da dosyayı sürükleyip bırakmak da olur)', onclick: () => this.addPic() })),
       chips);
   }
   emptyState() {
@@ -1455,6 +1469,8 @@ class Modern {
       const a = this.hostActive(); this.fillSelection(this.wb.active, a.r, a.c, t).then(() => requestAnimationFrame(() => this.syncBar()));
     }, true);
     try { if (XP.mount) this.panel = XP.mount(this.host); } catch (e) { console.error(e); }
+    // panodan yapıştırılan / sayfaya bırakılan görsel (asistan sekmesi açık değilken): etkin / bırakılan hücreye, önce gösterilerek
+    XP.imageSink = { paste: files => XP.addImages(this.host, files, this.hostActive(), { offerAi: true }), drop: (files, e) => XP.addImages(this.host, files, this.dropCell(e), { offerAi: true }) };
   }
   panelOpen() { return !!(this.panel && this.panel.isOpen && this.panel.isOpen()); }
   togglePanel(tab) { if (!this.panel) { U.toast('Panel yüklenemedi'); return; } this.panel.toggle(tab); this.render(); }
@@ -2388,8 +2404,11 @@ class Modern {
   }
   openFile() {
     const inp = h('input', { type: 'file', accept: IO.OPEN_ACCEPT, style: { display: 'none' } });
-    inp.onchange = async () => {
-      const f = inp.files[0]; inp.remove(); if (!f) return;
+    inp.onchange = () => { const f = inp.files[0]; inp.remove(); if (f) this.openFileObj(f); };
+    document.body.append(inp); inp.click();
+  }
+  async openFileObj(f) {
+    {
       let wb; const busy = this.busy('Açılıyor: ' + f.name);
       try { wb = await IO.open(f); } catch (e) { busy(); console.error(e); U.alert('Dosya açılamadı: ' + (e.message || e), 'Hata'); return; }
       busy();
@@ -2397,8 +2416,71 @@ class Modern {
       if (!await this.confirmWorkbook(wb, '“' + f.name + '” içe aktarılsın mı?')) return;
       await this.saveLocal(); wb.format = wb.format || (/\.json$/i.test(f.name) ? 'xlsx' : wb.format);
       this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.msel = null; this.attach(wb); this.saveLocal(); U.toast('✓ ' + f.name + ' açıldı');
-    };
-    document.body.append(inp); inp.click();
+    }
+  }
+
+  // ---------- Görseller (hücreye bağlı resimler) ----------
+  // Modern tablo süzülüp sıralanan bir kayıt listesidir (satırlar sayfa sırasında değildir, görselin hücresi tablonun dışında da
+  // olabilir); bu yüzden görseller hücrenin üstüne bindirilmez, listenin altındaki "Görseller" şeridinde bağlı hücresiyle gösterilir.
+  dropCell(e) { const td = e && e.target && e.target.closest ? e.target.closest('.m-t tbody td[data-r]') : null; return td ? { r: +td.dataset.r, c: +td.dataset.c } : this.hostActive(); }
+  addPic() {
+    const XP = G.XP; if (!XP || !XP.runCommand) return;
+    const a = this.hostActive();
+    return XP.runCommand(this.host, 'add pic to ' + X.addr(a.r, a.c), { active: { r: a.r, c: a.c } });
+  }
+  picEdit(si, im, fn) {
+    const wb = this.wb, sh = wb.sheets[si]; if (!sh || !(sh.images || []).includes(im)) return false;
+    wb.begin(); wb.snapSheet(si); fn(im, sh); wb.end(); return true;
+  }
+  picNatural(im) { return new Promise(res => { const el = new Image(); el.onload = () => res({ w: el.naturalWidth || 1, h: el.naturalHeight || 1 }); el.onerror = () => res(null); el.src = im.data; }); }
+  // − / +: en-boy oranı korunarak küçült / büyüt (hücreye sığan görsel önce kendi boyutunu alır)
+  async picScale(si, im, k) {
+    const n = await this.picNatural(im); if (!n) { U.toast('Görsel okunamadı', 'warn'); return; }
+    let w = im.w > 0 && im.h > 0 ? im.w : Math.min(n.w, 240), a = n.w / n.h;
+    if (im.w > 0 && im.h > 0 && im.stretch) a = im.w / im.h;
+    w = Math.round(w * k); if (w < 16 || w / a < 16) { U.toast('Görsel daha fazla küçültülemez'); return; }
+    if (w > 1600 || w / a > 1600) { U.toast('Görsel daha fazla büyütülemez (en çok 1600 px)'); return; }
+    this.picEdit(si, im, o => { o.w = w; o.h = Math.max(1, Math.round(w / a)); });
+  }
+  async picSizeDialog(si, im) {
+    const sized = im.w > 0 && im.h > 0;
+    const v = await U.prompt('Görsel boyutu', sized ? Math.round(im.w) + ' x ' + Math.round(im.h) : '', 'Genişlik x yükseklik (piksel, ör. 240 x 160). Yalnız genişlik yazarsanız oran korunur; boş bırakırsanız görsel hücresine sığdırılır.');
+    if (v == null) return;
+    const t = String(v).trim();
+    if (!t) { this.picEdit(si, im, o => { delete o.w; delete o.h; delete o.stretch; }); return; }
+    const m = /^(\d{1,4})(?:\s*(?:x|×|\*|,|;|\s)\s*(\d{1,4}))?(?:\s*px)?$/i.exec(t);
+    if (!m) { U.toast('Boyutu “240 x 160” biçiminde yazın', 'warn'); return; }
+    let w = Math.max(16, Math.min(1600, +m[1])), hgt = m[2] ? Math.max(16, Math.min(1600, +m[2])) : 0, free = !!m[2];
+    if (!hgt) { const n = await this.picNatural(im); hgt = n ? Math.max(1, Math.round(w * n.h / n.w)) : w; }
+    this.picEdit(si, im, o => { o.w = w; o.h = hgt; if (free) o.stretch = 1; else delete o.stretch; });
+  }
+  async picDelete(si, im) {
+    if (!await U.confirm('“' + (im.alt || 'Görsel') + '” (' + X.addr(im.row, im.col) + ') silinsin mi? Geri al ile geri gelir.', 'Görseli sil', 'Sil')) return;
+    if (this.picEdit(si, im, (o, sh) => { sh.images = sh.images.filter(x => x !== o); })) U.toast('✓ Görsel silindi');
+  }
+  picView(im) {
+    U.dialog({ title: icon('image') + ' ' + U.esc((im.alt || 'Görsel') + ' · ' + X.addr(im.row, im.col)), wide: true, cls: 'm-picdlg', body: h('div', { class: 'm-picview' }, h('img', { src: im.data, alt: im.alt || 'Görsel' })), buttons: [{ text: 'Kapat', kind: 'primary', value: 1 }] });
+  }
+  viewPics(si) {
+    const wb = this.wb, sh = wb.sheets[si]; const list = (sh && sh.images) || []; if (!list.length) return null;
+    const wrap = h('section', { class: 'm-card m-pics', 'aria-label': 'Görseller' });
+    wrap.append(h('div', { class: 'm-cardhead' }, h('b', { text: 'Görseller' }), h('small', { class: 'm-pics-n', text: list.length + ' görsel · hücreye bağlı, Excel dosyasına da kaydedilir' }), h('div', { class: 'spacer' }),
+      h('button', { class: 'btn m-pic-add', html: icon('plus') + '<span>Görsel ekle</span>', onclick: () => this.addPic() })));
+    const gal = h('div', { class: 'm-picgrid' });
+    for (const im of list) {
+      const addr = X.addr(im.row, im.col), sized = im.w > 0 && im.h > 0;
+      gal.append(h('figure', { class: 'm-pic', 'data-cell': addr },
+        h('button', { class: 'm-pic-thumb', title: 'Büyük göster', 'aria-label': 'Görseli büyük göster', onclick: () => this.picView(im) }, h('img', { src: im.data, alt: im.alt || 'Görsel', loading: 'lazy', draggable: 'false' })),
+        h('figcaption', null,
+          h('div', { class: 'm-pic-t' }, h('button', { class: 'm-pic-cell', title: 'Bağlı hücreye git', text: addr, onclick: () => this.hostSelect({ r1: im.row, c1: im.col }) }), h('b', { text: im.alt || 'Görsel', title: im.alt || '' })),
+          h('div', { class: 'm-pic-acts' },
+            h('button', { class: 'ic ghost m-pic-minus', title: 'Küçült', 'aria-label': 'Görseli küçült', text: '−', onclick: () => this.picScale(si, im, 0.8) }),
+            h('button', { class: 'm-pic-size', title: 'Boyutu yazarak değiştir', text: sized ? Math.round(im.w) + ' × ' + Math.round(im.h) + ' px' : 'Hücreye sığar', onclick: () => this.picSizeDialog(si, im) }),
+            h('button', { class: 'ic ghost m-pic-plus', title: 'Büyüt', 'aria-label': 'Görseli büyüt', text: '+', onclick: () => this.picScale(si, im, 1.25) }),
+            h('div', { class: 'spacer' }),
+            h('button', { class: 'ic ghost m-pic-del', title: 'Sil', 'aria-label': 'Görseli sil', html: icon('trash'), onclick: () => this.picDelete(si, im) })))));
+    }
+    wrap.append(gal); return wrap;
   }
   saveMenu() {
     const items = ['xlsx', 'json', 'csv', 'xltx', 'xls', 'ods'].filter(k => IO.FORMATS[k]).map(k => ({ text: IO.FORMATS[k].name + (IO.FORMATS[k].name.includes('.' + IO.FORMATS[k].ext) ? '' : ' (.' + IO.FORMATS[k].ext + ')'), icon: 'file', onClick: () => this.saveAs(k) }));

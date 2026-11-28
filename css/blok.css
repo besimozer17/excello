@@ -91,6 +91,7 @@ html.dark .xb-warn { color: #fde68a; background: #422006; }
 .xb-ed-h { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
 .xb-ed-h .xb-k { padding: 1px 7px; border-radius: 6px; font-size: 10px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--xb-c); background: color-mix(in srgb, var(--xb-c) 14%, transparent); --xb-c: var(--xb-sel); }
 .xb-ed-h .xb-k.xb-c-out { --xb-c: var(--xb-out); } .xb-ed-h .xb-k.xb-c-act { --xb-c: var(--xb-act); } .xb-ed-h .xb-k.xb-c-agg { --xb-c: var(--xb-agg); } .xb-ed-h .xb-k.xb-c-fn, .xb-ed-h .xb-k.xb-c-fx { --xb-c: var(--xb-fn); } .xb-ed-h .xb-k.xb-c-raw { --xb-c: var(--xb-raw); }
+.xb-ed-h .xb-k { white-space: nowrap; flex: none; }
 .xb-ed-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12.5px Consolas, ui-monospace, monospace; }
 .xb-ed-err { margin: 0 0 6px; font-size: 12px; color: var(--xb-err); }
 .xb-crow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 5px 0; min-width: 0; }
@@ -183,3 +184,27 @@ select.xb-in { padding-right: 4px; }
 .xb-pk-t tr.xb-pk-r.on td, .xb-pk-t tr.xb-pk-r.on th { background: var(--accent-soft, #dcfce7); font-weight: 600; }
 .xb-pk-t input[type=checkbox] { pointer-events: none; width: 14px; height: 14px; margin: 0; }
 .xb-fix { margin: 4px 6px 0 0; }
+
+/* --- grafik / görsel / bul-getir düzenleyicileri --- */
+.xb-gr .xb-crow { gap: 6px 8px; }
+.xb-srcp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.xb-cell { width: 128px; font-family: Consolas, ui-monospace, monospace; }
+.xb-rng { width: 170px; font-family: Consolas, ui-monospace, monospace; }
+.xb-in.xb-bad { border-color: var(--xb-err); box-shadow: 0 0 0 2px color-mix(in srgb, var(--xb-err) 20%, transparent); }
+.xb-ser { padding: 5px 7px; border: 1px dashed var(--line-2, #d4d4d8); border-radius: 8px; background: var(--surface, #fff); }
+.xb-ser .xb-ib { width: 26px; height: 26px; font-size: 12px; border: 1px solid var(--line, #e4e4e7); }
+.xb-ser .xb-ib:disabled { opacity: .35; cursor: default; }
+.xb-pv-chart { display: block; max-width: 100%; border: 1px solid var(--line, #e4e4e7); border-radius: 8px; background: #fff; }
+html.dark .xb-pv-chart { background: #18181b; }
+
+/* --- hata şeridi: çalıştırılan komut hatalıysa tam panel yerine ince şerit (tablo örtülmez) --- */
+.xb-cbar { display: none; }
+.xb-root.xb-compact > .xb-head, .xb-root.xb-compact > .xb-body { display: none; }
+.xb-root.xb-compact > .xb-cbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 6px 8px 6px 12px; font-size: 12.5px; color: var(--xb-err); background: color-mix(in srgb, var(--xb-err) 7%, var(--surface, #fff)); border-radius: inherit; }
+.xb-root.xb-compact.xb-float { max-height: none !important; overflow: visible; border-color: color-mix(in srgb, var(--xb-err) 45%, var(--line, #e4e4e7)); }
+.xb-cbar-i { font-size: 15px; line-height: 1; }
+.xb-cbar-m { flex: 1 1 220px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.xb-cbar .xb-fix { margin: 0; }
+.xb-cbar .xb-btn { color: var(--text, #18181b); }
+.xb-cbar .xb-btn.xb-primary { color: #fff; }
+html.dark .xb-cbar .xb-btn.xb-primary { color: #04210f; }

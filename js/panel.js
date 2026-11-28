@@ -422,22 +422,98 @@ async function withPreview(host, title, fn) {
 
 // ================= Komut çalıştırma =================
 // `add pic`: görsel seçici. source: 'file' (dosya penceresi, çoklu) · 'clipboard' (panodaki görsel) · 'url'
-// Döner: [{ data (veri URL'si), ext, w, h, name }] ya da null (vazgeçildi). PNG/JPG/GIF dışı ve çok büyük görsel PNG'ye çevrilir.
-function pickImages(info) {
-  const normImg = (data, type, name) => new Promise((res, rej) => {
+// Döner: [{ data (veri URL'si), ext, w, h, name, from? }] ya da null (vazgeçildi).
+// Bellek / kayıt boyutu: uzun kenarı PIC_MAX pikselden büyük görsel küçültülür (JPEG, JPEG kalır; ötekiler PNG olur) ve `from` özgün
+// boyutu taşır (kullanıcıya iletide söylenir). PNG / JPG / GIF dışı biçimler (webp, bmp, svg…) PNG'ye çevrilir (xlsx yalnız bunları saklar).
+const PIC_MAX = 1600, PIC_MAX_BYTES = 8 * 1024 * 1024;
+function normImage(data, type, name) {
+  return new Promise((res, rej) => {
     const im = new Image();
     im.onload = () => {
-      let d = data, ext = /jpe?g/i.test(type) ? 'jpeg' : /gif/i.test(type) ? 'gif' : 'png', w = im.naturalWidth || 300, hh = im.naturalHeight || 200;
-      if (!/^image\/(png|jpeg|gif)$/i.test(type || '') || w > 2000 || hh > 2000) {
-        const k = Math.min(1, 2000 / Math.max(w, hh)); const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(hh * k));
-        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); d = cv.toDataURL('image/png'); ext = 'png'; w = cv.width; hh = cv.height;
+      let d = data, ext = /jpe?g/i.test(type) ? 'jpeg' : /gif/i.test(type) ? 'gif' : 'png', w = im.naturalWidth || 300, hh = im.naturalHeight || 200, from = null;
+      if (!/^image\/(png|jpeg|gif)$/i.test(type || '') || w > PIC_MAX || hh > PIC_MAX) {
+        const k = Math.min(1, PIC_MAX / Math.max(w, hh)); const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(hh * k));
+        const cx = cv.getContext('2d'); const jpg = ext === 'jpeg';
+        if (jpg) { cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); }
+        cx.imageSmoothingQuality = 'high'; cx.drawImage(im, 0, 0, cv.width, cv.height);
+        d = jpg ? cv.toDataURL('image/jpeg', 0.9) : cv.toDataURL('image/png'); ext = jpg ? 'jpeg' : 'png';
+        if (k < 1) from = { w, h: hh };
+        w = cv.width; hh = cv.height;
       }
-      res({ data: d, ext, w, h: hh, name: name || '' });
+      const o = { data: d, ext, w, h: hh, name: name || '' }; if (from) o.from = from; res(o);
     };
     im.onerror = () => rej(new Error('Görsel okunamadı' + (name ? ' (' + name + ')' : '')));
     im.src = data;
   });
-  const fromBlob = (blob, name) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error || new Error('Görsel okunamadı')); fr.readAsDataURL(blob); }).then(d => normImg(d, blob.type, name));
+}
+function readImageBlob(blob, name) {
+  if (blob.size > PIC_MAX_BYTES) return Promise.reject(new Error('Görsel en fazla 8 MB olabilir' + (name ? ': ' + name : '')));
+  return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error || new Error('Görsel okunamadı')); fr.readAsDataURL(blob); }).then(d => normImage(d, blob.type || (/\.jpe?g$/i.test(name || '') ? 'image/jpeg' : /\.png$/i.test(name || '') ? 'image/png' : /\.gif$/i.test(name || '') ? 'image/gif' : ''), name));
+}
+const isImageFile = f => !!f && (/^image\//i.test(f.type || '') || /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(f.name || ''));
+// Pano / sürükle-bırak / dosya: görselleri okuyup motorun `add pic` yolundan ekler (ikinci bir ekleme yolu yok).
+// at: { r, c } (verilmezse etkin hücre). Birden çok dosya alt alta yerleşir. Döner: runCommand sonucu ya da null.
+// opts.offerAi: eklendikten sonra bildirimde "Asistana gönder" düğmesi (görseli hücreden kaldırıp asistana ekler)
+async function addImages(host, files, at, opts) {
+  opts = opts || {};
+  const list = Array.from(files || []).filter(isImageFile);
+  if (!list.length) { U.toast('Görsel dosyası bulunamadı (PNG, JPG, GIF, WebP…)', 'warn'); return null; }
+  let imgs = [];
+  try { for (const f of list) imgs.push(await readImageBlob(f, f.name || 'pano')); }
+  catch (e) { U.toast(e.message || String(e), 'warn'); return null; }
+  let a = at; if (!a || a.r == null) { try { a = host.activeCell(); } catch (e) { a = null; } }
+  if (!a || a.r == null) a = { r: 0, c: 0 };
+  const wb = host.wb(), si = host.si(), old = new Set(wb.sheets[si].images || []);
+  const res = await runCommand(host, 'add pic to ' + X.addr(a.r, a.c), { images: imgs, active: { r: a.r, c: a.c } });
+  if (res && res.ok) {
+    const added = (wb.sheets[si].images || []).filter(x => !old.has(x)); res.added = added;
+    if (opts.offerAi && G.XAI && G.XAI.addFiles && added.length) {
+      U.toast('✓ ' + (res.messages || []).join(' · '), { action: { text: 'Asistana gönder', onClick: () => {
+        const sh = wb.sheets[si]; const rm = added.filter(x => (sh.images || []).includes(x));
+        if (rm.length) { wb.begin(); wb.snapSheet(si); sh.images = sh.images.filter(x => !rm.includes(x)); wb.end(); try { host.refresh(); } catch (e) { } }
+        try { G.XAI.open(); setTimeout(() => G.XAI.addFiles(list), 60); } catch (e) { console.error(e); }
+      } } });
+    }
+  }
+  return res;
+}
+// ----- Yapıştırılan / bırakılan görsel nereye gider? -----
+// Asistan sekmesi açık ve görünürken (ya da olay asistanın içindeyken) görsel asistana gider: onu ai.js kendi işler.
+// Asistan açık DEĞİLKEN tabloya gider: etkin / bırakılan hücreye görsel nesnesi olarak eklenir (G.XP.imageSink = { paste(files), drop(files, e) },
+// uygulama kurar). Bu dosya ai.js'ten önce yüklendiği için pencere düzeyindeki bu dinleyiciler ondan önce çalışır.
+const aiOpen = () => panels.some(p => p.isOpen() && p.current() === 'ai');
+const inAiEl = t => !!(t && t.closest && t.closest('.xai-root'));
+const inFieldEl = t => !!(t && t.closest && t.closest('input, textarea, select, [contenteditable="true"]'));
+const imgDrag = e => { const dt = e.dataTransfer; if (!dt || !Array.from(dt.types || []).includes('Files')) return false; const it = Array.from(dt.items || []); return it.length > 0 && it.every(x => x.kind === 'file' && /^image\//i.test(x.type)); };
+const sinkFor = (e, kind) => { const s = G.XP && G.XP.imageSink; return s && s[kind] && !aiOpen() && !inAiEl(e.target) && !U.topDialog() && !document.querySelector('.xp-cb-back') ? s : null; };
+addEventListener('paste', e => {
+  const cd = e.clipboardData; if (!cd) return;
+  const files = Array.from(cd.files || []).filter(f => /^image\//i.test(f.type)); if (!files.length) return;
+  const s = sinkFor(e, 'paste'); if (!s || inFieldEl(e.target) || inFieldEl(document.activeElement)) return;
+  const text = cd.getData('text/plain'); if (text && text.trim()) return;   // hücre kopyası (metin + resim): metin yapıştırılır
+  e.preventDefault(); e.stopImmediatePropagation(); s.paste(files, e);
+}, true);
+addEventListener('dragover', e => { if (!imgDrag(e) || !sinkFor(e, 'drop')) return; e.preventDefault(); e.stopImmediatePropagation(); e.dataTransfer.dropEffect = 'copy'; }, true);
+addEventListener('drop', e => {
+  if (!imgDrag(e)) return; const s = sinkFor(e, 'drop'); if (!s) return;
+  const files = Array.from(e.dataTransfer.files || []); if (!files.length) return;
+  e.preventDefault(); e.stopImmediatePropagation(); s.drop(files, e);
+}, true);
+// modern görünüm: "eklemeden önce ön izleme" (görsel hücre değiştirmez; ızgara yerine görselin kendisi gösterilir)
+function confirmImages(pics, steps) {
+  const imgs = [].concat(...pics.filter(Boolean)); if (!imgs.length) return Promise.resolve(true);
+  const cells = [].concat(...(steps || []).filter(x => x.kind === 'pic').map(x => (x.cells || [x.anchor]).map(c => (x.sheet ? x.sheet + '!' : '') + c)));
+  const body = h('div', { class: 'xp-picprev' },
+    h('p', { class: 'xp-prev-note', text: (imgs.length > 1 ? imgs.length + ' görsel' : 'Görsel') + (cells.length ? ' şu hücreye bağlanacak: ' + cells.join(', ') : ' eklenecek') + '. Tablodaki veriler değişmez; Geri al ile kaldırılabilir.' }),
+    h('div', { class: 'xp-picprev-list' }, ...imgs.map((im, i) => h('figure', { class: 'xp-picprev-i' }, h('img', { src: im.data, alt: im.name || 'Görsel' }),
+      h('figcaption', null, h('b', { text: (cells[i] ? cells[i] + ' · ' : '') + (im.name || 'Görsel') }), h('small', { text: im.w + ' × ' + im.h + ' px' + (im.from ? ' (küçültüldü: ' + im.from.w + ' × ' + im.from.h + ' idi)' : '') }))))));
+  const d = U.dialog({ title: icon('image') + ' Görsel eklensin mi?', body, cls: 'xp-prevdlg xp-picdlg', buttons: [{ text: 'Vazgeç', value: false }, { text: 'Ekle', kind: 'primary', value: true }] });
+  setTimeout(() => { const b = d.foot && d.foot.querySelector('.btn.primary'); if (b) b.focus(); }, 60);
+  return d.promise.then(v => !!v);
+}
+function pickImages(info) {
+  const fromBlob = readImageBlob;
+  const normImg = normImage;
   if (info && info.source === 'clipboard') return (async () => {
     if (!(navigator.clipboard && navigator.clipboard.read)) throw new Error('Bu tarayıcı panodaki görseli okumaya izin vermiyor; hücreyi seçip Ctrl+V ile yapıştırın');
     const items = await navigator.clipboard.read(); const out = [];
@@ -456,7 +532,7 @@ function pickImages(info) {
   return new Promise((resolve, reject) => {
     const inp = h('input', { type: 'file', accept: 'image/*', multiple: 'multiple', class: 'xp-picfile', style: 'position:fixed;left:-9999px;top:0;opacity:0' });
     let done = false; const fin = v => { if (done) return; done = true; inp.remove(); v instanceof Error ? reject(v) : resolve(v); };
-    inp.addEventListener('change', async () => { const fs = Array.from(inp.files || []); if (!fs.length) return fin(null); try { const out = []; for (const f of fs) { if (f.size > 8 * 1024 * 1024) throw new Error('Görsel en fazla 8 MB olabilir: ' + f.name); out.push(await fromBlob(f, f.name)); } fin(out); } catch (e) { fin(e); } });
+    inp.addEventListener('change', async () => { const fs = Array.from(inp.files || []); if (!fs.length) return fin(null); try { const out = []; for (const f of fs) out.push(await fromBlob(f, f.name)); fin(out); } catch (e) { fin(e); } });
     inp.addEventListener('cancel', () => fin(null));
     document.body.append(inp); inp.click();
   });
@@ -470,7 +546,9 @@ async function runCommand(host, line, opts) {
   const silent = !!opts.silent; delete opts.silent;
   const answers = [], picks = [], pics = [];
   let rewrote = null;
-  const pickImage = async info => { const v = await pickImages(info); pics.push(v); return v; };
+  // opts.images: önceden okunmuş görseller (pano / sürükle-bırak); yoksa dosya penceresi / pano / adres
+  const given = opts.images || null; delete opts.images;
+  const pickImage = async info => { const v = given || await pickImages(info); pics.push(v); return v; };
   const ask = async bilgi => { const a = await chooseBox(bilgi, host); answers.push(a); return a; };
   // yalın `choose`: işaret kutulu seçim listesi; "Koda yaz" seçimi metne yazar (çalıştırmaz)
   const pick = async info => {
@@ -491,7 +569,13 @@ async function runCommand(host, line, opts) {
       else {
         const d = diffBooks(wb, copy);
         const extra = (r1.steps || []).some(x => x.kind === 'graph' || x.kind === 'pic');
-        if (!d.total && extra) res = await replay();   // yalnız grafik / görsel: hücre değişmedi, doğrudan eklenir
+        // görsel hücre içeriğini değiştirmez, yalnız (gerekirse) satır / sütunu büyütür: ızgara ön izlemesi yerine görselin kendisi gösterilir
+        const onlyGeo = !d.cells && !d.newSheets.length && !d.removed.length;
+        if (extra && (!d.total || (onlyGeo && pics.some(Boolean)))) {
+          // yalnız grafik / görsel: hücre değişmedi. Grafik doğrudan eklenir; görsel önce gösterilir (modern: eklemeden önce ön izleme)
+          if (pics.some(Boolean) && !(await confirmImages(pics, r1.steps))) res = { ok: false, cancelled: true, error: 'Vazgeçildi', messages: [], steps: [] };
+          else res = await replay();
+        }
         else if (!d.total) res = r1;
         else {
           const ok = await confirmPreview({ title: line, before: wb, after: copy, note: notes.concat(r1.messages || []).join(' ') });
@@ -501,6 +585,10 @@ async function runCommand(host, line, opts) {
       }
     } else res = await XC().run(wb, line, Object.assign({}, opts, { si, choose: ask, pick, pickImage, confirm: confirmW }));
   } catch (e) { console.error(e); res = { ok: false, error: 'Beklenmeyen hata: ' + (e.message || e), messages: [], steps: [] }; }
+  if (res && res.ok) {
+    const shr = [].concat(...pics.filter(Boolean)).filter(x => x && x.from);
+    if (shr.length) { res.messages = (res.messages || []).concat(['Büyük görsel küçültüldü: ' + shr.map(x => x.from.w + '×' + x.from.h + ' → ' + x.w + '×' + x.h).join(', ') + ' (uzun kenar en çok ' + PIC_MAX + ' px; dosya boyutu şişmesin diye).']); }
+  }
   if (rewrote && res && !res.ok) {
     // "Koda yaz ve devam et": seçim metne yazıldı, çalıştırılmadı; odak çubukta
     try { host.insertText(rewrote); } catch (e) { console.error(e); }
@@ -934,7 +1022,8 @@ function attachBar(input, host, opts) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeAc(); return; }
     }
     // ↑↓ komut geçmişi (çubuk boşken ya da geçmişte gezinirken)
-    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && (hIdx >= 0 || !input.value.trim()) && !input.value.startsWith('=')) {
+    // çok satırlı metinde yalnız imleç ilk (↑) / son (↓) satırdayken; yoksa ok tuşu satırlar arasında gezer
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && (hIdx >= 0 || !input.value.trim()) && !input.value.startsWith('=') && (!U.growField || U.growField.atEdge(input, e.key === 'ArrowUp'))) {
       const H = state.hist; if (!H.length) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (hIdx < 0) draft = input.value;
@@ -945,6 +1034,8 @@ function attachBar(input, host, opts) {
       update(); return;
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { clearTimeout(T); quiet = true; closeAc(); hint.classList.remove('show'); }
+    // Shift+Enter / Alt+Enter: yeni satır (motor satır sonunu boşluk sayar; `->` satır başında yazılabilir)
+    if (e.key === 'Enter' && opts.enter && (e.shiftKey || e.altKey) && !e.ctrlKey && !e.metaKey && input._grow) { e.preventDefault(); e.stopImmediatePropagation(); U.growField.newline(input); return; }
     if (e.key === 'Enter' && opts.enter && !e.shiftKey && !e.altKey) {
       e.preventDefault(); e.stopImmediatePropagation();
       const t = input.value; closeAc(); hint.classList.remove('show');
@@ -954,6 +1045,7 @@ function attachBar(input, host, opts) {
   }, true);
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { clearTimeout(T); closeAc(); hint.classList.remove('show'); } }, 150));
   input.addEventListener('focus', () => { quiet = false; });
+  input.addEventListener('bargrow', () => { if (hint.classList.contains('show')) place(hint); if (ac.classList.contains('show')) place(ac); });
   addEventListener('resize', () => { if (ac.classList.contains('show')) place(ac); if (hint.classList.contains('show')) place(hint); });
   const blok = G.XBLOK && opts.blok !== false ? G.XBLOK.attach(input, host, {}) : null;
   return { update, refresh: sched, close() { closeAc(); hint.classList.remove('show'); }, badge, blok, detach() { badge.remove(); hint.remove(); ac.remove(); if (blok) blok.detach(); } };
@@ -973,16 +1065,20 @@ function commandBar(host, opts) {
   opts = opts || {};
   const name = h('button', { class: 'xp-namebox', title: 'Hücreye git' });
   const ov = h('div', { class: 'xp-cov', 'aria-hidden': 'true' });
-  const inp = h('input', { class: 'xp-cinp', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', placeholder: opts.placeholder || 'Değer, =formül ya da komut yazın (ör. list if Adet > 5)' });
+  const inp = h('textarea', { class: 'xp-cinp', rows: '1', wrap: 'soft', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', enterkeyhint: 'go', 'aria-label': 'Formül ve komut çubuğu', title: 'Enter: çalıştır / yaz · Shift+Enter ya da Alt+Enter: yeni satır', placeholder: opts.placeholder || 'Değer, =formül ya da komut yazın (ör. list if Adet > 5)' });
   const wrap = h('div', { class: 'xp-cin' }, ov, inp);
   const run = h('button', { class: 'xp-ib xp-run', title: 'Çalıştır / yaz (Enter)', html: icon('check') });
   const badgeBox = h('span', { class: 'xp-badgebox' });
   const el = h('div', { class: 'xp-cbar' }, name, badgeBox, wrap, run);
   let orig = '';
+  // çok satırlı, kendiliğinden büyüyen çubuk: odaktayken ya da kaydedilmemiş taslak varken büyür
+  if (U.growField) U.growField(inp, { max: 6, active: () => document.activeElement === inp || inp.value !== orig });
+  const syncScroll = () => { ov.scrollLeft = inp.scrollLeft; ov.scrollTop = inp.scrollTop; };
   const paintOv = () => {
     const t = inp.value; const k = classify(t, host.wb());
-    if (k === 'command') { ov.innerHTML = hlCommand(t).html; wrap.classList.add('hl'); } else { ov.textContent = ''; wrap.classList.remove('hl'); }
-    ov.scrollLeft = inp.scrollLeft;
+    // renkli katman girdiyle aynı yerden satır sarar; sondaki boş satır da yer tutsun diye görünmez bir karakter eklenir
+    if (k === 'command') { ov.innerHTML = hlCommand(t).html + '\u200b'; wrap.classList.add('hl'); } else { ov.textContent = ''; wrap.classList.remove('hl'); }
+    syncScroll();
   };
   const doSubmit = async t => {
     if (t === orig && classify(t, host.wb()) !== 'command') { inp.blur(); return; }
@@ -992,8 +1088,9 @@ function commandBar(host, opts) {
   };
   const bar = attachBar(inp, host, { enter: true, badgeParent: badgeBox, onEnter: t => doSubmit(t), onHistory: paintOv });
   inp.addEventListener('input', paintOv);
-  inp.addEventListener('scroll', () => { ov.scrollLeft = inp.scrollLeft; });
-  inp.addEventListener('keyup', () => { ov.scrollLeft = inp.scrollLeft; });
+  inp.addEventListener('scroll', syncScroll);
+  inp.addEventListener('keyup', syncScroll);
+  inp.addEventListener('bargrow', syncScroll);
   inp.addEventListener('focus', () => { orig = inp.value; });
   inp.addEventListener('keydown', e => { if (e.key === 'Escape') { inp.value = orig; paintOv(); bar.update(); inp.blur(); } });
   run.onclick = () => doSubmit(inp.value);
@@ -1259,7 +1356,7 @@ registerTab({ id: 'cards', title: 'Formüller', icon: 'list', order: 20, render:
 registerTab({ id: 'hist', title: 'Geçmiş', icon: 'clock', order: 30, render: renderHist, update: renderHist });
 
 G.XP = {
-  mount, registerTab, runCommand, chooseBox, pickBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar,
+  mount, registerTab, runCommand, chooseBox, pickBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar, addImages, readImageBlob, isImageFile, pickImages, PIC_MAX,
   // ek yardımcılar (AI sekmesi ve testler için)
   tabs, help, classify, submit, diffBooks, cloneBook, upsertDef, hlCommand, showError, state, panels
 };

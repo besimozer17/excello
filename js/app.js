@@ -113,6 +113,7 @@ class App {
     return changed;
   }
   onChange() {
+    this.syncPic();
     this.grid.geoKey = ''; this.grid.render(); this.renderTabs(); this.onSelChange(); this.renderCharts(); this.scheduleSave(); this.updateUndo();
     if (this.panel) this.panel.refresh();
   }
@@ -121,6 +122,7 @@ class App {
     const sh = this.wb.sheet;
     this.grid.extraR = 0; this.grid.extraC = 0; this.grid.geoKey = '';
     this.sel = sh._sel || { r: 0, c: 0, r1: 0, c1: 0, r2: 0, c2: 0 }; this.sels = [];
+    this.picSel = null;
     this.grid.geo();
     const sc = this.grid.scroller; sc.scrollLeft = sh._sl || 0; sc.scrollTop = sh._st || 0;
     this.renderTabs(); this.renderCharts(); this.onSelChange(); this.grid.render();
@@ -137,6 +139,7 @@ class App {
     const nR = this.grid.nR || 1000, nC = this.grid.nC || 50;
     s.r1 = Math.max(0, s.r1); s.c1 = Math.max(0, s.c1); s.r2 = Math.min(Math.max(s.r2, s.r1), X.MAXR - 1); s.c2 = Math.min(Math.max(s.c2, s.c1), X.MAXC - 1);
     this.sel = s; this.wb.sheet._sel = s;
+    if (this.picSel && (s.r !== this.picSel.row || s.c !== this.picSel.col)) this.picSel = null;   // başka hücreye geçildi: görsel seçimi biter
     if (!this._multiOp && this.sels && this.sels.length) this.sels = [];
     if (scroll) this.grid.scrollTo(s.r, s.c);
     this.onSelChange(); this.grid.render();
@@ -729,9 +732,17 @@ class App {
   async paste(mode) {
     let txt = null;
     if (!mode || mode === 'normal') { try { if (navigator.clipboard && navigator.clipboard.readText) txt = await navigator.clipboard.readText(); } catch (e) { } }
+    // menüden "Yapıştır": panoda metin yok ama resim varsa etkin hücreye görsel olarak eklenir (Ctrl+V ile aynı)
+    if ((!mode || mode === 'normal') && !(txt && txt.trim()) && !this.clipData && !this.picClip && navigator.clipboard && navigator.clipboard.read) {
+      try {
+        const blobs = []; for (const it of await navigator.clipboard.read()) { const ty = it.types.find(t => /^image\//.test(t)); if (ty) blobs.push(await it.getType(ty)); }
+        if (blobs.length) { this.addImageFiles(blobs, this.sel.r1, this.sel.c1); return; }
+      } catch (e) { }
+    }
     this.pasteFrom(txt, mode);
   }
   pasteFrom(txt, mode) {
+    if (this.picClip && txt === this.picClip.mark && (!mode || mode === 'normal')) return this.pastePic();
     const norm = s => (s || '').replace(/\r/g, '').replace(/\n$/, '');
     if (txt != null && txt !== '' && (!this.clipData || norm(txt) !== norm(this.clipTSV))) return this.pasteText(txt);
     if (!this.clipData) { U.toast('Panoda yapıştırılacak bir şey yok'); return; }
@@ -802,15 +813,18 @@ class App {
   }
   bindClipboardEvents() {
     const inField = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable) || U.topDialog(); };
-    document.addEventListener('copy', e => { if (inField()) return; e.preventDefault(); const t = this.copy(false); e.clipboardData.setData('text/plain', t); });
-    document.addEventListener('cut', e => { if (inField()) return; e.preventDefault(); const t = this.copy(true); e.clipboardData.setData('text/plain', t); });
+    document.addEventListener('copy', e => { if (inField()) return; e.preventDefault(); const t = this.picSel ? this.copyPic(false) : this.copy(false); e.clipboardData.setData('text/plain', t); });
+    document.addEventListener('cut', e => { if (inField()) return; e.preventDefault(); const t = this.picSel ? this.copyPic(true) : this.copy(true); e.clipboardData.setData('text/plain', t); });
     document.addEventListener('paste', e => {
       if (inField()) return;
       const items = e.clipboardData && e.clipboardData.items;
-      const item = items && Array.from(items).find(x => x.kind === 'file' && /^image\//i.test(x.type));
-      const file = item && item.getAsFile();
-      if (file) { e.preventDefault(); this.addImageFile(file, this.sel.r1, this.sel.c1); return; }
-      e.preventDefault(); this.pasteFrom(e.clipboardData ? e.clipboardData.getData('text/plain') : '');
+      const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      // uygulama içinde kopyalanan görsel (boyutu ve adıyla çoğaltılır)
+      if (this.picClip && text === this.picClip.mark) { e.preventDefault(); this.pastePic(); return; }
+      // panodaki resim (ekran görüntüsü, başka programdan kopyalanan görsel): etkin hücreye eklenir
+      const files = items ? Array.from(items).filter(x => x.kind === 'file' && /^image\//i.test(x.type)).map(x => x.getAsFile()).filter(Boolean) : [];
+      if (files.length && !(text && text.trim())) { e.preventDefault(); this.addImageFiles(files, this.sel.r1, this.sel.c1); return; }
+      e.preventDefault(); this.pasteFrom(text);
     });
   }
 
@@ -1569,7 +1583,7 @@ class App {
   insertImage() {
     const address = h('input', { class: 'inp', value: X.addr(this.sel.r, this.sel.c), placeholder: 'Ör: E4', autocomplete: 'off', autocapitalize: 'off' });
     const body = h('div', { class: 'form' },
-      h('p', { class: 'hint', text: 'Görselin ekleneceği hücrenin adresini yazın. Varsayılan olarak seçili hücre kullanılır; ör. E4. Bir resmi hücreye kopyalayıp Ctrl+V ile de ekleyebilirsiniz. Görsel çalışma kitabına gömülür; ayrı bir klasör gerekmez. “Görsel dosya adı” sütunu yalnızca metin notudur.' }),
+      h('p', { class: 'hint', text: 'Görselin ekleneceği hücrenin adresini yazın. Varsayılan olarak seçili hücre kullanılır; ör. E4. Panodaki resmi Ctrl+V ile yapıştırarak ya da dosyayı sayfaya sürükleyip bırakarak da ekleyebilirsiniz (komutla: add pic to E4). Eklenen görsel sürüklenerek taşınır, sağ alt köşesinden boyutlanır (Shift: serbest oran), sağ tıkla menüsü açılır, Delete ile silinir. Görsel çalışma kitabına gömülür; ayrı bir klasör gerekmez. “Görsel dosya adı” sütunu yalnızca metin notudur.' }),
       h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'Hedef hücre' }), address));
     const d = U.dialog({ title: icon('image') + ' Hücreye görsel ekle', body, buttons: [
       { text: 'Vazgeç', value: 0 },
@@ -1580,30 +1594,130 @@ class App {
       } }
     ] });
   }
-  pickImageAt(row, col) {
-    const input = h('input', { type: 'file', accept: 'image/png,image/jpeg', style: { display: 'none' } });
-    input.onchange = async () => {
-      const file = input.files && input.files[0]; input.remove(); if (!file) return;
-      await this.addImageFile(file, row, col);
-    };
-    document.body.append(input); input.click();
+  // Görsel eklemenin TEK yolu motorun `add pic` komutudur (XP.runCommand / XP.addImages): şerit düğmesi, pano ve sürükle-bırak aynı yoldan geçer.
+  pickImageAt(row, col) { return this.afterPicAdd(G.XP.runCommand(this.host, 'add pic to ' + X.addr(row, col), { active: { r: row, c: col } }), row, col); }
+  addImageFile(file, row, col) { return this.addImageFiles([file], row, col); }
+  addImageFiles(files, row, col) {
+    if (this.grid.editing) this.grid.commitEdit();
+    return this.afterPicAdd(G.XP.addImages(this.host, files, { r: row, c: col }, { offerAi: true }), row, col);
   }
-  async addImageFile(file, row, col) {
-    if (!/^image\/(png|jpeg)$/.test(file.type)) { await U.alert('PNG veya JPG biçiminde bir görsel seçin.', 'Desteklenmeyen görsel'); return; }
-    if (file.size > 8 * 1024 * 1024) { await U.alert('Görsel en fazla 8 MB olabilir.', 'Görsel çok büyük'); return; }
-    try {
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader(); reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Görsel okunamadı')); reader.onerror = () => reject(reader.error || new Error('Görsel okunamadı')); reader.readAsDataURL(file);
-      });
-      await new Promise((resolve, reject) => { const preview = new Image(); preview.onload = resolve; preview.onerror = () => reject(new Error('Görsel dosyası okunamadı')); preview.src = data; });
-      const wb = this.wb, si = wb.active, sh = wb.sheet;
-      wb.begin(); wb.snapSheet(si);
-      sh.images = (sh.images || []).filter(image => image.row !== row || image.col !== col);
-      sh.images.push({ row, col, data, ext: file.type === 'image/jpeg' ? 'jpeg' : 'png' });
-      sh.colW[col] = Math.max(sh.colW[col] || 88, 150);
-      sh.rowH[row] = Math.max(sh.rowH[row] || 26, 112);
-      wb.end(); this.setSel({ r: row, c: col, r1: row, c1: col, r2: row, c2: col }, true); U.toast('✓ Görsel ' + X.addr(row, col) + ' hücresine eklendi');
-    } catch (e) { console.error(e); await U.alert('Görsel eklenemedi: ' + (e.message || e), 'Hata'); }
+  // sürükle-bırakta farenin altındaki hücre (ızgaranın dışındaysa etkin hücre)
+  dropCell(e) {
+    let r = this.sel.r1, c = this.sel.c1; const g = this.grid, b = g.wrap.getBoundingClientRect();
+    if (e && e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) { const h = g.hit(e.clientX - b.left, e.clientY - b.top, true); if (h.r != null && h.c != null && h.t !== 'col' && h.t !== 'row') { r = h.r; c = h.c; } }
+    return { r, c };
+  }
+  async afterPicAdd(job, row, col) {
+    let res = null; try { res = await job; } catch (e) { console.error(e); }
+    if (res && res.ok) { const im = (this.wb.sheet.images || []).filter(x => x.row === row && x.col === col).pop(); if (im) this.selectPic(im); }
+    return res;
+  }
+  // ---------- görsel nesneleri: seç, taşı, boyutla, sil, sırala, çoğalt (hepsi tek Ctrl+Z) ----------
+  syncPic() {
+    const p = this.picSel; if (!p) return; const list = this.wb.sheet.images || [];
+    if (list.includes(p)) return;
+    this.picSel = list.find(x => x.row === p.row && x.col === p.col && x.data === p.data) || null;
+  }
+  selectPic(img) {
+    if (img === this.picSel) return;
+    this.picSel = img || null;
+    if (img) { this.sels = []; this.setSel({ r: img.row, c: img.col, r1: img.row, c1: img.col, r2: img.row, c2: img.col }); }
+    else this.grid.render();
+  }
+  // fn(live, sh): görsel nesnesini yerinde değiştirir; false dönerse geri-al adımı açılmaz
+  picEdit(img, fn) {
+    const wb = this.wb, si = wb.active, sh = wb.sheet; const live = (sh.images || []).includes(img) ? img : null;
+    if (!live) return false;
+    if (this.grid.editing) this.grid.commitEdit();
+    wb.begin(); wb.snapSheet(si); const r = fn(live, sh); wb.end();
+    return r !== false;
+  }
+  picNatural(img) { const el = this.grid.picImg(img); return el ? { w: el.naturalWidth, h: el.naturalHeight } : null; }
+  // w / h'si olmayan (hücreyi dolduran) görselin o anki görünen boyutu: taşınınca / çoğaltılınca küçülmesin diye sabitlenir
+  picBox(img, sh) {
+    if (img.w > 0 && img.h > 0) return { w: img.w, h: img.h };
+    sh = sh || this.wb.sheet; const m = this.wb.mergeAt(this.wb.active, img.row, img.col);
+    let bw = 0, bh = 0;
+    for (let c = m ? m.c1 : img.col; c <= (m ? m.c2 : img.col); c++) bw += sh.colW[c] || G.XG.DEF_W;
+    for (let r = m ? m.r1 : img.row; r <= (m ? m.r2 : img.row); r++) bh += sh.rowH[r] || G.XG.DEF_H;
+    bw = Math.max(16, bw - 8); bh = Math.max(16, bh - 8);
+    const n = this.picNatural(img); if (!n) return { w: bw, h: bh };
+    const k = Math.min(bw / n.w, bh / n.h); return { w: Math.max(8, Math.round(n.w * k)), h: Math.max(8, Math.round(n.h * k)) };
+  }
+  movePic(img, r, c) {
+    if (img.row === r && img.col === c) return false;
+    const ok = this.picEdit(img, (o, sh) => { const b = this.picBox(o, sh); o.w = b.w; o.h = b.h; o.row = r; o.col = c; });
+    if (ok) { this.setSel({ r, c, r1: r, c1: c, r2: r, c2: c }); U.toast('✓ Görsel ' + X.addr(r, c) + ' hücresine taşındı'); }
+    return ok;
+  }
+  resizePic(img, w, h, stretch) {
+    w = Math.max(12, Math.min(4000, Math.round(w))); h = Math.max(12, Math.min(4000, Math.round(h)));
+    return this.picEdit(img, o => { o.w = w; o.h = h; if (stretch) o.stretch = 1; else delete o.stretch; });
+  }
+  deletePic(img) {
+    img = img || this.picSel; if (!img) return false;
+    const ok = this.picEdit(img, (o, sh) => { sh.images = sh.images.filter(x => x !== o); });
+    if (ok) { this.picSel = null; this.grid.render(); U.toast('✓ Görsel silindi (Ctrl+Z ile geri gelir)'); }
+    return ok;
+  }
+  picOrder(img, front) {
+    const list = this.wb.sheet.images || []; const i = list.indexOf(img);
+    if (i < 0 || list.length < 2 || (front ? i === list.length - 1 : i === 0)) { U.toast(front ? 'Görsel zaten en önde' : 'Görsel zaten en arkada'); return false; }
+    return this.picEdit(img, (o, sh) => { const rest = sh.images.filter(x => x !== o); sh.images = front ? rest.concat([o]) : [o].concat(rest); });
+  }
+  picFitCell(img) { const ok = this.picEdit(img, o => { delete o.w; delete o.h; delete o.stretch; }); if (ok) U.toast('✓ Görsel hücresine sığdırıldı (hücre büyüdükçe o da büyür)'); return ok; }
+  picOriginal(img) {
+    const n = this.picNatural(img); if (!n) { U.toast('Görsel henüz yüklenmedi', 'warn'); return false; }
+    return this.picEdit(img, o => { o.w = n.w; o.h = n.h; delete o.stretch; });
+  }
+  async picReplace(img) {
+    let got = null; try { got = await G.XP.pickImages({ source: 'file' }); } catch (e) { U.toast(e.message || String(e), 'warn'); return false; }
+    const im = got && got[0]; if (!im) return false;
+    const ok = this.picEdit(img, o => {
+      if (o.w > 0 && o.h > 0 && !o.stretch && im.w && im.h) o.h = Math.max(8, Math.round(o.w * im.h / im.w));   // kutu yeni görselin oranına uyar
+      o.data = im.data; o.ext = im.ext; if (im.name && !o.alt) o.alt = String(im.name).slice(0, 120);
+    });
+    if (ok) U.toast('✓ Görsel değiştirildi' + (im.from ? ' (küçültüldü: ' + im.from.w + '×' + im.from.h + ' → ' + im.w + '×' + im.h + ')' : ''));
+    return ok;
+  }
+  copyPic(cut) {
+    const img = this.picSel; if (!img) return '';
+    const b = this.picBox(img); const copy = Object.assign({}, img, { w: b.w, h: b.h });
+    const mark = '[Excello görseli' + (img.alt ? ': ' + img.alt : '') + ' #' + Date.now().toString(36) + ']';
+    this.picClip = { mark, img: copy }; this.clip = null; this.clipExtra = null; this.clipData = null; this.clipTSV = null;
+    try { navigator.clipboard && navigator.clipboard.writeText(mark).catch(() => { }); } catch (e) { }   // menüden kopyalamada da pano eşleşsin
+    if (cut) this.deletePic(img);
+    U.toast(cut ? '✓ Görsel kesildi: hedef hücreyi seçip Ctrl+V' : '✓ Görsel kopyalandı: hedef hücreyi seçip Ctrl+V');
+    return mark;
+  }
+  pastePic() {
+    const src = this.picClip && this.picClip.img; if (!src) return false;
+    const wb = this.wb, si = wb.active, sh = wb.sheet; let r = this.sel.r1; const c = this.sel.c1;
+    while ((sh.images || []).some(x => x.row === r && x.col === c)) r++;   // aynı hücrede görsel varsa bir alt satıra (üst üste tam binmesin)
+    if (this.grid.editing) this.grid.commitEdit();
+    const o = Object.assign({}, src, { row: r, col: c });
+    wb.begin(); wb.snapSheet(si); sh.images = (sh.images || []).concat([o]); wb.end();
+    this.picSel = o; this.setSel({ r, c, r1: r, c1: c, r2: r, c2: c }, true);
+    U.toast('✓ Görsel ' + X.addr(r, c) + ' hücresine yapıştırıldı');
+    return true;
+  }
+  picMenu(x, y, img) {
+    const at = { left: x, top: y, bottom: y }; const n = (this.wb.sheet.images || []).length;
+    const sized = img.w > 0 && img.h > 0;
+    U.menu(at, [
+      { head: (img.alt ? '«' + img.alt + '» · ' : 'Görsel · ') + X.addr(img.row, img.col) + (sized ? ' · ' + Math.round(img.w) + '×' + Math.round(img.h) : ' · hücreye sığar') },
+      { text: 'Kes', icon: 'cut', kbd: 'Ctrl+X', onClick: () => { this.picSel = img; this.copyPic(true); } },
+      { text: 'Kopyala', icon: 'copy', kbd: 'Ctrl+C', onClick: () => { this.picSel = img; this.copyPic(false); this.grid.render(); } },
+      { sep: 1 },
+      { text: 'Öne getir', icon: 'layers', disabled: n < 2, onClick: () => this.picOrder(img, true) },
+      { text: 'Arkaya gönder', icon: 'layers', disabled: n < 2, onClick: () => this.picOrder(img, false) },
+      { sep: 1 },
+      { text: 'Hücreye sığdır', icon: 'fit', disabled: !sized, onClick: () => this.picFitCell(img) },
+      { text: 'Özgün boyut', icon: 'image', onClick: () => this.picOriginal(img) },
+      { text: 'Değiştir…', icon: 'folder', onClick: () => this.picReplace(img) },
+      { sep: 1 },
+      { text: 'Sil', icon: 'trash', kbd: 'Del', danger: 1, onClick: () => this.deletePic(img) }
+    ]);
   }
   removeImage() {
     const wb = this.wb, sh = wb.sheet, g = this.selBounds();
@@ -1638,17 +1752,30 @@ class App {
     $('#fOk').onclick = () => this.grid.commitEdit();
     $('#fCancel').onclick = () => this.grid.cancelEdit();
     // dosya bırakma
-    addEventListener('dragover', e => { e.preventDefault(); });
-    addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) this.openFileObj(f); });
+    addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
+    addEventListener('drop', e => {
+      e.preventDefault(); const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (!fs.length) return;
+      // görsel dosyası: bırakılan hücreye (ızgaranın dışına bırakıldıysa etkin hücreye) eklenir; başka dosya: açılır
+      const imgs = G.XP && G.XP.isImageFile ? fs.filter(G.XP.isImageFile) : [];
+      if (imgs.length && !U.topDialog()) {
+        const t = this.dropCell(e); this.addImageFiles(imgs, t.r, t.c); return;
+      }
+      this.openFileObj(fs[0]);
+    });
   }
   bindFbar() {
     const fi = this.fInput, g = this.grid;
+    // çok satırlı, kendiliğinden büyüyen çubuk (düzenleme sürerken ya da odaktayken büyür; gezinirken tek satır)
+    if (U.growField && fi.nodeName === 'TEXTAREA') U.growField(fi, { max: 6, active: () => !!g.editing || document.activeElement === fi });
     U.formulaAutocomplete(fi, () => this.wb, () => g.editing ? { si: g.editing.si, r: g.editing.r, c: g.editing.c } : { si: this.wb.active, r: this.sel.r, c: this.sel.c });
     fi.addEventListener('focus', () => { if (this.pick && this.pick.active) { fi.blur(); return; } if (!g.editing) { g.startEdit(null, 'edit', 'fbar'); } else g.editing.src = 'fbar'; });
     fi.addEventListener('input', () => { g._refIns = null; g.syncInputs(fi); g.updateRefMarks(); });
     fi.addEventListener('keydown', e => g.editorKey(e, fi));
     this.fbarX = null;   // initPanel'de XP.attachBar bağlanır
-    fi.addEventListener('blur', () => { setTimeout(() => { if (!g.editing || g.editing.src !== 'fbar') return; const ae = document.activeElement; if (ae === fi || ae === g.editor) return; if (U.topDialog()) return; g.commitEdit(); }, 150); });
+    fi.addEventListener('blur', () => { setTimeout(() => { if (!g.editing || g.editing.src !== 'fbar') return; const ae = document.activeElement; if (ae === fi || ae === g.editor) return; if (U.topDialog()) return;
+      // odak sağ panele / blok alanına geçtiyse yarım metin hücreye YAZILMAZ: düzenleme bekler (metin çubukta durur; Enter / ✓ yazar, Esc / ✗ vazgeçer)
+      if (ae && ae.closest && ae.closest('.xp-panel, .xb-root')) return;
+      g.commitEdit(); }, 150); });
   }
   onEditStart() { $('#fbar').classList.add('editing'); }
   onEditInput() { if (this.fbarX) this.fbarX.refresh(); }
@@ -1659,6 +1786,12 @@ class App {
       if (U.topDialog() || inField) { if (e.key === 'Escape' && U.topDialog() && !inField) U.topDialog().close(null); return; }
       if (this.pick && this.pick.active) { if (e.key === 'Enter') $('#pickOk').click(); if (e.key === 'Escape') $('#pickCancel').click(); }
       const k = e.key, ctrl = e.ctrlKey || e.metaKey;
+      if (this.picSel) {
+        // seçili görsel: Delete siler, Esc seçimi bırakır; ok / yazma tuşları görseli bırakıp hücrede sürer (Ctrl+C / X / V pano olaylarından)
+        if (!ctrl && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); this.deletePic(); return; }
+        if (k === 'Escape') { e.preventDefault(); this.selectPic(null); return; }
+        if (!ctrl && (/^Arrow/.test(k) || k === 'Enter' || k === 'Tab' || k === 'F2' || k.length === 1)) this.selectPic(null);
+      }
       if (ctrl) {
         const kl = k.toLowerCase();
         const map = { z: () => this.wb.undo(), y: () => this.wb.redo(), b: () => this.toggle('b'), i: () => this.toggle('i'), u: () => this.toggle('u'), s: () => this.save(), o: () => this.openFile(), f: () => this.findReplace(), h: () => this.findReplace(true), d: () => this.fill('down'), r: () => this.fill('right'), p: () => IO.print(this.wb), a: () => this.setSel({ r: this.sel.r, c: this.sel.c, r1: 0, c1: 0, r2: g.nR - 1, c2: g.nC - 1 }) };
@@ -1798,7 +1931,8 @@ class App {
       activate: name => { const i = app.wb.sheetIndex(name); if (i < 0) return; const sh = app.wb.sheet; sh._sel = app.sel; app.wb.active = i; app.refreshSheet(); },
       select: g => { const r1 = Math.min(g.r1, g.r2 == null ? g.r1 : g.r2), r2 = Math.max(g.r1, g.r2 == null ? g.r1 : g.r2), c1 = Math.min(g.c1, g.c2 == null ? g.c1 : g.c2), c2 = Math.max(g.c1, g.c2 == null ? g.c1 : g.c2); app.setSel({ r: r1, c: c1, r1, c1, r2, c2 }, true); },
       insertText: text => app.insertToBar(text),
-      setCell: (r, c, text) => { const ok = app.commitInput(app.wb.active, r, c, String(text)); app._skipMove = false; app.grid.render(); app.onSelChange(); return ok; },
+      setCell: (r, c, text) => { if (app.grid.editing) app.grid.cancelEdit();   // panelden hücreye yazılıyorsa çubukta bekleyen yarım metin geçersizdir
+        const ok = app.commitInput(app.wb.active, r, c, String(text)); app._skipMove = false; app.grid.render(); app.onSelChange(); return ok; },
       // formülü (r, c)'ye yazıp tablonun bütün veri satırlarına uygular; true/false ya da Promise<boolean> (üzerine yazma onayı)
       applyColumn: (r, c, text) => app.applyColumn(app.wb.active, r, c, text, { reanchor: true }),
       refresh: () => { app.grid.geoKey = ''; app.grid.render(); app.renderTabs(); app.renderCharts(); app.onSelChange(); },
@@ -1810,6 +1944,8 @@ class App {
     };
     this.panel = G.XP.mount(this.host);
     $('#btnPanel').classList.toggle('on', this.panel.isOpen());
+    // panodan yapıştırılan / sayfaya bırakılan görsel (asistan sekmesi açık değilken): etkin / bırakılan hücreye
+    G.XP.imageSink = { paste: files => this.addImageFiles(files, this.sel.r1, this.sel.c1), drop: (files, e) => { const t = this.dropCell(e); this.addImageFiles(files, t.r, t.c); } };
     this.fbarX = G.XP.attachBar(this.fInput, this.host, { enter: false, badgeParent: $('#fbar'), active: () => !!this.grid.editing });
     // rozeti giriş kutusunun hemen sağına taşı
     const b = this.fbarX.badge; this.fInput.insertAdjacentElement('afterend', b);

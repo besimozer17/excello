@@ -215,7 +215,7 @@ function autocomplete(input, getItems) {
       e.preventDefault(); e.stopImmediatePropagation();
       active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
       $$('.formula-hint', openPop).forEach((el, i) => el.classList.toggle('active', i === active));
-    } else if ((e.key === 'Enter' && !e.ctrlKey && !e.metaKey) || e.key === 'Tab') {
+    } else if ((e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) || e.key === 'Tab') {   // Shift / Alt+Enter: yeni satır, öneri seçilmez
       e.preventDefault(); e.stopImmediatePropagation(); choose(items[active]);
     } else if (e.key === 'Enter') {
       hide();   // Ctrl+Enter: öneri seçilmez, girdi seçili hücrelere yazılır
@@ -315,5 +315,77 @@ function seriesDialog(onPick) {
   } }] });
 }
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, seriesDialog };
+// ---------- Çok satırlı, kendiliğinden büyüyen çubuk ----------
+// Bir <textarea>'yı "tek satırlık girdi gibi davranan ama uzayınca satır saran" çubuğa çevirir:
+//   · içerik kadar büyür (en çok opts.max satır, sonra dikey kaydırma), kısalınca küçülür
+//   · etkin değilken (opts.active() false) tek satıra iner: hücreler arasında gezerken ızgara zıplamasın
+//   · .value ataması da (olay doğurmaz) yüksekliği günceller
+//   · yalın Enter asla satır eklemez (çalıştırma / onay çağıranın işi); satır sonunu çağıran `growField.newline(ta)` ile ekler
+//   · yükseklik değişince öğede 'bargrow' olayı + (konumu çubuğa bağlı kayan kutular için) 'scroll' olayı doğar
+// blok.js tek satır / çok satır (def editörü) ayrımını tagName ile yaptığı için öğe kendini INPUT olarak tanıtır.
+function growField(ta, opts) {
+  opts = opts || {}; const maxLines = opts.max || 6;
+  if (ta._grow) return ta._grow;
+  ta.rows = 1; ta.setAttribute('wrap', 'soft');
+  try { Object.defineProperty(ta, 'tagName', { value: 'INPUT', configurable: true }); } catch (e) { }
+  const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  let lastKey = null, lastH = -1, enterAt = 0;
+  const isActive = () => opts.active ? !!opts.active() : document.activeElement === ta;
+  const fit = force => {
+    if (!ta.isConnected) return;
+    const v = desc.get.call(ta), act = isActive(), w = ta.clientWidth;
+    const key = (act ? 1 : 0) + '|' + w + '|' + v;
+    if (!force && key === lastKey) return;
+    lastKey = key;
+    const cs = getComputedStyle(ta); const lh = parseFloat(cs.lineHeight) || 20;
+    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0), bor = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    const one = Math.round(lh + pad + bor), maxH = Math.round(lh * maxLines + pad + bor);
+    let hgt = one, over = false;
+    if (act && v) {
+      ta.style.height = one + 'px';
+      const need = ta.scrollHeight + bor;
+      hgt = Math.max(one, Math.min(maxH, need)); over = need > maxH + 1;
+    }
+    ta.style.height = hgt + 'px'; ta.style.overflowY = over ? 'auto' : 'hidden';
+    ta.classList.toggle('multi', hgt > one + 1);
+    if (!act && ta.scrollTop) ta.scrollTop = 0;
+    if (hgt !== lastH) {
+      const first = lastH < 0; lastH = hgt;
+      if (!first) {
+        try { ta.dispatchEvent(new CustomEvent('bargrow', { detail: { height: hgt } })); ta.dispatchEvent(new Event('scroll')); } catch (e) { }
+        if (opts.onResize) opts.onResize(hgt);
+      }
+    }
+  };
+  try { Object.defineProperty(ta, 'value', { configurable: true, get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v == null ? '' : String(v)); fit(); } }); } catch (e) { }
+  ta.addEventListener('input', () => fit());
+  ta.addEventListener('focus', () => fit());
+  ta.addEventListener('blur', () => setTimeout(fit, 200));
+  // güvenlik ağı: tuş olayı Enter'ı işlemediyse (bazı ekran klavyeleri) doğal satır sonu yerine Enter tuşu gibi davran
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter') enterAt = Date.now(); }, true);
+  ta.addEventListener('beforeinput', e => {
+    if (e.inputType !== 'insertLineBreak' && e.inputType !== 'insertParagraph') return;
+    e.preventDefault();
+    if (Date.now() - enterAt > 80) ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  });
+  if (G.ResizeObserver) new ResizeObserver(() => fit()).observe(ta);
+  requestAnimationFrame(() => fit(true));
+  return ta._grow = { fit: () => fit(true), lines: () => desc.get.call(ta).split('\n').length };
+}
+// imlecin olduğu yere satır sonu ekler (Shift+Enter / Alt+Enter); 'input' olayını doğurur
+growField.newline = function (ta) {
+  const a = ta.selectionStart == null ? ta.value.length : ta.selectionStart, b = ta.selectionEnd == null ? a : ta.selectionEnd;
+  ta.setRangeText('\n', a, b, 'end');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  // imleç görünür kalsın
+  if (ta.selectionStart >= ta.value.length - 1) ta.scrollTop = ta.scrollHeight;
+};
+// imleç ilk / son satırda mı (↑ / ↓ ile geçmişte gezinme yalnız o zaman)
+growField.atEdge = function (ta, up) {
+  const p = ta.selectionStart == null ? 0 : ta.selectionStart, v = ta.value;
+  if (ta.selectionEnd != null && ta.selectionEnd !== p) return false;
+  return up ? v.lastIndexOf('\n', p - 1) < 0 : v.indexOf('\n', p) < 0;
+};
+
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, seriesDialog, growField };
 })(window);
