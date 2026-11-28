@@ -277,3 +277,24 @@ html.dark .xp-prev-tab.on { color: #4ade80; border-bottom-color: #4ade80; }
 .xp-topbtn.on { background: var(--accent-soft, #dcfce7); border-color: var(--accent, #16a34a); }
 .xp-topbtn .i { width: 18px; height: 18px; }
 @media (max-width: 1100px) { .xp-topbtn .xp-tl { display: none; } }
+
+/* yalın choose: işaret kutulu seçim listesi + yazım hatası düzelt düğmesi */
+.xp-eb-foot { gap: 8px; align-items: center; flex-wrap: wrap; }
+.xp-pk-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.xp-pk-q { flex: 1 1 180px; min-width: 140px; padding: 6px 8px; border: 1px solid var(--line, #e4e4e7); border-radius: 6px; background: var(--surface, #fff); color: inherit; font: inherit; }
+.xp-pk-cnt { color: var(--muted, #71717a); }
+.xp-pk-list { max-height: min(56vh, 460px); overflow: auto; }
+.xp-pk-tbl tr.chk td { background: var(--accent-soft, #dcfce7); }
+.xp-pk-tbl .ck input { width: 16px; height: 16px; pointer-events: none; }
+
+/* komut sözlüğü: "Nasıl okunur" kutusu, eşanlamlılar, imleçteki sözcüğün anlamı */
+.xp-how { border: 1px solid var(--line, #e5e7eb); border-radius: 10px; padding: 8px 10px; margin: 8px 0; background: var(--surface, #fff); font-size: 12.5px; }
+.xp-how summary { cursor: pointer; }
+.xp-how p { margin: 6px 0; }
+.xp-how-ex { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.xp-how-ex span { display: flex; flex-direction: column; gap: 2px; padding: 4px 7px; border-radius: 8px; background: rgba(37, 99, 235, .08); }
+.xp-how-ex code { font-weight: 600; white-space: nowrap; }
+.xp-how-ex small { opacity: .8; }
+.xp-card-syn { font-style: normal; font-weight: 400; opacity: .65; font-size: 12px; }
+.xp-hint-word { display: block; margin-top: 3px; opacity: .92; white-space: normal; }
+html.dark .xp-how-ex span { background: rgba(96, 165, 250, .16); }

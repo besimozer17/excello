@@ -161,7 +161,7 @@ class Grid {
         img.src = image.data;
       }
       if (!img.complete || !img.naturalWidth) continue;
-      const x = this.xOf(image.col), y = this.yOf(image.row), w = this.cw(image.col), h = this.rh(image.row);
+      const x = this.xOf(image.col), y = this.yOf(image.row), w = image.w ? Math.round(image.w * this.z) : this.cw(image.col), h = image.h ? Math.round(image.h * this.z) : this.rh(image.row);
       const scale = Math.min((w - 8) / img.naturalWidth, (h - 8) / img.naturalHeight);
       if (scale <= 0) continue;
       const iw = img.naturalWidth * scale, ih = img.naturalHeight * scale;

@@ -64,6 +64,9 @@ function lex(src, cmd) {
     }
     if (ch === '`') { const j = src.indexOf('`', i + 1); if (j < 0) throw new SynErr('` kapanmamış', i); toks.push({ t: 'bq', v: src.slice(i + 1, j), s: i, e: j + 1 }); i = j + 1; continue; }
     if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      // tırnaksız tarih: 30.11.2026 · 30/11/2026 · 2026-11-30 → tırnaklı tarih metni gibi ele alınır
+      const dm = /^(?:\d{1,2}[./]\d{1,2}[./]\d{4}|(?:19|20)\d{2}-\d{2}-\d{2})(?![0-9A-Za-z_.])/.exec(src.slice(i));
+      if (dm && !/[0-9A-Za-z_.]/.test(src[i - 1] || '')) { toks.push({ t: 'str', v: dm[0].replace(/\//g, '.'), s: i, e: i + dm[0].length, date: true }); i += dm[0].length; continue; }
       const m = /^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(i));
       toks.push({ t: 'num', v: parseFloat(m[0]), raw: m[0], s: i, e: i + m[0].length }); i += m[0].length; continue;
     }
@@ -468,7 +471,12 @@ const BUILTINS = {
   date: { a: [3, 3], fn: a => X.ymdToSerial(num(a[0]), num(a[1]), num(a[2])) },
   avg: { a: [1, 255], fn: a => { const n = numsOf(a); return n.length ? n.reduce((s, x) => s + x, 0) / n.length : 0; } },
   product: { a: [1, 255], fn: a => { const n = numsOf(a); return n.length ? n.reduce((s, x) => s * x, 1) : 0; } },
-  datestr: { a: [1, 1], fn: a => { const v = a[0]; if (v == null || v === '') return ''; const d = ymdOf(v); return pad2(d.d) + '.' + pad2(d.m) + '.' + d.y; } }
+  datestr: { a: [1, 1], fn: a => { const v = a[0]; if (v == null || v === '') return ''; const d = ymdOf(v); return pad2(d.d) + '.' + pad2(d.m) + '.' + d.y; } },
+  // metin yöntemlerinin işlev biçimi (komutta: list upper(A) to G)
+  upper: { a: [1, 1], fn: a => text(a[0]).toLocaleUpperCase('tr-TR') },
+  lower: { a: [1, 1], fn: a => lcTR(text(a[0])) },
+  title: { a: [1, 1], fn: a => lcTR(text(a[0])).replace(/(^|[^\p{L}])(\p{L})/gu, (m, x, y) => x + y.toLocaleUpperCase('tr-TR')) },
+  strip: { a: [1, 1], fn: a => text(a[0]).trim() }
 };
 const METHODS = {
   upper: { a: 0, fn: s => text(s).toLocaleUpperCase('tr-TR') },
@@ -575,7 +583,7 @@ function readCell(wb, si, r, c) {
 
 // ================= Derleyici (yorumlayıcı kapanışları) =================
 const OPS_LIMIT = 200000;
-function makeEnv(wb, si, D) { return { wb, si, T: table(wb, si), D, cache: new Map(), ops: 0 }; }
+function makeEnv(wb, si, D, T) { return { wb, si, T: T || table(wb, si), D, cache: new Map(), ops: 0 }; }
 function compileDef(env, d) {
   const k = norm(d.name); if (env.cache.has(k)) return env.cache.get(k);
   const comp = { d, name: d.name, params: d.params, paramCols: d.params.map(p => { const c = resolveIn(env.wb, env.T, p); return c >= 0 ? c : null; }), cols: new Set(), run: null };
@@ -632,8 +640,10 @@ function compileExpr(env, n, sc) {
     case 'name': {
       const k = norm(n.v);
       if (sc.locals && sc.locals.has(k)) return fr => { const v = fr.v[k]; if (v === undefined) throw new RtErr('#NAME?', `\`${n.v}\` henüz bir değer almadı`); return v; };
-      const c = resolveIn(wb, env.T, n.v);
+      let c = resolveIn(wb, env.T, n.v);
+      if (c < 0 && env.alias && !sc.locals && env.alias.has(k)) c = env.alias.get(k);   // value / değer: kaynak sütun
       if (c < 0) {
+        if (!sc.locals && ALIASW.includes(k)) fail(`\`${n.v}\` (kaynak sütunun değeri) burada kullanılamaz: önce kaynak sütunu yazın (ör. list A if value > 50)`);
         if (env.T.hr < 0 && !isLetterRef(n.v, wb, env.T)) fail(`\`${n.v}\` bulunamadı (sayfada başlık satırı yok; sütun harfi kullanın)`);
         fail(`\`${n.v}\` bulunamadı` + hint(n.v, headerNames(env.T).concat(sc.locals ? [...sc.locals] : [])));
       }
@@ -715,7 +725,7 @@ function trExpr(env, n, sc) {
     case 'num': return litT(numStr(n.v), 'num');
     case 'str': return strT(n.v);
     case 'const': return n.v === true ? litT('TRUE', 'bool') : n.v === false ? litT('FALSE', 'bool') : litT('""', 'none');
-    case 'name': { const k = norm(n.v); if (sc.vars.has(k)) return sc.vars.get(k); if (sc.locals && sc.locals.has(k)) U(); const c = resolveIn(env.wb, env.T, n.v); if (c < 0) U(); return refT(env, c); }
+    case 'name': { const k = norm(n.v); if (sc.vars.has(k)) return sc.vars.get(k); if (sc.locals && sc.locals.has(k)) U(); let c = resolveIn(env.wb, env.T, n.v); if (c < 0 && sc.row && env.alias && env.alias.has(k)) c = env.alias.get(k); if (c < 0) U(); return refT(env, c); }
     case 'neg': return TT(['-', ...par(tr(n.a))], 'num', false);
     case 'not': return fnT('NOT', [tr(n.a)], 'bool');
     case 'and': case 'or': { const items = []; const flat = x => { if (x.k === n.k) { flat(x.a); flat(x.b); } else items.push(tr(x)); }; flat(n); return fnT(n.k.toUpperCase(), items, 'bool'); }
@@ -758,6 +768,10 @@ function trExpr(env, n, sc) {
         case 'date': return fnT('DATE', A.map(tr), 'date');
         case 'avg': { const as = listArgs(); if (!as.length) U(); return fnT('IFERROR', [fnT('AVERAGE', as.map(tr), 'num'), litT('0', 'num')], 'num'); }
         case 'product': { const as = listArgs(); if (!as.length) U(); return fnT('PRODUCT', as.map(tr), 'num'); }
+        case 'upper': return fnT('UPPER', [tr(A[0])], 'text');
+        case 'lower': return fnT('LOWER', [tr(A[0])], 'text');
+        case 'title': return fnT('PROPER', [tr(A[0])], 'text');
+        case 'strip': return fnT('TRIM', [tr(A[0])], 'text');
         case 'datestr': { const dl = dateLit(A[0]); const x = dl ? dateT(dl) : tr(A[0]); const t2 = fnT('TEXT', [fnT('DAY', [x]), litT('"00"')], 'text'), t3 = fnT('TEXT', [fnT('MONTH', [x]), litT('"00"')], 'text');
           return fnT('IF', [binT(x, '=', litT('""'), 'bool'), litT('""', 'text'), TT([...t2.p, '&"."&', ...t3.p, '&"."&', ...fnT('YEAR', [x]).p], 'text', false)], 'text'); }
       }
@@ -837,11 +851,31 @@ const KW = {
   rows: 'rows', wot: 'wot', without: 'wot', haric: 'wot', only: 'only', sadece: 'only', yalniz: 'only',
   all: 'all', tumu: 'all', hepsi: 'all', if: 'if', eger: 'if', new: 'new', yeni: 'new', to: 'to',
   copy: 'copy', kopyala: 'copy', duplicate: 'duplicate', cogalt: 'duplicate', choose: 'choose', sec: 'choose', ara: 'choose',
-  append: 'append', ekle: 'append', color: 'color', colour: 'color', renk: 'color', boya: 'color',
+  append: 'append', ekle: 'append', add: 'append', color: 'color', colour: 'color', renk: 'color', boya: 'color',
   del: 'del', delete: 'del', sil: 'del', move: 'move', tasi: 'move', list: 'list', listele: 'list', goster: 'list',
-  sum: 'sum', topla: 'sum', avg: 'avg', average: 'avg', ortalama: 'avg', count: 'count', say: 'count', min: 'min', max: 'max'
+  sum: 'sum', topla: 'sum', avg: 'avg', average: 'avg', ortalama: 'avg', count: 'count', say: 'count', min: 'min', max: 'max',
+  // boru hattı (kaynak → süzgeç → hedef)
+  unique: 'unique', benzersiz: 'unique', tekil: 'unique', sort: 'sort', sirala: 'sort', top: 'top', bottom: 'bottom',
+  link: 'link', bagla: 'link', apply: 'apply', with: 'apply', uygula: 'apply'
 };
-const CANON = new Set(['rows', 'wot', 'only', 'all', 'if', 'new', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'without', 'delete', 'colour', 'average']);
+const CANON = new Set(['rows', 'wot', 'only', 'all', 'if', 'new', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'without', 'delete', 'colour', 'average',
+  'unique', 'sort', 'top', 'bottom', 'link', 'apply', 'with', 'name']);
+// `name` (başlık) yumuşak anahtar kelimedir: ardından ad gelirse başlık, gelmezse sütun adı (Name / Ad sütunları bozulmasın)
+const NAMEW = new Set(['name', 'ad', 'adi', 'baslik', 'isim']);
+// koşulda / ifadede kaynak sütunun değeri (tabloda bu başlıkta sütun varsa o kazanır)
+const ALIASW = ['value', 'deger'];
+const TO_MODES = { column: 'col', col: 'col', sutun: 'col', kolon: 'col', sheet: 'sheet', sayfa: 'sheet', cell: 'cell', hucre: 'cell' };
+const SORT_DIR = { asc: false, ascending: false, artan: false, desc: true, descending: true, azalan: true };
+const CMP_OPS = ['>', '<', '>=', '<=', '==', '!=', '=', '<>'];
+// yazım hatası önerisi: anahtar kelimeye 1 harf uzak (ya da iki harfi yer değişmiş) sözcük
+const TYPO_KW = ['rows', 'only', 'copy', 'choose', 'append', 'color', 'delete', 'move', 'list', 'count', 'duplicate', 'unique', 'sort', 'bottom', 'link', 'apply', 'name', 'average', 'without', 'colour'];
+function swapped(a, b) { if (a.length !== b.length) return false; const d = []; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d.push(i); return d.length === 2 && d[1] === d[0] + 1 && a[d[0]] === b[d[1]] && a[d[1]] === b[d[0]]; }
+function typoOf(w) {
+  const f = fold(w);
+  if (f.length < 3 || Object.prototype.hasOwnProperty.call(KW, f) || NAMEW.has(f) || ALIASW.includes(f) || LOGIC.has(w) || POS_END.has(f) || POS_START.has(f) || Object.prototype.hasOwnProperty.call(COLORS, f)) return null;
+  for (const k of TYPO_KW) { if (Math.abs(k.length - f.length) > 1) continue; if (lev(f, k) === 1 || swapped(f, k)) return k === 'colour' ? 'color' : k; }
+  return null;
+}
 const LOGIC_W = ['and', 'or', 'not', 'in', 'is', 've', 'veya', 'değil'];
 const LOGIC = new Set(LOGIC_W.concat(LOGIC_W.map(w => w.toLocaleUpperCase('tr-TR'))));
 const MOVE_DIRS = { up: 'up', yukari: 'up', down: 'down', asagi: 'down', left: 'left', sol: 'left', right: 'right', sag: 'right' };
@@ -853,7 +887,7 @@ const COLORS = {
   pink: '#fbd3e9', pembe: '#fbd3e9', gray: '#e2e3e5', grey: '#e2e3e5', gri: '#e2e3e5', white: '#ffffff', beyaz: '#ffffff',
   none: null, yok: null, temizle: null, kaldir: null
 };
-const kwOf = t => t && t.t === 'id' ? KW[fold(t.v)] || null : null;
+const kwOf = t => t && t.t === 'id' && Object.prototype.hasOwnProperty.call(KW, fold(t.v)) ? KW[fold(t.v)] : null;
 const isCanon = t => t && t.t === 'id' && CANON.has(fold(t.v));
 
 function splitSteps(line) {
@@ -883,7 +917,48 @@ function mergeCalls(tk, src) {
 }
 function segment(tk, src, errs) {
   const blocks = []; let i = 0;
-  const err = (msg, t) => errs.push({ msg, s: t ? t.s : src.length, e: t ? t.e : src.length });
+  const err = (msg, t, fix) => errs.push(Object.assign({ msg, s: t ? t.s : src.length, e: t ? t.e : src.length }, fix ? { fix, word: t.v } : {}));
+  // `and` / `ve` iki parça ARASINDA dolgu sözcüğüdür (ardından anahtar kelime / başlık / satır sonu gelirse)
+  const isAndW = x => !!x && x.t === 'id' && (fold(x.v) === 'and' || fold(x.v) === 've');
+  const fillerAt = k => isAndW(tk[k]) && (!tk[k + 1] || kwOf(tk[k + 1]) || isAndW(tk[k + 1]) || (tk[k + 1].t === 'id' && NAMEW.has(fold(tk[k + 1].v)) && nameFollows(k + 1)));
+  // `name` / `ad` / `başlık` ardından ad geliyorsa başlık parçasıdır
+  const nameFollows = k => { const x = tk[k + 1]; return !!x && (x.t === 'str' || x.t === 'bq' || x.t === 'num' || (x.t === 'id' && !kwOf(x) && !LOGIC.has(x.v))); };
+  const isBuiltinCall = x => !!x && x.t === 'call' && x.v === x.v.toLowerCase() && Object.prototype.hasOwnProperty.call(BUILTINS, fold(x.v));
+  // kaynak öğeleri: `A, C` (sütunlar) · `A * 1.2` · `upper(A)` · `Adet * Fiyat` (ifadeler); virgül ya da `and` ile ayrılır
+  const srcItems = () => {
+    const items = [];
+    for (;;) {
+      const j0 = i; let depth = 0, expect = true;
+      while (i < tk.length) {
+        const x = tk[i];
+        if (depth === 0) {
+          if (x.t === 'op' && (x.v === ',' || x.v === '->')) break;
+          if (x.t === 'op' && CMP_OPS.includes(x.v)) break;
+          if (expect) {
+            if (x.t === 'id' && kwOf(x)) break;
+            if (x.t === 'id' && NAMEW.has(fold(x.v)) && nameFollows(i) && i > j0) break;
+            if (x.t === 'id' && LOGIC.has(x.v) && x.v !== 'not' && x.v !== 'değil') break;
+            if (x.t === 'call' && !isBuiltinCall(x) && i === j0) break;
+            if (x.t === 'hex') break;
+          } else {
+            if (x.t === 'id' || x.t === 'str' || x.t === 'num' || x.t === 'bq' || x.t === 'hex' || x.t === 'call') break;
+          }
+        }
+        if (x.t === 'op') { if (x.v === '(' || x.v === '[') { depth++; expect = true; } else if (x.v === ')' || x.v === ']') { depth--; expect = false; } else expect = true; }
+        else if (x.t === 'id' && LOGIC.has(x.v)) expect = true;
+        else expect = false;
+        i++;
+      }
+      if (i === j0) break;
+      const toks = tk.slice(j0, i), a = toks[0], z = toks[toks.length - 1];
+      const single = toks.length === 1 && (a.t === 'id' || a.t === 'bq' || a.t === 'str');
+      items.push({ v: single ? a.v : src.slice(a.s, z.e), s: a.s, e: z.e, expr: !single, toks });
+      if (tk[i] && tk[i].t === 'op' && tk[i].v === ',') { i++; continue; }
+      if (isAndW(tk[i]) && !fillerAt(i)) { i++; continue; }
+      break;
+    }
+    return items;
+  };
   // a, b and c listesi
   const list = (required, b) => {
     const items = []; let expect = true;
@@ -897,22 +972,34 @@ function segment(tk, src, errs) {
         break;
       }
       if (t.t === 'op' && (t.v === ',' || t.v === '&')) { expect = true; i++; continue; }
-      if (t.t === 'id' && (fold(t.v) === 'and' || fold(t.v) === 've')) { expect = true; i++; continue; }
+      if (isAndW(t) && !fillerAt(i)) { expect = true; i++; continue; }
       break;
     }
     if (items.length && expect) err(`\`${b.word}\`: ayraçtan sonra ad bekleniyor`, tk[i] || null);
     if (required && !items.length) err(`\`${b.word}\` için en az bir sütun gerekli (ör. ${b.word} A, B)`, b.kwTok);
     return items;
   };
-  // sayfa adı: tırnaklı ya da bitişik belirteçler
+  // sayfa adı: tırnaklı ya da bitişik belirteçler; `Sayfa2!E5` · `"Mart Satış"!E` → { v: sayfa, ref: E5 }
   const sheetName = b => {
     const t = tk[i];
-    if (!t || t.t === 'call' || (t.t === 'id' && kwOf(t) && isCanon(t))) { err(`\`${b.word}\` sonrasında sayfa adı bekleniyor`, t || b.kwTok); return null; }
-    if (t.t === 'str' || t.t === 'bq') { i++; return { v: t.v.trim(), s: t.s, e: t.e, quoted: true }; }
+    const posW = x => x && x.t === 'id' && (POS_END.has(fold(x.v)) || POS_START.has(fold(x.v)));
+    if (!t || t.t === 'call' || (t.t === 'id' && kwOf(t) && isCanon(t) && !posW(t))) { err(`\`${b.word}\` sonrasında ${b.kw === 'to' ? 'hedef (sütun, hücre ya da sayfa)' : 'sayfa adı'} bekleniyor`, t || b.kwTok); return null; }
+    if (t.t === 'str' || t.t === 'bq') {
+      i++;
+      const bang = tk[i];
+      if (bang && bang.t === 'op' && bang.v === '!' && bang.s === t.e && tk[i + 1] && tk[i + 1].s === bang.e && (tk[i + 1].t === 'id' || tk[i + 1].t === 'num')) {
+        let j = i + 1; while (j + 1 < tk.length && tk[j + 1].s === tk[j].e && tk[j + 1].t !== 'call' && !(tk[j + 1].t === 'op' && tk[j + 1].v === ',')) j++;
+        const ref = src.slice(tk[i + 1].s, tk[j].e); i = j + 1;
+        return { v: t.v.trim(), s: t.s, e: tk[j].e, quoted: true, ref };
+      }
+      return { v: t.v.trim(), s: t.s, e: t.e, quoted: true };
+    }
     if (t.t !== 'id' && t.t !== 'num') { err(`\`${b.word}\` sonrasında sayfa adı bekleniyor`, t); return null; }
     let j = i; while (j + 1 < tk.length && tk[j + 1].s === tk[j].e && tk[j + 1].t !== 'call' && !(tk[j + 1].t === 'op' && tk[j + 1].v === ',')) j++;
     const s = tk[i].s, e = tk[j].e; i = j + 1;
-    return { v: src.slice(s, e), s, e };
+    const v = src.slice(s, e), k = v.lastIndexOf('!');
+    if (k > 0 && k < v.length - 1) return { v: v.slice(0, k), s, e, ref: v.slice(k + 1) };
+    return { v, s, e };
   };
     const rowsItems = (t, word) => {
     const items = []; let expect = true;
@@ -931,7 +1018,7 @@ function segment(tk, src, errs) {
         break;
       }
       if (x.t === 'op' && x.v === ',') { expect = true; i++; continue; }
-      if (x.t === 'id' && (fold(x.v) === 'and' || fold(x.v) === 've')) { expect = true; i++; continue; }
+      if (isAndW(x) && !fillerAt(i)) { expect = true; i++; continue; }
       break;
     }
     if (!items.length) err(`\`${word}\` biçimi: ${word} 1: · ${word} 5:15 · ${word} :15 · ${word} 2, 7, 12 · ${word} first 10 · ${word} last 5`, tk[i] || t);
@@ -939,18 +1026,83 @@ function segment(tk, src, errs) {
     for (const it of items) if (it.type === 'range' && (it.a < 1 || it.b < it.a || it.a % 1 || (isFinite(it.b) && it.b % 1))) err(`\`${word}\`: ${it.a}:${it.b === Infinity ? '' : it.b} geçersiz aralık`, it);
     return items;
   };
+  // örtük `if`: adımda `if` yoksa ve bir karşılaştırma varsa (list Tarih > "30.11.2026"), sol işlenenin önüne `if` konur
+  if (!tk.some(x => kwOf(x) === 'if')) {
+    let depth = 0;
+    for (let k = 1; k < tk.length - 1; k++) {
+      const x = tk[k];
+      if (x.t === 'op' && (x.v === '(' || x.v === '[')) depth++; else if (x.t === 'op' && (x.v === ')' || x.v === ']')) depth--;
+      if (depth || x.t !== 'op' || !['>', '<', '>=', '<=', '==', '!=', '=', '<>'].includes(x.v)) continue;
+      let j = k - 1; const L = tk[j];
+      if (!(L.t === 'id' || L.t === 'bq' || L.t === 'call' || L.t === 'str') || (L.t === 'id' && kwOf(L) && j === 0)) break;
+      if (j > 0 && tk[j - 1].t === 'id' && (tk[j - 1].v === 'not' || tk[j - 1].v === 'değil')) j--;
+      // adım doğrudan karşılaştırmayla başlıyorsa (Tarih > 30.11.2026) yine örtük if; isCommand sol işlenenin gerçek sütun olmasını ister
+      tk.splice(j, 0, { t: 'id', v: 'if', s: tk[j].s, e: tk[j].s, implied: true, atStart: j === 0 });
+      break;
+    }
+  }
+  // `name Başlık` · `name Dikkatli OL` (tırnaksız ad bir sonraki anahtar kelimeye kadar) · `name X, Y`
+  const nameStop = k => {
+    const x = tk[k], f = fold(x.v), fx = typoOf(x.v), nx = tk[k + 1];
+    if (!fx) return false;
+    if (fx === 'color') return !!nx && (nx.t === 'hex' || (nx.t === 'id' && Object.prototype.hasOwnProperty.call(COLORS, fold(nx.v))));
+    return f.length >= 5 && ['append', 'choose', 'unique', 'bottom', 'duplicate', 'delete'].includes(fx);
+  };
+  const nameBlock = () => {
+    const t = tk[i]; const b = { kw: 'name', word: t.v, kwTok: t, s: t.s, e: t.e }; i++;
+    const groups = []; let cur = [];
+    const flush = () => { if (!cur.length) return; const a = cur[0], z = cur[cur.length - 1]; groups.push({ v: cur.length === 1 && (a.t === 'str' || a.t === 'bq') ? a.v : src.slice(a.s, z.e), s: a.s, e: z.e, words: cur.filter(x => x.t === 'id' || x.t === 'bq' || x.t === 'num').map(x => ({ v: x.t === 'num' ? x.raw : x.v, s: x.s, e: x.e })) }); cur = []; };
+    while (i < tk.length) {
+      const x = tk[i];
+      if (x.t === 'op' && x.v === ',') { flush(); i++; continue; }
+      if (x.t === 'call' || x.t === 'hex') break;
+      if (x.t === 'id' && (kwOf(x) || fillerAt(i) || (x.implied) || nameStop(i))) break;
+      if (x.t === 'op' && (CMP_OPS.includes(x.v) || x.v === '->')) break;
+      cur.push(x); i++;
+    }
+    flush();
+    b.items = groups;
+    if (!groups.length) err('`name` için başlık adı gerekli (ör. name GEREKLİ · boşluklu: name Dikkatli OL · birden çok: name X, Y)', t);
+    b.e = i > 0 ? Math.max(b.e, tk[i - 1].e) : b.e;
+    blocks.push(b);
+  };
   while (i < tk.length) {
     const t = tk[i];
-    if (t.t === 'call') { blocks.push({ kw: 'fn', tok: t, s: t.s, e: t.e }); i++; continue; }
+    if (t.t === 'call' && !isBuiltinCall(t)) { blocks.push({ kw: 'fn', tok: t, s: t.s, e: t.e }); i++; continue; }
     const kw = kwOf(t);
     if (!kw) {
+      const f = t.t === 'id' ? fold(t.v) : '';
+      if (fillerAt(i) || (isAndW(t) && blocks.length)) { i++; continue; }
+      if (t.t === 'id' && NAMEW.has(f) && nameFollows(i)) { nameBlock(); continue; }
       const prev = blocks[blocks.length - 1];
-      if (prev && (prev.kw === 'to' || prev.kw === 'append') && t.t === 'id') err(`\`${t.v}\` anlaşılmadı. Sayfa adında boşluk varsa tırnak içinde yazın: ${prev.word} "${src.slice(prev.name ? prev.name.s : t.s, t.e)}"`, t);
-      else if (t.t === 'id') { const s = closest(t.v, Object.keys(KW).filter(k => CANON.has(k))); err(`\`${t.v}\` anlaşılmadı` + (s ? `; \`${s}\` mı?` : ' (komut bir anahtar kelimeyle ya da Fonksiyon() ile başlar)'), t); }
+      const fx = t.t === 'id' ? typoOf(t.v) : null;
+      if (fx) {
+        err(`\`${t.v}\` anlaşılmadı; \`${fx}\` mı?`, t, fx); i++;
+        // önerilen anahtar kelimenin değerini de atla (clor green → yalnız bir hata)
+        const nx = tk[i];
+        if (nx && fx === 'color' && (nx.t === 'hex' || (nx.t === 'id' && Object.prototype.hasOwnProperty.call(COLORS, fold(nx.v))))) i++;
+        else if (nx && ['list', 'copy', 'sort', 'unique', 'choose', 'only', 'without', 'count', 'average'].includes(fx)) { const save = errs.length; srcItems(); errs.length = save; }
+        else if (nx && fx === 'name' && nameFollows(i - 1)) { while (i < tk.length && !(tk[i].t === 'id' && kwOf(tk[i]))) i++; }
+        continue;
+      }
+      if (prev && (prev.kw === 'to' || (prev.kw === 'append' && !prev.appendTo)) && prev.name && !prev.name.quoted && t.t === 'id') {
+        // belirsiz: çok sözcüklü sayfa adı mı, hedeften sonra yazılmış kaynak sütun mu? tahmin etme, iki yorumu da söyle
+        err(`\`${t.v}\` anlaşılmadı. Sayfa adında boşluk varsa tırnak içinde yazın: ${prev.word} "${src.slice(prev.name.s, t.e)}"; \`${t.v}\` kaynak sütunsa başa yazın: list ${t.v} … ${prev.word} ${prev.name.v}`, t); i++; continue;
+      }
+      // anahtar kelimesiz kaynak: `A choose 1,3 to E` · `Adet * Fiyat to G` · `upper(A) to G`
+      if ((t.t === 'id' && !LOGIC.has(t.v) && !isRes(t.v) && !hasConst(t.v)) || t.t === 'bq' || isBuiltinCall(t)) {
+        const b = { kw: 'list', word: '', implied: true, kwTok: null, s: t.s, e: t.e };
+        b.items = srcItems();
+        if (!b.items.length) { err(`Beklenmeyen: ${tokText(t)}`, t); i++; continue; }
+        b.e = tk[i - 1].e; blocks.push(b); continue;
+      }
+      if (t.t === 'id') err(`\`${t.v}\` anlaşılmadı (komut bir anahtar kelimeyle, sütun adıyla ya da Fonksiyon() ile başlar)`, t);
       else err(`Beklenmeyen: ${tokText(t)}`, t);
       i++; continue;
     }
     const b = { kw, word: t.v, kwTok: t, s: t.s, e: t.e }; i++;
+    if (t.implied) b.implied = true;
+    if (t.atStart) b.atStart = true;
     switch (kw) {
       case 'if': {
         const j0 = i; let depth = 0, expect = true;
@@ -958,8 +1110,12 @@ function segment(tk, src, errs) {
           const x = tk[i];
           if (depth === 0 && !expect) {
             if (x.t === 'call') break;
-            if (x.t === 'id') { if (LOGIC.has(x.v)) { expect = true; i++; continue; } if (KW[fold(x.v)]) break; }
-            if (x.t === 'op' && x.v === ',') break;
+            if (x.t === 'id') {
+              if (LOGIC.has(x.v)) { if (fillerAt(i)) break; expect = true; i++; continue; }
+              break;   // tam bir işlenenden sonra gelen ad: koşul bitti (anahtar kelime ya da başka parça)
+            }
+            if (x.t === 'op' && (x.v === ',' || x.v === '->')) break;
+            if (x.t === 'str' || x.t === 'num' || x.t === 'bq' || x.t === 'hex') break;
           }
           if (x.t === 'op') {
             if (x.v === '(' || x.v === '[') { depth++; expect = true; }
@@ -975,9 +1131,56 @@ function segment(tk, src, errs) {
         break;
       }
       case 'wot': case 'only': b.items = list(true, b); break;
-      case 'choose': b.items = list(false, b); break;
-      case 'list': case 'sum': case 'avg': case 'count': case 'min': case 'max': b.items = list(false, b); break;
-      case 'to': case 'append': b.name = sheetName(b); break;
+      case 'choose': {
+        // choose 1,3 · choose 2:5 · choose first 3 · choose last 2 → sıra numarası; choose if … → süzgeç; yalın choose → seçim listesi
+        const x = tk[i], nx = tk[i + 1], f = x && x.t === 'id' ? fold(x.v) : '';
+        if (x && (x.t === 'num' || (x.t === 'op' && x.v === ':') || ((f === 'first' || f === 'last' || f === 'ilk' || f === 'son') && nx && nx.t === 'num'))) b.picks = rowsItems(t, t.v);
+        else if (x && kwOf(x) === 'if') b.filterOnly = true;
+        else if (x && kwOf(x) === 'all') { b.items = []; b.allNext = true; }   // choose all: ll ayrı blok kalır (eski davranış)
+        else { b.items = list(false, b); if (!b.items.length) b.bare = true; }
+        break;
+      }
+      case 'list': b.items = srcItems(); break;
+      case 'sum': case 'avg': case 'count': case 'min': case 'max': case 'unique': b.items = list(false, b); break;
+      case 'to': {
+        const x = tk[i], nx = tk[i + 1], f = x && x.t === 'id' ? fold(x.v) : '';
+        if (TO_MODES[f] && nx && (nx.t === 'id' || nx.t === 'str' || nx.t === 'bq' || (nx.t === 'num' && TO_MODES[f] !== 'sheet')) && !(nx.t === 'id' && kwOf(nx) && isCanon(nx))) { b.mode = TO_MODES[f]; i++; }
+        b.name = sheetName(b); break;
+      }
+      case 'append': if (tk[i] && kwOf(tk[i]) === 'to') b.appendTo = true; else b.name = sheetName(b); break;
+      case 'sort': {
+        const items = [];
+        while (i < tk.length) {
+          const x = tk[i];
+          if (!(x.t === 'str' || x.t === 'bq' || (x.t === 'id' && !kwOf(x) && !LOGIC.has(x.v) && !(NAMEW.has(fold(x.v)) && nameFollows(i))))) break;
+          const it = { v: x.v, s: x.s, e: x.e, desc: false }; i++;
+          const d = tk[i]; if (d && d.t === 'id' && Object.prototype.hasOwnProperty.call(SORT_DIR, fold(d.v))) { it.desc = SORT_DIR[fold(d.v)]; it.e = d.e; i++; }
+          items.push(it);
+          if (tk[i] && tk[i].t === 'op' && tk[i].v === ',') { i++; continue; }
+          if (isAndW(tk[i]) && !fillerAt(i)) { i++; continue; }
+          break;
+        }
+        if (!items.length) err(`\`${t.v}\` için sütun gerekli (ör. sort Tutar desc · sort Durum, Tutar desc · sırala Tutar azalan)`, t);
+        b.items = items; break;
+      }
+      case 'top': case 'bottom': {
+        let n = null, col = null;
+        for (let k = 0; k < 2; k++) {
+          const x = tk[i]; if (!x) break;
+          if (x.t === 'num' && n == null) { n = x.v; i++; }
+          else if (col == null && (x.t === 'str' || x.t === 'bq' || (x.t === 'id' && !kwOf(x) && !LOGIC.has(x.v)))) { col = { v: x.v, s: x.s, e: x.e }; i++; }
+          else break;
+        }
+        if (n == null || col == null || n < 1 || n % 1) err(`\`${t.v}\` biçimi: ${t.v} 3 Tutar (${kw === 'top' ? 'en büyük' : 'en küçük'} 3 satır) · ${kw === 'top' ? 'bottom' : 'top'} 2 Fiyat`, t);
+        b.n = n; b.col = col; break;
+      }
+      case 'apply': {
+        const x = tk[i];
+        if (x && x.t === 'call') { b.fn = { name: x.v, argSrc: x.argSrc, s: x.s, e: x.e }; i++; }
+        else if (x && x.t === 'id' && !kwOf(x)) { b.fn = { name: x.v, argSrc: '', s: x.s, e: x.e }; i++; }
+        else err(`\`${t.v}\` için fonksiyon gerekli (ör. ${t.v} Fonk() · list A apply Buyut() to G)`, t);
+        break;
+      }
       case 'rows': b.items = rowsItems(t, 'rows'); break;
       case 'move': {
         const x = tk[i], nx = tk[i + 1], f = x && x.t === 'id' ? fold(x.v) : '';
@@ -999,28 +1202,63 @@ function segment(tk, src, errs) {
         if (mf === 'row' || mf === 'satir') { b.mode = 'row'; i++; } else if (mf === 'cell' || mf === 'hucre') { b.mode = 'cell'; i++; }
         break;
       }
-      case 'copy': { const x = tk[i]; if (x && x.t === 'id' && KW[fold(x.v)] === 'all') { b.all = true; i++; } break; }
+      case 'copy': {
+        const x = tk[i];
+        if (x && x.t === 'id' && KW[fold(x.v)] === 'all') { b.all = true; i++; }
+        // copy A to G · copy A, C to G · copy Adet * Fiyat to G: değerleri gönderir (list gibi kaynak)
+        else if (x && ((x.t === 'id' && !kwOf(x) && !LOGIC.has(x.v)) || x.t === 'bq' || isBuiltinCall(x))) b.items = srcItems();
+        break;
+      }
     }
     b.e = i > 0 ? Math.max(b.e, tk[i - 1].e) : b.e;
     blocks.push(b);
   }
   return blocks;
 }
-function emptyStep(index, src, s) { return { index, src, s, fns: [], rows: null, wot: null, only: null, all: false, conds: [], new: false, to: null, copy: false, duplicate: false, choose: null, append: null, color: null, del: false, move: false, list: null, agg: [], spans: [], blocks: [] }; }
-function parseStep(src, off, index, errors) {
+function emptyStep(index, src, s) { return { index, src, s, fns: [], rows: null, wot: null, only: null, all: false, conds: [], new: false, to: null, copy: false, duplicate: false, choose: null, append: null, color: null, del: false, move: false, list: null, agg: [], spans: [], blocks: [], src: [] }; }
+function parseStepCore(src, off, index, errors) {
   const st = emptyStep(index, src, off);
   const E0 = errors.length;
   const errs = [];
-  const push = (msg, s, e) => errors.push({ step: index, msg, s: off + (s || 0), e: off + (e == null ? (s || 0) + 1 : e) });
+  const push = (msg, s, e, x) => errors.push(Object.assign({ step: index, msg, s: off + (s || 0), e: off + (e == null ? (s || 0) + 1 : e) }, x && x.fix ? { fix: x.fix, word: x.word } : {}));
   let tk;
   try { tk = mergeCalls(lex(src, true), src); } catch (e) { if (e instanceof SynErr) { push(e.msg, e.pos); return st; } throw e; }
   const blocks = segment(tk, src, errs);
-  for (const e of errs) push(e.msg, e.s, e.e);
+  for (const e of errs) push(e.msg, e.s, e.e, e);
   const span = (s, e, type) => st.spans.push({ s: off + s, e: off + e, type });
   let toSpan = null;
-  const once = (b, field) => { if (st[field] != null && st[field] !== false) push(`\`${b.word}\` bu adımda iki kez yazılmış`, b.s, b.e); };
+  const once = (b, field) => { if (st[field] != null && st[field] !== false) push(`\`${b.word || 'kaynak'}\` bu adımda iki kez yazılmış`, b.s, b.e); };
+  // kaynak öğeleri: sütun adı ya da ifade (`A * 1.2`, `upper(A)`)
+  const srcOf = b => (b.items || []).map(x => {
+    if (!x.expr) { span(x.s, x.e, 'col'); return { kind: 'col', v: x.v, s: off + x.s, e: off + x.e }; }
+    (x.toks || []).forEach(t => span(t.s, t.t === 'call' ? t.s + t.v.length : t.e, t.t === 'str' ? 'str' : t.t === 'num' ? 'num' : t.t === 'call' ? 'fn' : t.t === 'op' ? 'op' : 'col'));
+    let ast = null; try { ast = parseExpr(x.v); } catch (e) { if (e instanceof SynErr) push('Kaynak ifadesi: ' + e.msg, x.s + e.pos, x.e); else throw e; }
+    return { kind: 'expr', v: x.v, ast, s: off + x.s, e: off + x.e };
+  });
+  const setSrc = (b, copy) => {
+    const items = b.items || [];
+    if (items.length && st.src.length) {
+      const a = st.src.map(x => x.v).join(', '), c = items.map(x => x.v).join(', ');
+      push(`Kaynak iki kez yazılmış: «${a}» ve «${c}». Hepsi kaynaksa tek yerde virgülle yazın (list ${a}, ${c}); biri hedefse başına to yazın (to ${c})`, b.s, b.e); return;
+    }
+    if (b.kw === 'list' && !b.implied) { if (st.explicitList) push('`list` bu adımda iki kez yazılmış', b.s, b.e); st.explicitList = true; }
+    if (items.length) st.src = srcOf(b);
+    st.list = { cols: st.src.filter(x => x.kind === 'col').map(x => x.v) };
+    if (copy) st.copySrc = true;
+  };
+  st.src = [];
   for (const b of blocks) {
-    st.blocks.push({ kw: b.kw, word: b.word || (b.tok && b.tok.v), s: off + b.s, e: off + b.e });
+    st.blocks.push(Object.assign({ kw: b.kw, word: b.word || (b.tok && b.tok.v) || '', s: off + b.s, e: off + b.e }, b.implied ? { implied: true } : {}, b.kw === 'copy' && b.items ? { src: true } : {}, b.kw === 'choose' ? { pick: !!b.picks, bare: !!b.bare, filterOnly: !!b.filterOnly } : {}));
+    if (b.kw === 'list' && b.implied) { setSrc(b); continue; }
+    if (b.kw === 'if' && b.implied) {
+      if (b.atStart) st.impliedStart = true;
+      if (b.condS != null) {
+        const cs = src.slice(b.condS, b.condE);
+        (b.condToks || []).forEach(x => { if (x.t === 'str') span(x.s, x.e, 'str'); else if (x.t === 'num') span(x.s, x.e, 'num'); else if (x.t === 'id' || x.t === 'bq') span(x.s, x.e, LOGIC.has(x.v) ? 'op' : 'col'); else if (x.t === 'op') span(x.s, x.e, 'op'); });
+        try { st.conds.push({ src: cs, ast: parseExpr(cs), implied: true }); } catch (e) { if (e instanceof SynErr) push('Koşul: ' + e.msg, b.condS + e.pos, b.condE); else throw e; }
+      }
+      continue;
+    }
     if (b.kw === 'fn') {
       const t = b.tok; span(t.s, t.s + t.v.length, 'fn');
       const args = [];
@@ -1033,7 +1271,7 @@ function parseStep(src, off, index, errors) {
       st.fns.push({ name: t.v, args, s: off + t.s, e: off + t.e });
       continue;
     }
-    span(b.kwTok.s, b.kwTok.e, 'kw');
+    if (b.kwTok) span(b.kwTok.s, b.kwTok.e, 'kw');
     switch (b.kw) {
       case 'rows': once(b, 'rows'); st.rows = b.items || []; (b.items || []).forEach(x => span(x.s, x.e, 'num')); break;
       case 'wot': case 'only': st[b.kw] = (st[b.kw] || []).concat((b.items || []).map(x => x.v)); (b.items || []).forEach(x => span(x.s, x.e, 'col')); break;
@@ -1044,11 +1282,22 @@ function parseStep(src, off, index, errors) {
         try { st.conds.push({ src: cs, ast: parseExpr(cs) }); } catch (e) { if (e instanceof SynErr) push('`if` koşulu: ' + e.msg, b.condS + e.pos, b.condE); else throw e; }
       } break;
       case 'new': once(b, 'new'); st.new = true; break;
-      case 'to': once(b, 'to'); if (b.name) { st.to = b.name.v; st.toQuoted = !!b.name.quoted; span(b.name.s, b.name.e, 'sheet'); toSpan = st.spans[st.spans.length - 1]; } break;
-      case 'copy': st.copy = true; st.copyAll = !!b.all; break;
+      case 'to': once(b, 'to'); if (b.name) { st.to = b.name.v; st.toQuoted = !!b.name.quoted; st.toRef = b.name.ref || null; st.toMode = b.mode || null; span(b.name.s, b.name.e, 'sheet'); toSpan = st.spans[st.spans.length - 1]; } break;
+      case 'copy': if (b.items) setSrc(b, true); else { st.copy = true; st.copyAll = !!b.all; } break;
       case 'duplicate': st.duplicate = true; break;
-      case 'choose': once(b, 'choose'); { const it = b.items || []; const all = !it.length || (it.length === 1 && KW[fold(it[0].v)] === 'all'); st.choose = { all, cols: all ? [] : it.map(x => x.v) }; it.forEach(x => span(x.s, x.e, 'col')); } break;
-      case 'append': once(b, 'append'); if (b.name) { st.append = b.name.v; span(b.name.s, b.name.e, 'sheet'); } break;
+      case 'choose':
+        if (b.picks) { once(b, 'pick'); st.pick = b.picks; b.picks.forEach(x => span(x.s, x.e, 'num')); }
+        else if (b.filterOnly) { st.chooseIf = true; }
+        else if (b.bare) { once(b, 'pickAsk'); st.pickAsk = { s: off + b.s, e: off + b.e, word: b.word }; }
+        else { once(b, 'choose'); const it = b.items || []; const all = !!b.allNext || (it.length === 1 && KW[fold(it[0].v)] === 'all'); st.choose = { all, cols: all ? [] : it.map(x => x.v) }; if (all) st.all = true; it.forEach(x => span(x.s, x.e, all ? 'kw' : 'col')); }
+        break;
+      case 'append': if (b.appendTo) { once(b, 'appendTo'); st.appendTo = true; } else { once(b, 'append'); if (b.name) { st.append = b.name.v; span(b.name.s, b.name.e, 'sheet'); } } break;
+      case 'name': once(b, 'names'); st.names = (b.items || []).map(g => ({ v: g.v, s: off + g.s, e: off + g.e, words: g.words.map(w => ({ v: w.v, s: off + w.s, e: off + w.e })) })); (b.items || []).forEach(g => span(g.s, g.e, 'str')); break;
+      case 'link': st.link = true; break;
+      case 'unique': once(b, 'unique'); st.unique = { cols: (b.items || []).map(x => x.v) }; (b.items || []).forEach(x => span(x.s, x.e, 'col')); break;
+      case 'sort': once(b, 'sort'); st.sort = (b.items || []).map(x => ({ v: x.v, desc: x.desc })); (b.items || []).forEach(x => span(x.s, x.e, 'col')); break;
+      case 'top': case 'bottom': once(b, 'top'); if (b.col && b.n) { st.top = { dir: b.kw, n: b.n, col: b.col.v }; span(b.col.s, b.col.e, 'col'); } break;
+      case 'apply': once(b, 'apply'); if (b.fn) { if (b.fn.argSrc && b.fn.argSrc.trim()) push(`\`${b.word} ${b.fn.name}(…)\`: parantez boş olmalı; kaynak değer fonksiyona kendiliğinden verilir`, b.s, b.e); st.apply = { name: b.fn.name }; span(b.fn.s, b.fn.s + b.fn.name.length, 'fn'); } break;
       case 'color': once(b, 'color'); if (b.value != null) { st.color = { value: b.value, hex: b.hex, mode: b.mode || null }; span(b.vs, b.vs + String(b.value).length, 'color'); } break;
       case 'del': st.del = true; break;
       case 'move': st.move = true;
@@ -1056,7 +1305,7 @@ function parseStep(src, off, index, errors) {
         if (b.colItems) { st.moveSrc = { type: 'cols', items: b.colItems.map(x => x.v) }; b.colItems.forEach(x => span(x.s, x.e, 'col')); }
         if (b.dir) { st.moveDir = { dir: b.dir.dir, n: b.dir.n }; span(b.dir.s, b.dir.e, 'kw'); }
         break;
-      case 'list': once(b, 'list'); st.list = { cols: (b.items || []).map(x => x.v) }; (b.items || []).forEach(x => span(x.s, x.e, 'col')); break;
+      case 'list': setSrc(b); break;
       default: if (AGG[b.kw]) { st.agg.push({ kind: b.kw, cols: (b.items || []).map(x => x.v) }); (b.items || []).forEach(x => span(x.s, x.e, 'col')); }
     }
   }
@@ -1069,9 +1318,17 @@ function parseStep(src, off, index, errors) {
     }
     if (st.moveSrc && st.moveSrc.type === 'rows') { if (st.rows) push('`move` satırları ile `rows` birlikte yazılmış; birini kullanın', 0, src.length); else st.rows = st.moveSrc.items; }
   }
+  // `append Sayfa2 choose` (yalın): eskisi gibi tüm sütunlarda arama
+  if (st.pickAsk && st.append) { st.choose = { all: true, cols: [] }; st.pickAsk = null; }
   // birleşim denetimi
-  const others = st.fns.length || st.conds.length || st.rows || st.choose || st.append || st.color || st.del || st.move || st.list || st.agg.length || st.new || st.wot || st.only || st.all;
+  const others = st.fns.length || st.conds.length || st.rows || st.choose || st.append || st.color || st.del || st.move || st.list || st.agg.length || st.new || st.wot || st.only || st.all || st.pick || st.pickAsk || st.names || st.appendTo || st.unique || st.sort || st.top || st.apply || st.link;
   if (errors.length === E0) {
+    if (st.appendTo && st.append) push('`append to …` (hedefe ekle) ile `append Sayfa` (başka sayfadan ekle) birlikte yazılmaz', 0, src.length);
+    if (st.appendTo && (st.new || st.move || st.del)) push('`append to` hedefin altına yazar; `new` / `move` / `del` ile birlikte kullanılmaz', 0, src.length);
+    if (st.move && (st.names || st.link || st.apply || st.src.length)) push('`move` satırları taşır; `name` / `link` / `apply` / kaynak sütun ile birlikte kullanılmaz (değer göndermek için: list A to E)', 0, src.length);
+    if (st.del && (st.names || st.appendTo || st.to)) push('`del` satırları siler; hedef (`to` / `append to` / `name`) ile birlikte kullanılmaz', 0, src.length);
+    if (st.agg.length && (st.appendTo || st.names)) push('`sum` / `avg` / `count` özeti sütunun altına yazar; `append to` / `name` ile birlikte kullanılmaz', 0, src.length);
+    if (st.link && st.apply) push('`link` (canlı bağlantı) ile `apply` birlikte yazılmaz; fonksiyonun formül karşılığı varsa zaten formül yazılır', 0, src.length);
     if (st.copy && !st.to) push('`copy` için hedef gerekli: copy all to SayfaAdi', 0, src.length);
     if ((st.copy || st.duplicate) && others) push('`copy` / `duplicate` sayfanın tamamını kopyalar; başka blokla birlikte kullanılmaz', 0, src.length);
     if (st.move && !st.to && !st.moveDir) push('`move` için hedef gerekli: move 2 to end · move 5 up · move to Arsiv if …', 0, src.length);
@@ -1080,7 +1337,6 @@ function parseStep(src, off, index, errors) {
     if (st.moveDir && colMove && (st.moveDir.dir === 'up' || st.moveDir.dir === 'down')) push('Sütun taşırken left / right (sol / sağ) kullanın', 0, src.length);
     if (st.moveDir && !colMove && (st.moveDir.dir === 'left' || st.moveDir.dir === 'right')) push('Satır taşırken up / down (yukarı / aşağı) kullanın', 0, src.length);
     if (colMove && (st.conds.length || st.rows || st.choose || st.fns.length || st.color || st.list || st.agg.length || st.new)) push('Sütun taşıma (move Fiyat to end) tek başına kullanılır', 0, src.length);
-    if (st.to && st.list) push('`to` ile `list` birlikte kullanılmaz (list sayfayı değiştirmez)', 0, src.length);
     if (st.del && st.move) push('`move` zaten taşıyıp siler; `del` ile birlikte yazmayın', 0, src.length);
     if (st.append && (st.to || st.new || st.move || st.del)) push('`append` etkin sayfaya ekler; `new` / `to` / `move` / `del` ile birlikte kullanılmaz', 0, src.length);
     if (st.copy && st.duplicate) push('`copy` ile `duplicate` aynı işi yapar; birini yazın', 0, src.length);
@@ -1094,7 +1350,7 @@ function parse(line) {
   const parts = splitSteps(line);
   parts.forEach((p, i) => {
     if (!p.src.trim()) { errors.push({ step: i, msg: parts.length > 1 ? (i ? '`->` sonrasında adım boş' : '`->` öncesinde adım boş') : 'Komut boş', s: p.s, e: p.s }); return; }
-    steps.push(parseStep(p.src, p.s, i, errors));
+    const st = parseStep(p.src, p.s, i, errors); st.lineText = line; steps.push(st);
   });
   return { steps, errors };
 }
@@ -1112,29 +1368,51 @@ function isCommand(text, ctx) {
   if (typeof text !== 'string') return false;
   const t = cleanText(text).trim();
   if (!t || t[0] === '=' || t[0] === "'" || /^def\s/i.test(t) || /^[+\-]?[\d.,\s%₺$€:/-]+$/.test(t)) return false;
-  let P; try { P = parse(t); } catch (e) { return false; }
-  if (P.errors.length || !P.steps.length) return false;
-  const multi = P.steps.length > 1;
-  if (!multi && !/[\s(]/.test(t)) return false; // tek kelime
   const defs = codeDefsOf(ctx); const dIdx = defs ? new Set(Object.keys(defs).map(norm)) : null;
   const wb = ctx && ctx.sheets ? ctx : null; let T = null;
   if (wb) { try { T = table(wb, wb.active); } catch (e) { T = null; } }
+  if (/^(lookup|bul)\s+\$?[A-Z]{1,3}\$?[1-9]\d*\b/i.test(t)) return true;
+  let P; try { P = parse(t); } catch (e) { return false; }
+  if (P.errors.length && wb) { const t2 = protectTypos(cleanText(t), P, wb, defs); if (t2) { try { P = parse(t2); } catch (e) { return false; } } }
+  if (P.errors.length || !P.steps.length) return false;
+  const multi = P.steps.length > 1;
+  if (!multi && !/[\s(]/.test(t)) return false; // tek kelime
   const colOk = n => /^[A-Z]{1,3}$/.test(n) || (!!T && resolveIn(wb, T, n) >= 0);
+  // anahtar kelimesiz kaynak / örtük koşul için: gerçekten tablonun sütunu olmalı ("Ali to Veli" komut değil)
+  const strictCol = n => { if (n == null) return false; n = String(n); if (ALIASW.includes(norm(n))) return false; if (!T) return /^[A-Z]{1,2}$/.test(n); const c = resolveIn(wb, T, n); return c >= T.c0 && c <= T.c1 && T.cols.length > 0; };
+  const exprNames = ast => { const out = []; const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name') out.push(n.v); for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); }; walk(ast); return out; };
+  const srcOk = (items, strict) => items.length > 0 && items.every(x => x.kind === 'col' ? (strict ? strictCol(x.v) : colOk(x.v)) : !!x.ast && (() => { const ns = exprNames(x.ast), ok1 = n => (strict ? strictCol(n) : colOk(n)); return ns.length > 0 && (ns.some(ok1) || !strict) && ns.every(n => ok1(n) || ALIASW.includes(norm(n))); })());
   const sheetOk = n => !!wb && wb.sheetIndex(n) >= 0;
+  const Tact = T;
   for (const st of P.steps) {
+    if (wb) { const fi = st.from ? wb.sheetIndex(String(st.from.sheet).trim()) : -1; if (st.from && fi < 0) return false; T = fi >= 0 ? table(wb, fi) : Tact; }
     const nb = st.blocks.length; let strong = 0, weakOk = true, english = true;
     for (const f of st.fns) {
       if (dIdx) { if (!dIdx.has(norm(f.name))) return false; }
       else { if (X.lookupFn(f.name)) return false; if (f.args.length && nb === 1) return false; }
       strong++;
     }
+    if (st.impliedStart) { const a = st.conds[0] && st.conds[0].ast; const L = a && a.k === 'cmp' ? a.items[0] : null; if (!L || L.k !== 'name' || !strictCol(L.v)) return false; strong++; }
     for (const b of st.blocks) {
       if (b.kw === 'fn') continue;
-      if (!CANON.has(fold(b.word))) english = false;
+      if (b.extra) { strong++; continue; }
+      if (b.implied) {
+        if (b.kw === 'list') { if (!srcOk(st.src, true)) return false; }
+        if (b.kw === 'if' && !st.impliedStart && st.conds.length) strong++;
+        continue;
+      }
+      if (!CANON.has(fold(b.word)) && !NAMEW.has(fold(b.word))) english = false;
       switch (b.kw) {
+        case 'name': case 'link': break;
+        case 'unique': case 'sort': case 'top': case 'bottom': {
+          const cs = b.kw === 'unique' ? (st.unique ? st.unique.cols : []) : b.kw === 'sort' ? (st.sort || []).map(x => x.v) : st.top ? [st.top.col] : [];
+          if (!cs.every(colOk)) weakOk = false; break;
+        }
+        case 'apply': if (!st.apply || (dIdx && !dIdx.has(norm(st.apply.name)))) return false; break;
         case 'if': { const a = st.conds[0] && st.conds[0].ast; if (a && (a.k === 'cmp' || a.k === 'and' || a.k === 'or' || a.k === 'not' || a.k === 'call')) strong++; else if (nb === 1) return false; break; }
         case 'color': if (nb === 1 && !multi) return false; strong++; break;
-        case 'rows': case 'copy': case 'duplicate': strong++; break;
+        case 'rows': case 'duplicate': strong++; break;
+        case 'copy': if (b.src) { if (!srcOk(st.src, false)) return false; } strong++; break;
         case 'move': {
           const ms = st.moveSrc;
           if (!ms && !st.conds.length && !st.rows && !st.choose && !multi) return false;
@@ -1142,10 +1420,13 @@ function isCommand(text, ctx) {
           strong++; break;
         }
         case 'to': if (nb === 1 && !sheetOk(st.to)) return false; strong++; break;
-        case 'append': if (nb === 1 && !sheetOk(st.append)) return false; strong++; break;
-        case 'choose': if (CANON.has(fold(b.word)) || (st.choose && !st.choose.all && st.choose.cols.every(colOk))) strong++; else weakOk = false; break;
+        case 'append': if (st.appendTo) break; if (nb === 1 && !sheetOk(st.append)) return false; strong++; break;
+        case 'choose':
+          if (b.pick) { strong++; break; }
+          if (b.filterOnly || b.bare) { if (!CANON.has(fold(b.word))) english = false; break; }
+          if (CANON.has(fold(b.word)) || (st.choose && !st.choose.all && st.choose.cols.every(colOk))) strong++; else weakOk = false; break;
         case 'wot': case 'only': if (!(st[b.kw] || []).every(colOk)) weakOk = false; break;
-        case 'list': if (!st.list.cols.every(colOk)) weakOk = false; else if (st.list.cols.length) strong++; break;
+        case 'list': if (st.src.length && !srcOk(st.src, false)) weakOk = false; else if (st.src.length) strong++; break;
         default: if (AGG[b.kw]) { const a = st.agg.find(x => x.kind === b.kw); if (a && a.cols.length) { if (a.cols.every(colOk)) strong++; else weakOk = false; } }
       }
     }
@@ -1220,8 +1501,8 @@ function appendData(ctx, ti, headers, data, hstyles) {
   if (!T.cols.length) {
     let r0 = 0;
     if (headers.some(h => h)) { headers.forEach((h, j) => wb.setCell(ti, 0, j, { v: h, s: (hstyles && hstyles[j]) || { b: true } })); r0 = 1; }
-    data.forEach((row, i) => row.forEach((x, j) => { if (x.v != null || x.s) wb.setCell(ti, r0 + i, j, { v: x.v, s: x.s }); }));
-    out.rows = data.map((_, i) => r0 + i); out.created = true; return out;
+    data.forEach((row, i) => row.forEach((x, j) => { if (x.v != null || x.s || x.f) wb.setCell(ti, r0 + i, j, { v: x.v, f: x.f || null, s: x.s }); }));
+    out.rows = data.map((_, i) => r0 + i); out.cols = headers.map((h, j) => j); out.created = true; return out;
   }
   let map;
   const byName = headers.map(h => h ? T.byKey.get(norm(h)) : undefined);
@@ -1238,11 +1519,12 @@ function appendData(ctx, ti, headers, data, hstyles) {
   const fillCols = lastData >= 0 ? T.cols.map(c => c.index).filter(c => !mapped.has(c) && (wb.cell(ti, lastData, c) || {}).f != null) : [];
   data.forEach((row, i) => {
     const r = at + i;
-    row.forEach((x, j) => { const c = map[j]; if (c == null) return; if (x.v != null || x.s) wb.setCell(ti, r, c, { v: x.v, s: x.s }); });
+    row.forEach((x, j) => { const c = map[j]; if (c == null) return; if (x.v != null || x.s || x.f) wb.setCell(ti, r, c, { v: x.v, f: x.f || null, s: x.s }); });
     for (const c of fillCols) { const s0 = wb.cell(ti, lastData, c); wb.setCell(ti, r, c, { f: X.shiftFormula(s0.f, r - lastData, 0), s: s0.s }); }
     out.rows.push(r);
   });
   if (sumRows.length) refreshSummaries(wb, ti);
+  out.cols = map.filter(c => c != null);
   return out;
 }
 // Satırları toplu siler; formül başvurularını düzeltir (az sayıda blokta model.shift kullanılır)
@@ -1610,20 +1892,403 @@ function orderFns(fis, deps) {
   return out;
 }
 
+// ================= Boru hattı: kaynak → süzgeç → hedef =================
+const RE_ADDR = /^\$?([A-Z]{1,3}|[a-z])\$?([1-9]\d{0,6})$/;
+function parseAddrRef(s) { const m = RE_ADDR.exec(String(s || '').trim()); if (!m) return null; const c = X.colIndex(m[1].toUpperCase()), r = +m[2] - 1; if (c >= KC || r >= 1048576) return null; return { r, c }; }
+function quoteSheet(n) { return /^[A-Za-z_À-￿][A-Za-z0-9_À-￿]*$/.test(n) && !/^[A-Za-z]{1,3}\d+$/.test(n) ? n : "'" + String(n).replace(/'/g, "''") + "'"; }
+function renderAt(t, r, prefix) { let s = ''; const rn = r + 1; for (const x of t.p) s += typeof x === 'string' ? x : (prefix || '') + X.colName(x.c) + rn; return s; }
+// Türkçe ayrılma eki: K5'ten · E16'dan · A20'den
+function ablative(addr) {
+  const m = /(\d+)$/.exec(addr); if (!m) return addr + "'den"; const n = +m[1];
+  const last = n % 10, tens = n % 100, back = { 1: 'den', 2: 'den', 3: 'ten', 4: 'ten', 5: 'ten', 6: 'dan', 7: 'den', 8: 'den', 9: 'dan' };
+  let suf;
+  if (last) suf = back[last];
+  else if (tens) suf = { 10: 'dan', 20: 'den', 30: 'dan', 40: 'tan', 50: 'den', 60: 'tan', 70: 'ten', 80: 'den', 90: 'dan' }[tens];
+  else suf = n % 1000 ? 'den' : 'den';
+  return addr + "'" + suf;
+}
+// Hatalı yazım önerisi verilen sözcük aslında sütun / sayfa / def adıysa (ör. «Lisa» sütunu) ters tırnakla korunup yeniden ayrıştırılır
+function protectTypos(line, P, wb, defs) {
+  const errs = P.errors; if (!errs.length || errs.some(e => !e.fix)) return null;
+  let T = null; try { T = table(wb, wb.active); } catch (e) { T = null; }
+  const D = defs || codeDefsOf(wb) || {};
+  const known = w => (T && T.byKey.has(norm(w))) || wb.sheetIndex(w) >= 0 || Object.keys(D).some(n => norm(n) === norm(w));
+  if (!errs.every(e => known(e.word))) return null;
+  let out = line; for (const e of errs.slice().sort((a, b) => b.s - a.s)) out = out.slice(0, e.s) + '`' + out.slice(e.s, e.e) + '`' + out.slice(e.e);
+  return out;
+}
+// `choose` (yalın) yerine seçilen sıra numaraları: choose 1,3,7 · choose 2:5 (ardışıklar kısaltılır)
+function pickText(nums) {
+  const a = [...new Set((nums || []).map(Number).filter(n => n >= 1 && n % 1 === 0))].sort((x, y) => x - y), out = [];
+  for (let k = 0; k < a.length;) { let j = k; while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++; out.push(j - k >= 2 ? `${a[k]}:${a[j]}` : j > k ? `${a[k]}, ${a[j]}` : `${a[k]}`); k = j + 1; }
+  return out.join(', ');
+}
+// metindeki step. adımın yalın `choose`'unu (ya da sayılı choose'unu) `choose <nums>` yapar; nums null → yalın `choose`
+function fillChoose(line, step, nums) {
+  const src = cleanText(line); const P = parse(src);
+  const st = P.steps.find(s => s.index === (step || 0)) || P.steps[0]; if (!st) return src;
+  const b = st.blocks.find(x => x.kw === 'choose' && (x.bare || x.pick)); if (!b) return src;
+  const word = src.slice(b.s, b.e).match(/^\S+/)[0];
+  const txt = nums && nums.length ? `${word} ${pickText(nums)}` : word;
+  return src.slice(0, b.s) + txt + src.slice(b.e);
+}
+// hedef çözümleme: adres → hücre; var olan sayfa → sayfa; tablonun başlığı ya da 1–2 BÜYÜK harf → sütun; başka ad → sayfa
+function resolveTarget(ctx, st) {
+  const wb = ctx.wb, si = ctx.si;
+  if (st.move || st.copy || st.duplicate) return null;
+  if (st.new) return { kind: 'new' };
+  if (st.to == null) return null;
+  const raw = String(st.to).trim();
+  const colIn = (ti, name, mode) => {
+    const Tt = table(wb, ti); const c = resolveIn(wb, Tt, name);
+    if (c >= 0) return { kind: 'col', si: ti, c };
+    if (/^[A-Za-z]{1,3}$/.test(name) && (mode === 'col' || /^[A-Z]{1,3}$/.test(name))) { const ci = X.colIndex(name.toUpperCase()); if (ci < KC) return { kind: 'col', si: ti, c: ci }; }
+    if (mode === 'col') { if (Tt.hr < 0 && Tt.cols.length) fail(`\`to column ${name}\`: «${wb.sheets[ti].name}» sayfasında başlık satırı yok; sütun harfi yazın (ör. to E)`); return { kind: 'col', si: ti, c: Tt.cols.length ? Tt.c1 + 1 : 0, newHeader: name.replace(/_/g, ' ') }; }
+    return null;
+  };
+  if (st.toRef != null) {
+    let ti = wb.sheetIndex(raw);
+    if (ti < 0) {
+      const h = closest(raw, sheetNames(wb));
+      if (h) fail(`\`to ${raw}!${st.toRef}\`: «${raw}» sayfası yok; \`${h}\` mı? (yeni sayfa açmak için adı doğru yazın)`);
+      ti = createSheet(ctx, raw); ctx.res.messages.push(`«${raw}» sayfası açıldı.`);
+    }
+    const a = parseAddrRef(st.toRef); if (a) return { kind: 'cell', si: ti, r: a.r, c: a.c };
+    const x = colIn(ti, st.toRef, 'col'); if (x) return x;
+    fail(`\`to ${raw}!${st.toRef}\`: sütun ya da hücre anlaşılmadı (ör. to ${raw}!E · to ${raw}!E5)`);
+  }
+  const mode = st.toMode;
+  if (mode === 'sheet') return { kind: 'sheet', name: raw };
+  if (mode === 'cell') { const a = parseAddrRef(raw); if (!a) fail(`\`to cell ${raw}\`: hücre adresi bekleniyor (ör. to cell E5)`); return { kind: 'cell', si, r: a.r, c: a.c }; }
+  if (mode === 'col') return colIn(si, raw, 'col');
+  if (!st.toQuoted) { const a = parseAddrRef(raw); if (a) { const tg = { kind: 'cell', si, r: a.r, c: a.c }; if (wb.sheetIndex(raw) >= 0) tg.note = `«${raw}» hücre adresi sayıldı; aynı adlı sayfaya yazmak için: to sheet ${raw}`; return tg; } }
+  if (wb.sheetIndex(raw) >= 0) {
+    const tg = { kind: 'sheet', name: raw };
+    if (!st.toQuoted && colIn(si, raw, null)) tg.note = `«${raw}» adlı sayfa olduğu için sayfaya yazıldı; ${raw} sütunu için: to column ${raw}`;
+    return tg;
+  }
+  if (!st.toQuoted) { const x = colIn(si, raw, null); if (x) return x; }
+  return { kind: 'sheet', name: raw };
+}
+function strictColIn(wb, T, name) { const c = resolveIn(wb, T, name); return c >= T.c0 && c <= T.c1 && T.cols.length ? c : -1; }
+// `name Gerekli A, C` (kaynak ayrıca yazılmadıysa): sondaki gerçek sütun adları kaynak, öncesi başlıktır
+function splitNameSource(wb, T, st) {
+  if (!st.names || st.src.length || st.fns.length || st.apply) return null;
+  const W = []; st.names.forEach((g, gi) => g.words.forEach(w => W.push(Object.assign({ gi }, w))));
+  for (let k = 1; k < W.length; k++) {
+    if (!W.slice(k).every(w => strictColIn(wb, T, w.v) >= 0)) continue;
+    const head = W[k - 1], names = [];
+    for (let gi = 0; gi < head.gi; gi++) names.push(st.names[gi]);
+    const g = st.names[head.gi], firstW = g.words[0], L = st.lineText || '';
+    names.push({ v: L ? L.slice(firstW.s, head.e) : g.words.slice(0, g.words.findIndex(w => w.s === head.s) + 1).map(w => w.v).join(' '), s: firstW.s, e: head.e, words: [] });
+    return { names, src: W.slice(k).map(w => ({ kind: 'col', v: w.v, s: w.s, e: w.e })) };
+  }
+  return null;
+}
+function valueAlias(wb, T, st, srcItems) {
+  let c = -1, how = '';
+  const firstCol = (srcItems || []).find(x => x.kind === 'col');
+  if (firstCol) { c = resolveIn(wb, T, firstCol.v); how = 'ilk kaynak sütun'; }
+  if (c < 0) for (const x of srcItems || []) if (x.kind === 'expr' && x.ast) { const ns = []; const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name') ns.push(n.v); for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); }; walk(x.ast); for (const n of ns) { const cc = resolveIn(wb, T, n); if (cc >= 0) { c = cc; how = 'ifadedeki ilk sütun'; break; } } if (c >= 0) break; }
+  if (c < 0 && T.cols.length) { c = T.cols[0].index; how = 'tablonun ilk sütunu'; }
+  return { c, how, map: c >= 0 ? new Map(ALIASW.map(k => [k, c])) : null };
+}
+const usesAlias = st => { const re = /(^|[^\p{L}\p{N}_`])(value|değer|deger|VALUE|DEĞER)(?![\p{L}\p{N}_])/u; return st.conds.some(c => re.test(c.src)) || st.src.some(x => x.kind === 'expr' && re.test(x.v)); };
+// süzgeçlerin sabit sırası: (rows → koşul zaten uygulandı) → unique → sort → top/bottom → sıra numaralı choose → yalın choose (seçim listesi)
+function cmpSort(a, b) {
+  const blank = v => v == null || v === '';
+  if (blank(a) || blank(b)) return blank(a) && blank(b) ? 0 : blank(a) ? 1 : -1;
+  const rank = v => typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : typeof v === 'boolean' ? 2 : 3;
+  const ra = rank(a), rb = rank(b); if (ra !== rb) return ra - rb;
+  if (ra === 0) return a - b; if (ra === 1) return a.localeCompare(b, 'tr', { sensitivity: 'base', numeric: true }); if (ra === 2) return (a ? 1 : 0) - (b ? 1 : 0); return 0;
+}
+async function postFilters(ctx, st, si, T, rows, srcCols) {
+  const wb = ctx.wb, res = ctx.res;
+  const v = (r, c) => { const x = wb.value(si, r, c); return X.isErr(x) ? null : x; };
+  if (st.unique) {
+    const cols = st.unique.cols.length ? st.unique.cols.map(n => mustCol(wb, T, n, '`unique`')) : (srcCols && srcCols.length ? srcCols : T.cols.map(c => c.index));
+    const seen = new Set(), n0 = rows.length;
+    rows = rows.filter(r => { const k = cols.map(c => { const x = v(r, c); return typeof x === 'string' ? 's' + fold(x) : typeof x + ':' + String(x); }).join('\u0001'); if (seen.has(k)) return false; seen.add(k); return true; });
+    if (rows.length < n0) res.messages.push(`unique: ${n0 - rows.length} yinelenen satır atıldı.`);
+  }
+  if (st.sort && st.sort.length) {
+    const keys = st.sort.map(x => ({ c: mustCol(wb, T, x.v, '`sort`'), desc: x.desc }));
+    rows = rows.map((r, i) => ({ r, i })).sort((a, b) => { for (const k of keys) { const va = v(a.r, k.c), vb = v(b.r, k.c); const bl = x => x == null || x === ''; let d = cmpSort(va, vb); if (k.desc && !bl(va) && !bl(vb)) d = -d; if (d) return d; } return a.i - b.i; }).map(x => x.r);
+  }
+  if (st.top) {
+    const c = mustCol(wb, T, st.top.col, '`' + st.top.dir + '`'), desc = st.top.dir === 'top';
+    const vals = rows.filter(r => { const x = v(r, c); return x != null && x !== ''; });
+    rows = vals.map((r, i) => ({ r, i })).sort((a, b) => { const d = cmpSort(v(a.r, c), v(b.r, c)); return (desc ? -d : d) || a.i - b.i; }).slice(0, st.top.n).map(x => x.r);
+  }
+  const pickBy = (nums, word) => {
+    const n = rows.length, bad = nums.filter(k => k < 1 || k > n), ok = nums.filter(k => k >= 1 && k <= n);
+    if (!ok.length) fail(`\`${word}\`: ${nums.length === 1 ? nums[0] + '. öğe' : 'seçilen sıra numaraları'} yok; sonuç ${n} satır${n ? ` (1–${n} arası yazın)` : ''}`);
+    if (bad.length) res.messages.push(`${word}: ${bad.join(', ')}. öğe yok (sonuç ${n} satır); alınmadı.`);
+    const seen = new Set(); return ok.filter(k => !seen.has(k) && seen.add(k)).map(k => rows[k - 1]);
+  };
+  if (st.pick) {
+    const n = rows.length, nums = [];
+    for (const it of st.pick) {
+      if (it.type === 'first') for (let k = 1; k <= Math.min(it.n, n); k++) nums.push(k);
+      else if (it.type === 'last') for (let k = Math.max(1, n - it.n + 1); k <= n; k++) nums.push(k);
+      else { const b = it.b === Infinity ? Math.max(n, it.a) : it.b; for (let k = it.a; k <= b; k++) nums.push(k); }
+    }
+    rows = pickBy(nums, 'choose');
+  }
+  if (st.pickAsk) {
+    if (typeof ctx.opts.pick !== 'function') fail('`choose` için seçim gerekli (ör. choose 1,3 · choose first 5 · choose 2:4)');
+    const cols = srcCols && srcCols.length ? srcCols : T.cols.map(c => c.index);
+    const info = { title: `Seçin — ${rows.length} satır`, sheetName: wb.sheets[si].name, step: ctx.stepNo, headers: cols.map(c => colLabel(T, c)), columns: cols.map(c => X.colName(c)),
+      rows: rows.slice(0, 2000).map((r, k) => ({ n: k + 1, row: r + 1, cells: cols.map(c => wb.display(si, r, c)) })), total: rows.length, hasTarget: !!ctx.hasTarget, line: ctx.line };
+    const ans = await ctx.opts.pick(info);
+    if (ans == null || (Array.isArray(ans) && !ans.length)) fail('İptal edildi', { cancelled: true });
+    rows = pickBy((Array.isArray(ans) ? ans : ans.nums || []).map(Number), 'choose');
+  }
+  return rows;
+}
+function lastFilledRows(wb, ti, cols, from, skip) {
+  const set = new Set(cols), out = new Map(cols.map(c => [c, from - 1]));
+  for (const [k, cell] of wb.sheets[ti].cells) { const c = kc(k); if (!set.has(c) || !filled(cell)) continue; const r = kr(k); if (r < from || (skip && skip.has(r))) continue; if (r > out.get(c)) out.set(c, r); }
+  return out;
+}
+// Boru hattının yazma adımı: çıktı sütunlarını hesaplar, hedefe (sütun / hücre / etkin hücre / sayfa / yeni sayfa) yazar
+async function pipeWrite(ctx, st, tg, rows, T, fnSpecs, rec) {
+  const wb = ctx.wb, si = ctx.si, res = ctx.res, sname = wb.sheets[si].name;
+  // 1) kaynak öğeleri
+  let srcItems = st.src.slice(), names = st.names ? st.names.map(g => g.v) : null;
+  const sp = splitNameSource(wb, T, st);
+  if (sp) { srcItems = sp.src; names = sp.names.map(g => g.v); }
+  const alias = valueAlias(wb, T, st, srcItems);
+  if (usesAlias(st) && alias.how && alias.how !== 'ilk kaynak sütun' && !T.byKey.has('value') && !T.byKey.has('deger')) res.messages.push(`value = ${colLabel(T, alias.c)} (${alias.how}).`);
+  const env = makeEnv(wb, si, ctx.D); env.alias = alias.map;
+  const outs = [];
+  const colOut = (c, label) => ({ kind: 'col', c, header: label || colLabel(T, c) });
+  if (!srcItems.length && !fnSpecs.length) for (const c of pickCols(wb, T, st, null)) outs.push(colOut(c));
+  const bases = [];
+  for (const x of srcItems) {
+    if (x.kind === 'col') { const c = mustCol(wb, T, x.v, '`list`'); bases.push({ kind: 'col', c, header: colLabel(T, c), ast: { k: 'name', v: T.cols.find(o => o.index === c) && T.cols.find(o => o.index === c).header || X.colName(c) } }); }
+    else { if (!x.ast) fail('Kaynak ifadesi okunamadı: ' + x.v); const ce = compileRowExpr(env, x.ast, `\`${x.v}\``); bases.push({ kind: 'expr', f: ce.f, cols: [...ce.cols], ast: x.ast, header: x.v.length > 30 ? x.v.slice(0, 29) + '…' : x.v }); }
+  }
+  if (st.apply) {
+    const d = lookupDef(ctx, st.apply.name);
+    if (!d) fail(`\`${st.apply.name}\` adında fonksiyon (def) yok` + hint(st.apply.name, Object.keys(ctx.D.defs)) + `; önce \`def ${st.apply.name}(x): return …\` yazın`);
+    const comp = compileDef(env, d);
+    if (!bases.length) fail(`\`apply ${d.name}()\`: hangi sütuna? Örnek: list A apply ${d.name}() to G`);
+    if (comp.params.length > 1) { const miss = comp.params.filter((p, i) => comp.paramCols[i] == null); if (miss.length) fail(`\`${d.name}\`: \`${miss[0]}\` sütunu bulunamadı (çok parametreli fonksiyonda parametre adları sütun adı olmalı; tek parametreli fonksiyon kaynağın değerini alır)` + hint(miss[0], headerNames(T))); }
+    for (const b of bases) outs.push({ kind: 'apply', comp, base: b, header: `${d.name}(${b.header})` });
+  } else outs.push(...bases);
+  for (const x of fnSpecs) {
+    if (!x.d) fail(`\`${x.f.name}\` adında fonksiyon (def) yok` + hint(x.f.name, Object.keys(ctx.D.defs)) + `; önce \`def ${x.f.name}(…): return …\` yazın`);
+    const comp = compileDef(env, x.d);
+    const miss = comp.params.filter((p, i) => comp.paramCols[i] == null && !(x.f.args && i < x.f.args.length));
+    if (miss.length) fail(`\`${x.f.name}\`: \`${miss[0]}\` sütunu bulunamadı` + hint(miss[0], headerNames(T)));
+    const argFns = x.f.args.length ? x.f.args.map(a => compileRowExpr(env, a.ast, `\`${x.f.name}(…)\``).f) : null;
+    outs.push({ kind: 'fn', comp, argFns, argAsts: x.f.args.map(a => a.ast), header: x.d.name });
+  }
+  if (names && names.length > outs.length) fail(`\`name\`: ${names.length} başlık yazılmış ama ${outs.length} sütun gönderiliyor; fazla adı silin ya da kaynağa sütun ekleyin (ör. name ${outs.map((o, j) => 'Ad' + (j + 1)).join(', ')})`);
+  const W = outs.length;
+  // 2) hücre değerleri (DEĞER + sayı biçimi + dolgu; link → canlı formül)
+  if (!rows.length) { res.messages.push('Uyan satır yok; hiçbir şey yazılmadı.'); rec.kind = 'write'; rec.count = 0; return; }
+  const nfOf = (r, c) => { const cell = wb.cell(si, r, c); return cell && cell.s && cell.s.nf || null; };
+  const firstNf = (r, cs) => { for (const c of cs || []) { const n = nfOf(r, c); if (n) return n; } return null; };
+  const tplCache = new Map();
+  const tplOf = (o) => {
+    if (tplCache.has(o)) return tplCache.get(o);
+    let t = null;
+    try {
+      if (o.kind === 'expr') t = trExpr(env, o.ast, { vars: new Map(), stack: new Set(), row: true });
+      else if (o.kind === 'fn') t = translateFn(env, o.comp, o.argAsts.length ? o.argAsts : null);
+      else if (o.kind === 'apply') t = o.comp.params.length === 1 ? translateFn(env, o.comp, [o.base.ast]) : translateFn(env, o.comp, null);
+    } catch (e) { if (!(e instanceof Untr)) throw e; t = null; }
+    tplCache.set(o, t); return t;
+  };
+  const ownNf = o => { if (o.kind !== 'fn' && o.kind !== 'apply') return null; const c = resolveIn(wb, T, o.comp.name); return c >= 0 && T.rows.length ? nfOf(T.rows[0], c) : null; };
+  const data = rows.map(r => outs.map(o => {
+    env.ops = 0; let v, cs = [];
+    try {
+      if (o.kind === 'col') { v = outVal(wb.value(si, r, o.c)); cs = [o.c]; }
+      else if (o.kind === 'expr') { v = normOut(o.f({ r, depth: 0 })); cs = o.cols; }
+      else if (o.kind === 'fn') { v = normOut(o.comp.run(o.argFns ? o.argFns.map(f => f({ r, depth: 0 })) : null, r, 0)); cs = [...o.comp.paramCols.filter(c => c != null), ...o.comp.cols]; }
+      else { const bv = o.base.kind === 'col' ? readCell(wb, si, r, o.base.c) : o.base.f({ r, depth: 0 }); v = normOut(o.comp.params.length === 1 ? o.comp.run([bv], r, 0) : o.comp.run(null, r, 0)); cs = o.base.kind === 'col' ? [o.base.c] : o.base.cols; }
+    } catch (e) { if (e instanceof RtErr) v = e; else throw e; }
+    if (v instanceof RtErr) v = v.code;
+    const s = {};
+    if (o.kind === 'col') { const cell = wb.cell(si, r, o.c); if (cell && cell.s) { if (cell.s.nf) s.nf = cell.s.nf; if (cell.s.bg) s.bg = cell.s.bg; } }
+    else if (typeof v === 'number') { const nf = ownNf(o) || firstNf(r, cs); if (nf) s.nf = nf; }
+    return { v, s, r };
+  }));
+  // 3) hedef konumu
+  const kind = tg ? tg.kind : 'none';
+  const ab = (a, b) => a === b ? a : a + '–' + b;
+  if (kind === 'none') {
+    const headers = outs.map((o, j) => names && names[j] != null ? names[j] : o.header);
+    res.list = { title: `«${sname}» — ${rows.length} satır`, sheet: sname, headers, columns: outs.map(o => o.kind === 'col' ? X.colName(o.c) : ''), rows: data.map(row => row.map(x => x.v == null ? '' : X.formatValue(x.v, x.s.nf))), rowNumbers: rows.slice() .map(r => r + 1) };
+    if (st.color) { const cols = T.cols.map(c => c.index); for (const r of rows) for (const c of cols) wb.setStyle(si, r, c, { bg: st.color.hex }); res.messages.push(`${rows.length} satır boyandı (${st.color.value}).`); }
+    rec.kind = 'list'; return;
+  }
+  if (kind === 'sheet' || kind === 'new') {
+    let ti, created = false, newName = null;
+    if (kind === 'new') { newName = uniqueSheetName(wb, 'Sonuç'); ti = createSheet(ctx, newName); created = true; }
+    else { ti = wb.sheetIndex(tg.name); if (ti === si) fail('`to`: hedef sayfa etkin sayfanın kendisi olamaz (sütun için: to column ' + tg.name + ')'); if (ti < 0) { ti = createSheet(ctx, tg.name); created = true; } }
+    const pre = quoteSheet(sname) + '!';
+    const cellsOut = data.map((row, i) => row.map((x, j) => {
+      const o = outs[j]; let f = null;
+      if (st.link) { if (o.kind === 'col') f = pre + X.colName(o.c) + (rows[i] + 1); else { const t = tplOf(o); if (t) f = renderAt(t, rows[i], pre); } }
+      return { v: f ? null : x.v, f, s: Object.keys(x.s).length ? x.s : null };
+    }));
+    const headers = outs.map((o, j) => names && names[j] != null ? names[j] : o.header);
+    const hst = outs.map(o => (o.kind === 'col' && T.hr >= 0 && copyStyle(wb.cell(si, T.hr, o.c))) || (T.hr >= 0 && T.cols.length ? copyStyle(wb.cell(si, T.hr, T.cols[0].index)) : null) || { b: true });
+    const ap = appendData(ctx, ti, headers, cellsOut, hst);
+    if (created) { outs.forEach((o, j) => { if (o.kind === 'col') { const w = wb.sheets[si].colW[o.c]; if (w) wb.sheets[ti].colW[j] = w; } }); if (kind === 'new') wb.sheets[ti].freezeR = 1; }
+    if (st.color) for (const r of ap.rows) for (const c of ap.cols) wb.setStyle(ti, r, c, { bg: st.color.hex });
+    wb.recalc();
+    const tn = wb.sheets[ti].name;
+    if (kind === 'new') { res.newSheet = tn; ctx.activate = tn; res.messages.push(`Yeni sayfa «${tn}» açıldı: ${rows.length} satır, ${W} sütun.`); }
+    else res.messages.push(`${rows.length} satır «${tn}» sayfasına ${created ? '(yeni açıldı) ' : 'altına '}eklendi.` + (ap.dropped.length ? ` Karşılığı olmayan sütunlar alınmadı: ${ap.dropped.join(', ')}.` : ''));
+    if (tg.note) res.messages.push(tg.note);
+    rec.kind = 'write'; rec.target = tn; rec.targetRows = ap.rows.map(r => r + 1); rec.cells = []; for (const r of ap.rows) for (const c of ap.cols) rec.cells.push([r, c]);
+    return;
+  }
+  const ti = tg.si; const Tt = table(wb, ti);
+  const tcs = []; for (let j = 0; j < W; j++) { const c = tg.c + j; if (c >= KC) fail('Hedef sayfanın sağ sınırını aşıyor'); tcs.push(c); }
+  const isApp = !!st.appendTo && kind !== 'active';
+  let hr = null, trs = [];
+  if (kind === 'col') {
+    let h;
+    if (Tt.cols.length) h = Tt.hr >= 0 ? Tt.hr : Tt.start - 1; else h = 0;
+    const headerless = Tt.cols.length > 0 && Tt.hr < 0;
+    if (names && h < 0) fail(`\`name\`: «${wb.sheets[ti].name}» tablosunun başlık satırı yok ve üstünde boş satır yok; başlık için hücre adresi verin (ör. to ${X.colName(tg.c)}5 name ${names[0]})`);
+    hr = h >= 0 && !(headerless && !names) ? h : null;
+    const top = Math.max(0, h + 1);
+    let start = top;
+    if (isApp) { const L = lastFilledRows(wb, ti, tcs, top, Tt.summary); for (const c of tcs) start = Math.max(start, L.get(c) + 1); }
+    for (let r = start; trs.length < rows.length; r++) { if (Tt.summary.has(r)) continue; trs.push(r); }
+  } else {
+    const r0 = tg.r; hr = names ? r0 : null;
+    const top = names ? r0 + 1 : r0; let start = top;
+    if (isApp) { const L = lastFilledRows(wb, ti, tcs, top, null); for (const c of tcs) start = Math.max(start, L.get(c) + 1); }
+    for (let k = 0; k < rows.length; k++) trs.push(start + k);
+  }
+  if (trs[trs.length - 1] >= 1048576) fail('Hedef sayfanın alt sınırını aşıyor');
+  // birleşik hücre
+  const chkMerge = (r, c) => { const m = wb.mergeAt(ti, r, c); if (m && !(m.r1 === r && m.c1 === c)) fail(`${X.addr(r, c)} birleştirilmiş hücre alanında (${X.addr(m.r1, m.c1)}:${X.addr(m.r2, m.c2)}); önce birleştirmeyi kaldırın ya da başka bir hedef yazın`); };
+  for (const c of tcs) { if (hr != null) chkMerge(hr, c); for (const r of trs) chkMerge(r, c); }
+  // başlıklar
+  const notes = [], hdrW = [];
+  const tname = wb.sheets[ti].name, sameSh = ti === si;
+  if (hr != null) tcs.forEach((c, j) => {
+    const old = wb.value(ti, hr, c), oldS = old == null || old === '' ? '' : String(old);
+    let want = names && names[j] != null ? names[j] : (kind === 'col' && !oldS ? (tg.newHeader && j === 0 ? tg.newHeader : outs[j].header) : null);
+    if (tg.newHeader && !(names && names[j] != null) && j === 0 && !oldS) want = tg.newHeader;
+    if (oldS && !(names && names[j] != null) && !isApp) want = null;
+    if (want == null || norm(oldS) === norm(want) && oldS === want) return;
+    if (oldS && isApp) { notes.push(`${X.colName(c)} sütununun başlığı «${oldS}» olduğu için değiştirilmedi`); return; }
+    
+    if (oldS) notes.push(`başlık «${oldS}» → «${want}»`);
+    hdrW.push({ r: hr, c, v: want });
+  });
+  // üzerine yazma onayı (yalnız değer hücreleri; başlığı `name` açıkça istedi)
+  const over = [];
+  tcs.forEach((c, j) => trs.forEach((r, i) => { if (filled(wb.cell(ti, r, c))) over.push(X.addr(r, c)); }));
+  if (over.length && !ctx.opts.overwrite) {
+    const where = tcs.length === 1 ? `${X.colName(tcs[0])} sütununda` : `${X.colName(tcs[0])}–${X.colName(tcs[tcs.length - 1])} sütunlarında`;
+    const message = `${where} ${over.length} dolu hücrenin üzerine yazılacak (${over.slice(0, 6).join(', ')}${over.length > 6 ? '…' : ''}).` + (kind === 'col' ? ` Altına eklemek için: append to ${X.colName(tcs[0])}` : '');
+    if (typeof ctx.opts.confirm === 'function') { const okc = await ctx.opts.confirm({ message, count: over.length, cells: over }); if (!okc) fail('Vazgeçildi; hiçbir şey yazılmadı', { cancelled: true }); }
+    else fail(message + ' — onay gerekli', { needConfirm: true, overwrite: over.length });
+  }
+  // 4) yaz
+  const hstyle = c => {
+    if (hr == null) return null;
+    for (const cc of [c - 1, c + 1]) { if (cc < 0) continue; const x = wb.cell(ti, hr, cc); if (x && x.s && filled(x)) { const s = Object.assign({}, x.s); delete s.nf; return s; } }
+    if (sameSh && T.hr >= 0 && hr === T.hr && T.cols.length) { const x = wb.cell(si, T.hr, T.cols[0].index); if (x && x.s) { const s = Object.assign({}, x.s); delete s.nf; return s; } }
+    return null;
+  };
+  for (const h of hdrW) { const old = wb.cell(ti, h.r, h.c); wb.setCell(ti, h.r, h.c, { v: h.v, f: null, s: (old && old.s) || hstyle(h.c) }); }
+  const pre = sameSh ? '' : quoteSheet(sname) + '!';
+  const verify = [];
+  data.forEach((row, i) => row.forEach((x, j) => {
+    const r = trs[i], c = tcs[j], o = outs[j], srcR = rows[i];
+    let f = null;
+    if (st.link) { if (o.kind === 'col') f = pre + X.colName(o.c) + (srcR + 1); else { const t = tplOf(o); if (t) f = renderAt(t, srcR, pre); } }
+    else if ((o.kind === 'fn' || o.kind === 'apply') && sameSh && r === srcR) { const t = tplOf(o); if (t) { f = renderAt(t, srcR, ''); verify.push({ r, c, v: x.v }); } }
+    const old = wb.cell(ti, r, c); const s = Object.assign({}, old && old.s, x.s);
+    wb.setCell(ti, r, c, { v: f ? null : x.v, f, s: Object.keys(s).length ? s : null });
+  }));
+  wb.recalc();
+  if (verify.length) { let bad = false; for (const y of verify) if (!same(wb.value(ti, y.r, y.c), y.v)) { bad = true; break; } if (bad) { for (const y of verify) wb.patchCell(ti, y.r, y.c, { f: null, v: y.v }); wb.recalc(); } else rec.mode = 'formula'; }
+  if (st.color) for (const r of trs) for (const c of tcs) wb.setStyle(ti, r, c, { bg: st.color.hex });
+  // 5) ileti
+  const a1 = X.addr(trs[0], tcs[0]), a2 = X.addr(trs[trs.length - 1], tcs[tcs.length - 1]);
+  const rng = a1 === a2 ? a1 : `${a1}:${a2}`, n = rows.length * W;
+  const ws = st.link ? 'bağlantı' : 'değer';
+  const sheetTxt = sameSh ? '' : `«${tname}» sayfasında `;
+  let msg;
+  if (kind === 'col') {
+    const cn = tcs.length === 1 ? `${X.colName(tcs[0])} sütununa` : `${ab(X.colName(tcs[0]), X.colName(tcs[tcs.length - 1]))} sütunlarına`;
+    const hd = hdrW.length ? ` (başlık: ${hdrW.map(h => '«' + h.v + '»').join(', ')})` : '';
+    msg = `${sheetTxt}${cn}${hd} ${n} ${ws} ${isApp ? 'eklendi' : 'yazıldı'} (${rng}).`;
+  } else {
+    const start = X.addr(hr != null ? hr : trs[0], tcs[0]);
+    msg = `${sheetTxt}${ablative(start)} ${hr != null ? 'başlık ' + names.map(x => '«' + x + '»').join(', ') + ', altına' : (W > 1 ? 'aşağı ve sağa' : 'aşağı')} ${n} ${ws} ${isApp ? 'eklendi' : 'yazıldı'} (${rng}).`;
+  }
+  if (rec.mode === 'formula') msg += ' Fonksiyonun Excel formülü yazıldı.';
+  if (st.color) msg += ` Yazılan hücreler boyandı (${st.color.value}).`;
+  if (notes.length) msg += ' ' + notes.join('; ') + '.';
+  if (over.length) msg += ` ${over.length} dolu hücrenin üzerine yazıldı.`;
+  if (tg.note) msg += ' ' + tg.note + '.';
+  res.messages.push(msg);
+  rec.kind = 'write'; rec.target = tname; rec.range = rng; rec.targetRows = trs.map(r => r + 1); rec.header = hr != null ? hr + 1 : null;
+  rec.cells = []; for (const r of trs) for (const c of tcs) rec.cells.push([r, c]);
+}
+
 // ================= Komut yürütme =================
-async function execStep(ctx, st) {
+async function execStepCore(ctx, st) {
   const wb = ctx.wb, si = ctx.si, res = ctx.res;
   const rec = { kind: 'filter', rows: [], count: 0, sheet: wb.sheets[si].name };
   if (st.copy || st.duplicate) { rec.kind = st.duplicate ? 'duplicate' : 'copy'; rec.sheet = doCopy(ctx, st); res.steps.push(rec); ctx.chain = null; return; }
   if (st.move && st.moveSrc && st.moveSrc.type === 'cols') { rec.kind = 'move'; rec.mode = 'column'; rec.columns = doMoveCols(ctx, si, st); res.steps.push(rec); ctx.chain = null; return; }
   const posMove = !!(st.move && (st.toPos || st.moveDir));
-  if (posMove && !st.conds.length && !st.rows && !st.choose && !ctx.chain) fail('`move`: hangi satırlar? Örnek: move 2 to end · move 5:7 to 2 · move 5 up · move to end if Durum == "Bitti"');
-  if ((st.del || (st.move && !posMove)) && !st.conds.length && !st.rows && !st.choose) fail(`\`${st.del ? 'del' : 'move'}\`: koşul ya da satır aralığı gerekli (ör. ${st.del ? 'del if Adet == 0' : 'move to Arsiv if Durum == "Bitti"'}); tüm tabloyu silmemek için çalıştırılmadı`);
+  const picked = !!(st.pick || st.pickAsk || st.top);
+  if (posMove && !st.conds.length && !st.rows && !st.choose && !picked && !ctx.chain) fail('`move`: hangi satırlar? Örnek: move 2 to end · move 5:7 to 2 · move 5 up · move to end if Durum == "Bitti"');
+  if ((st.del || (st.move && !posMove)) && !st.conds.length && !st.rows && !st.choose && !picked) fail(`\`${st.del ? 'del' : 'move'}\`: koşul ya da satır aralığı gerekli (ör. ${st.del ? 'del if Adet == 0' : 'move to Arsiv if Durum == "Bitti"'}); tüm tabloyu silmemek için çalıştırılmadı`);
   let src = si;
   if (st.append) { src = findSheet(wb, st.append, '`append`'); if (src === si) fail('`append`: kaynak sayfa etkin sayfanın kendisi olamaz'); }
   let T = table(wb, src);
   if (!T.cols.length) fail(`«${wb.sheets[src].name}» sayfası boş`);
   const fnSpecs = st.fns.map(f => ({ f, d: lookupDef(ctx, f.name) }));
+  // ---- boru hattı hedefi: to E · to E5 · to Sayfa2!E · append to E · name · etkin boş hücre ----
+  let tg = st.append ? null : resolveTarget(ctx, st);
+  const isLast = ctx.stepNo === ctx.nSteps - 1;
+  if (!tg && !st.append && !st.move && !st.del && !st.agg.length && isLast && (st.list || st.copySrc || st.apply) && st.src.length > 0 && !st.fns.length && ctx.opts.active && ctx.opts.active.r != null) {
+    const a = ctx.opts.active, T0 = table(wb, si);
+    const inside = T0.cols.length && a.c >= T0.c0 && a.c <= T0.c1 && a.r >= (T0.hr >= 0 ? T0.hr : T0.start) && a.r <= T0.last;
+    if (!inside && !filled(wb.cell(si, a.r, a.c))) tg = { kind: 'active', si, r: a.r, c: a.c };
+  }
+  if (st.copySrc && !tg) fail('`copy`: nereye? (ör. copy A to G · copy A to Sayfa2!B · copy A to K5 · ya da boş bir hücre seçip yalnız copy A yazın)');
+  if (st.appendTo && tg && tg.kind === 'new') fail('`append to` ile `new` birlikte kullanılmaz');
+  const pipe = !st.append && !st.move && !st.del && !!((tg && (tg.kind === 'col' || tg.kind === 'cell' || tg.kind === 'active')) || st.appendTo || st.names || st.link || st.apply || st.copySrc ||
+    st.src.some(x => x.kind === 'expr') || (st.list && tg && (tg.kind === 'sheet' || tg.kind === 'new')));
+  ctx.hasTarget = !!tg;
+  if (pipe) {
+    const sp = splitNameSource(wb, T, st);
+    const al = valueAlias(wb, T, st, sp ? sp.src : st.src);
+    let rows;
+    if (st.rows) rows = applyRows(T, st.rows);
+    else if (!st.all && ctx.chain) rows = ctx.chain.filter(r => T.rowSet.has(r));
+    else rows = T.rows.slice();
+    if (st.choose) { const ch = await doChoose(ctx, st, si, T, rows); rows = ch.rows; rec.term = ch.term; }
+    const condEnv = makeEnv(wb, si, ctx.D); condEnv.alias = al.map;
+    rows = filterRows(condEnv, st.conds.map(c => compileRowExpr(condEnv, c.ast, '`if`')), rows);
+    const srcCols = (sp ? sp.src : st.src).filter(x => x.kind === 'col').map(x => resolveIn(wb, T, x.v)).filter(c => c >= 0);
+    rows = await postFilters(ctx, st, si, T, rows, srcCols);
+    rec.rows = rows.map(r => r + 1); rec.count = rows.length;
+    if (!tg) {
+      // hedefsiz dönüşüm / ifade: sonuç penceresinde göster (sayfa değişmez)
+      await pipeWrite(ctx, st, { kind: 'none' }, rows, T, fnSpecs, rec);
+    } else await pipeWrite(ctx, st, tg, rows, T, fnSpecs, rec);
+    ctx.chain = rows; res.steps.push(rec); return;
+  }
+  if (tg && tg.note && tg.kind === 'sheet') res.messages.push(tg.note);
   const hasAction = !!(st.fns.length || st.new || st.to || st.color || st.agg.length || st.list || st.del || st.move || st.append);
   for (const x of fnSpecs) if (!x.d && !st.choose && (st.new || st.to || !(st.color || st.agg.length || st.list)))
     fail(`\`${x.f.name}\` adında fonksiyon (def) yok` + hint(x.f.name, Object.keys(ctx.D.defs)) + `; önce \`def ${x.f.name}(…): return …\` yazın`);
@@ -1637,7 +2302,7 @@ async function execStep(ctx, st) {
   let conds = st.conds;
   if (st.append) {
     rec.kind = 'append';
-    if (conds.length) { const envS = makeEnv(wb, src, ctx.D); rows = filterRows(envS, conds.map(c => compileRowExpr(envS, c.ast, '`if` («' + wb.sheets[src].name + '»)')), rows); }
+    if (conds.length) { const envS = makeEnv(wb, src, ctx.D); envS.alias = valueAlias(wb, T, st, st.src).map; rows = filterRows(envS, conds.map(c => compileRowExpr(envS, c.ast, '`if` («' + wb.sheets[src].name + '»)')), rows); }
     conds = [];
     if (!rows.length) { res.messages.push(`«${wb.sheets[src].name}» sayfasında uyan satır yok; hiçbir şey eklenmedi.`); ctx.chain = []; res.steps.push(rec); return; }
     const cols = pickCols(wb, T, st, null);
@@ -1648,17 +2313,19 @@ async function execStep(ctx, st) {
   }
   // hedef sütunlar
   const fis = [];
+  // tablo bir kez okunur (20 000 satırda her table() ~100 ms); sütun açılınca yenilenir
+  let Tcur = st.append || src !== si ? table(wb, si) : T;
   for (const x of fnSpecs) {
-    let col = resolveIn(wb, table(wb, si), x.f.name);
+    let col = resolveIn(wb, Tcur, x.f.name);
     if (col < 0) {
-      if (!x.d && !st.choose) fail(`\`${x.f.name}\` sütunu bulunamadı` + hint(x.f.name, headerNames(table(wb, si))));
-      col = createColumn(ctx, si, x.f.name);
+      if (!x.d && !st.choose) fail(`\`${x.f.name}\` sütunu bulunamadı` + hint(x.f.name, headerNames(Tcur)));
+      col = createColumn(ctx, si, x.f.name); Tcur = table(wb, si);
     }
     fis.push({ name: x.f.name, d: x.d, col, args: x.f.args });
   }
   if (fis.some(f => f.d)) {
     // bağımlılık: girdi sütunu boşsa ve onu üreten def varsa önce o çalışır; adımdaki fonksiyonlar bağımlılık sırasıyla çalışır
-    const depEnv = makeEnv(wb, si, ctx.D), depCache = new Map();
+    const depEnv = makeEnv(wb, si, ctx.D, Tcur), depCache = new Map();
     const depOf = fi => { if (!depCache.has(fi)) depCache.set(fi, fnDeps(depEnv, ctx.D, fi)); return depCache.get(fi); };
     const byCol = new Map(); for (const nm of Object.keys(ctx.D.defs)) { const d = ctx.D.defs[nm], c = resolveIn(wb, depEnv.T, d.name); if (c >= 0 && !byCol.has(c)) byCol.set(c, d); }
     const auto = [];
@@ -1681,7 +2348,9 @@ async function execStep(ctx, st) {
     if (auto.length) res.messages.push(`Girdi sütunu boş olduğu için önce ${auto.map(n => n + '()').join(', ')} çalıştırıldı.`);
     else if (fis.length > 1 && fis.map(f => f.name).join() !== before) res.messages.push(`Fonksiyonlar bağımlılık sırasıyla çalıştı: ${fis.map(f => f.name).join(' → ')}.`);
   }
-  const condEnv = makeEnv(wb, si, ctx.D);
+  const condEnv = makeEnv(wb, si, ctx.D, Tcur);
+  const Tsi = Tcur;
+  condEnv.alias = valueAlias(wb, Tsi, st, st.src).map;
   const targetSet = new Set(fis.map(f => f.col));
   const cc = conds.map(c => compileRowExpr(condEnv, c.ast, '`if`'));
   const isAfter = c => [...c.cols].some(x => targetSet.has(x));
@@ -1689,7 +2358,7 @@ async function execStep(ctx, st) {
   // fonksiyonlar
   const changed = new Set(); let ran = false;
   for (const fi of fis) {
-    if (fi.d) { const r = runFn(ctx, makeEnv(wb, si, ctx.D), fi, rows); r.changed.forEach(x => changed.add(x)); ran = true; if (rec.kind === 'filter') rec.kind = 'run'; rec.mode = r.mode; rec.formula = r.formula; }
+    if (fi.d) { const r = runFn(ctx, makeEnv(wb, si, ctx.D, ran ? null : Tcur), fi, rows); r.changed.forEach(x => changed.add(x)); ran = true; if (rec.kind === 'filter') rec.kind = 'run'; rec.mode = r.mode; rec.formula = r.formula; }
     else if (found) {
       let n = 0;
       for (const r of rows) { if (!found.has(r)) continue; const v = found.get(r); const old = wb.value(si, r, fi.col); if (!same(old, v)) { changed.add(r); } wb.patchCell(si, r, fi.col, { v, f: null }); n++; }
@@ -1699,6 +2368,7 @@ async function execStep(ctx, st) {
   }
   rows = filterRows(condEnv, cc.filter(isAfter), rows);
   if ((st.new || st.to) && ran && !st.all) rows = rows.filter(r => changed.has(r));
+  if (st.unique || st.sort || st.top || st.pick || st.pickAsk) rows = await postFilters(ctx, st, si, table(wb, si), rows, (st.src || []).filter(x => x.kind === 'col').map(x => resolveIn(wb, Tsi, x.v)).filter(c => c >= 0));
   rec.rows = rows.map(r => r + 1); rec.count = rows.length;
   // işlemler
   if (st.color) { doColor(ctx, si, st, fis, rows, cc); if (rec.kind === 'filter' || rec.kind === 'run') rec.kind = 'color'; }
@@ -1734,6 +2404,571 @@ async function execStep(ctx, st) {
   ctx.chain = st.del || (st.move && !posMove) ? null : rows;
   res.steps.push(rec);
 }
+// ================= `from Sayfa` (başka sayfadan kaynak) · `lookup` (bir hücreyi arama kutusu yapma) =================
+const LOOKUP_W = new Set(['lookup', 'bul']);
+const FROM_W = new Set(['from', 'kaynak']);
+// `lookup K1 in Sayfa2 get Fiyat, Kategori to L1 [by Ürün] [name A, B] [with list]` — adımın tamamıdır, parça sırası serbest
+function parseLookup(src) {
+  let tk; try { tk = lex(src, true); } catch (e) { return null; }
+  const li = tk.findIndex(t => t.t === 'id' && LOOKUP_W.has(fold(t.v)));
+  if (li < 0) return null;
+  const nxt = tk[li + 1];
+  // yalnız adımın başında ya da ardından hücre / in / get geliyorsa komuttur ("Bul" başlıklı sütun karışmasın)
+  const isAddrT = t => !!t && t.t === 'id' && RE_ADDR.test(t.v) && /^[A-Z]/.test(t.v);
+  const keyW = t => t && t.t === 'id' ? fold(t.v) : '';
+  if (!(isAddrT(nxt) || ['in', 'from', 'get', 'getir'].includes(keyW(nxt)) || (nxt && (nxt.t === 'id' || nxt.t === 'str') && tk[li + 2] && tk[li + 2].t === 'op' && tk[li + 2].v === '!'))) return null;
+  const L = { kind: 'lookup', word: tk[li].v, s: 0, e: src.length, cell: null, sheet: null, get: null, all: false, by: null, pos: null, names: null, list: false, parts: [] };
+  const errs = []; const E = (msg, t) => errs.push({ msg: '`' + L.word + '`: ' + msg, s: t ? t.s : 0, e: t ? t.e : src.length });
+  const KEYS = new Set(['in', 'from', 'get', 'getir', 'by', 'to', 'with', 'liste', 'list']);
+  const isKey = t => !!t && t.t === 'id' && (KEYS.has(fold(t.v)) || NAMEW.has(fold(t.v)) || LOOKUP_W.has(fold(t.v)));
+  const isFill = t => !!t && ((t.t === 'op' && t.v === ',') || (t.t === 'id' && (t.v === 'and' || t.v === 've')));
+  const cellAt = j => {
+    // [Sayfa!]K1
+    const a = tk[j];
+    if (a && (a.t === 'id' || a.t === 'str') && tk[j + 1] && tk[j + 1].t === 'op' && tk[j + 1].v === '!' && isAddrT(tk[j + 2])) { const p = parseAddrRef(tk[j + 2].v); return { n: 3, v: { sheet: a.v, r: p.r, c: p.c } }; }
+    if (isAddrT(a)) { const p = parseAddrRef(a.v); return { n: 1, v: { sheet: null, r: p.r, c: p.c } }; }
+    return null;
+  };
+  const listAt = j => { const out = []; let k = j; while (k < tk.length) { const t = tk[k]; if (isKey(t)) break; if (isFill(t)) { if (isKey(tk[k + 1]) || !tk[k + 1]) break; k++; continue; } if (t.t === 'id' || t.t === 'str' || t.t === 'bq') { let e = k; if (t.t === 'id') while (tk[e + 1] && tk[e + 1].t === 'id' && !isKey(tk[e + 1]) && tk[e + 1].s > tk[e].e && src.slice(tk[e].e, tk[e + 1].s) === ' ' && false) e++; out.push(t.v); k = e + 1; continue; } break; } return { n: k - j, v: out }; };
+  let j = 0;
+  while (j < tk.length) {
+    const t = tk[j], f = keyW(t);
+    if (isFill(t)) { j++; continue; }
+    if (j === li) { j++; const c = cellAt(j); if (c) { L.cell = c.v; j += c.n; } continue; }
+    if (f === 'in' || f === 'from') { const a = tk[j + 1]; if (a && (a.t === 'id' || a.t === 'str') && !isKey(a)) { L.sheet = a.v; j += 2; } else { E('`' + t.v + '` sonrasında sayfa adı gerekli (ör. in Sayfa2)', t); j++; } continue; }
+    if (f === 'get' || f === 'getir') { const a = tk[j + 1]; if (a && a.t === 'id' && (fold(a.v) === 'all' || fold(a.v) === 'hepsi' || fold(a.v) === 'tumu')) { L.all = true; j += 2; continue; } const l = listAt(j + 1); if (!l.v.length) E('`' + t.v + '` sonrasında getirilecek sütunlar gerekli (ör. get Fiyat, Kategori · get all)', t); L.get = (L.get || []).concat(l.v); j += 1 + l.n; continue; }
+    if (f === 'by') { const a = tk[j + 1]; if (a && (a.t === 'id' || a.t === 'str' || a.t === 'bq') && (!isKey(a) || NAMEW.has(fold(a.v)))) { L.by = a.v; j += 2; } else { E('`by` sonrasında anahtar sütun gerekli (ör. by Ürün)', t); j++; } continue; }
+    if (f === 'to') { const c = cellAt(j + 1); if (c) { L.pos = c.v; j += 1 + c.n; } else { E('`to` sonrasında hücre gerekli (ör. to L1 · to Sayfa3!B2)', t); j++; } continue; }
+    if (NAMEW.has(f)) { const k0 = j + 1; let k = k0; const out = []; let cur = []; while (k < tk.length && !isKey(tk[k])) { const q = tk[k]; if (q.t === 'op' && q.v === ',') { if (cur.length) out.push(cur.join(' ')); cur = []; } else if (q.t === 'str') { if (cur.length) out.push(cur.join(' ')); cur = []; out.push(q.v); } else if (q.t === 'id' || q.t === 'num') cur.push(src.slice(q.s, q.e).replace(/_/g, ' ')); else break; k++; } if (cur.length) out.push(cur.join(' ')); if (!out.length) E('`name` sonrasında başlık gerekli', t); L.names = out; j = k; continue; }
+    if (f === 'with' && tk[j + 1] && ['list', 'liste'].includes(keyW(tk[j + 1]))) { L.list = true; j += 2; continue; }
+    if (f === 'liste' || f === 'list') { L.list = true; j++; continue; }
+    if (!L.cell) { const c = cellAt(j); if (c) { L.cell = c.v; j += c.n; continue; } }
+    E('`' + (t.raw || t.v) + '` anlaşılmadı. Biçim: lookup K1 in Sayfa2 get Fiyat, Kategori to L1 (isteğe bağlı: by Ürün · name … · with list)', t); j++;
+  }
+  if (!errs.length) {
+    if (!L.cell) E('arama hücresi gerekli (ör. lookup K1 in Sayfa2 get Fiyat)');
+    else if (!L.sheet) E('kaynak sayfa gerekli (ör. in Sayfa2)');
+    else if (!L.all && !(L.get && L.get.length)) E('getirilecek sütunlar gerekli (ör. get Fiyat, Kategori · get all)');
+  }
+  return { L, errs };
+}
+// `from Sayfa2`: adımın kaynağı başka sayfa (grafik / görsel parçaları ayıklandıktan sonraki metinde aranır)
+function extractFrom(rest) {
+  let tk; try { tk = lex(rest, true); } catch (e) { return null; }
+  for (let i = 0; i < tk.length; i++) {
+    const t = tk[i], a = tk[i + 1];
+    if (t.t !== 'id' || !FROM_W.has(fold(t.v)) || !a || !(a.t === 'id' || a.t === 'str') || (a.t === 'id' && (kwOf(a) || CLIP_W.has(fold(a.v))))) continue;
+    return { sheet: a.v, s: t.s, e: a.e, rest: rest.slice(0, t.s) + ' '.repeat(a.e - t.s) + rest.slice(a.e) };
+  }
+  return null;
+}
+function litOf(wb, s, r, c) {
+  // hücre değerini koşulda kullanılacak sabite çevir (metin / tarih tırnaklı, sayı tırnaksız)
+  const v = wb.value(s, r, c);
+  if (v == null || v === '') return '""';
+  if (typeof v === 'number') { const nf = wb.numFmt ? wb.numFmt(s, r, c) : null; return nf && X.isDateFormat(nf) ? '"' + wb.display(s, r, c) + '"' : String(v); }
+  if (typeof v === 'boolean') return v ? 'True' : 'False';
+  return '"' + String(X.isErr(v) ? v.code : v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+}
+const RE_CELLCOND = /(==|!=|<>|>=|<=|=|>|<)(\s*)(\$?[A-Z]{1,3}\$?[1-9]\d{0,6})(?![A-Za-z0-9_(!:])/g;
+// kaynak tablo + arama hücresi + getirilecek sütunlar → hedefe canlı formül (her Excel sürümünde çalışır)
+function doLookup(ctx, L) {
+  const wb = ctx.wb, res = ctx.res, home = ctx.si;
+  const S = wb.sheetIndex(String(L.sheet).trim());
+  if (S < 0) fail('`' + L.word + '`: «' + L.sheet + '» sayfası yok' + hint(L.sheet, sheetNames(wb)));
+  const Ts = table(wb, S);
+  if (!Ts.cols.length || !Ts.rows.length) fail('`' + L.word + '`: «' + wb.sheets[S].name + '» sayfasında tablo yok');
+  const cs = L.cell.sheet != null ? wb.sheetIndex(String(L.cell.sheet).trim()) : home;
+  if (cs < 0) fail('`' + L.word + '`: «' + L.cell.sheet + '» sayfası yok' + hint(L.cell.sheet, sheetNames(wb)));
+  let key;
+  if (L.by != null) key = mustCol(wb, Ts, L.by, '`by`');
+  else { key = Ts.cols[0].index; for (const c of Ts.cols) { const k = numericCol(wb, S, c.index, Ts.rows); if (k.any && !k.num) { key = c.index; break; } } }
+  const gets = L.all ? Ts.cols.map(c => c.index).filter(c => c !== key) : L.get.map(n => mustCol(wb, Ts, n, '`get`'));
+  if (!gets.length) fail('`' + L.word + '`: getirilecek sütun yok');
+  if (L.names && L.names.length !== gets.length) fail('`name`: ' + gets.length + ' sütun için ' + L.names.length + ' başlık yazılmış');
+  let ti = cs, tr = L.cell.r, tc = L.cell.c + 1;
+  if (L.pos) { ti = L.pos.sheet != null ? wb.sheetIndex(String(L.pos.sheet).trim()) : home; if (ti < 0) fail('`to`: «' + L.pos.sheet + '» sayfası yok' + hint(L.pos.sheet, sheetNames(wb))); tr = L.pos.r; tc = L.pos.c; }
+  const sname = wb.sheets[S].name, pre = ti === S ? '' : quoteSheet(sname) + '!';
+  const cellRef = (cs === ti ? '' : quoteSheet(wb.sheets[cs].name) + '!') + '$' + X.colName(L.cell.c) + '$' + (L.cell.r + 1);
+  if (ti === cs) for (let j = 0; j < gets.length; j++) if (tc + j === L.cell.c && (tr === L.cell.r || (L.names && tr + 1 === L.cell.r))) fail('`' + L.word + '`: hedef, arama hücresinin üstüne geliyor; başka bir yer yazın (ör. to ' + X.addr(L.cell.r, L.cell.c + 1) + ')');
+  const hrow = L.names ? tr : null, frow = L.names ? tr + 1 : tr;
+  // üzerine yazma denetimi
+  const over = [];
+  for (let j = 0; j < gets.length; j++) for (const r of (hrow != null ? [hrow, frow] : [frow])) { const o = wb.cell(ti, r, tc + j); if (filled(o)) over.push(X.addr(r, tc + j)); }
+  if (over.length && !ctx.opts.overwrite) {
+    const info = { message: over.length + ' dolu hücrenin üzerine yazılacak (' + over.slice(0, 6).join(', ') + (over.length > 6 ? '…' : '') + ').', cells: over };
+    if (typeof ctx.opts.confirm === 'function') { /* eşzamanlı akışta sorulamaz: çağıran önce sorar */ }
+    if (!ctx._lookupOk) { const e = new Error(info.message + ' — onay gerekli'); e.cmd = true; e.needConfirm = true; e.info = info; throw e; }
+  }
+  const kL = X.colName(key);
+  const hst = Ts.hr >= 0 ? copyStyle(wb.cell(S, Ts.hr, Ts.cols[0].index)) : { b: true };
+  gets.forEach((g, j) => {
+    const gL = X.colName(g);
+    const f = 'IFERROR(INDEX(' + pre + gL + ':' + gL + ',MATCH(' + cellRef + ',' + pre + kL + ':' + kL + ',0)),"")';
+    wb.patchCell(ti, frow, tc + j, { f, v: null });
+    const nf = wb.numFmt ? wb.numFmt(S, Ts.rows[0], g) : null; if (nf && nf !== 'General') wb.setStyle(ti, frow, tc + j, { nf });
+    if (hrow != null) { wb.patchCell(ti, hrow, tc + j, { v: L.names[j], f: null }); if (hst) wb.setStyle(ti, hrow, tc + j, Object.assign({}, hst, { nf: null })); }
+  });
+  let listNote = '';
+  if (L.list) {
+    const sh = wb.sheets[cs]; wb.snapSheet(cs); if (!sh.dv) sh.dv = [];
+    sh.dv = sh.dv.filter(d => !(d.range && d.range.r1 === L.cell.r && d.range.r2 === L.cell.r && d.range.c1 === L.cell.c && d.range.c2 === L.cell.c));
+    sh.dv = sh.dv.concat([{ type: 'list', range: { r1: L.cell.r, c1: L.cell.c, r2: L.cell.r, c2: L.cell.c }, src: '=' + quoteSheet(sname) + '!$' + kL + '$' + (Ts.rows[0] + 1) + ':$' + kL + '$' + (Ts.rows[Ts.rows.length - 1] + 1), msg: 'Bu değer «' + sname + '» tablosunda yok.' }]);
+    listNote = ' Arama hücresine açılır liste eklendi.';
+  }
+  wb.recalc();
+  const kName = colLabel(Ts, key), cur = wb.display(cs, L.cell.r, L.cell.c);
+  let dup = 0; if (cur !== '') { const kv = wb.value(cs, L.cell.r, L.cell.c); for (const r of Ts.rows) if (same(wb.value(S, r, key), kv)) dup++; }
+  const rng = X.addr(frow, tc) + (gets.length > 1 ? ':' + X.addr(frow, tc + gets.length - 1) : '');
+  res.messages.push(X.addr(L.cell.r, L.cell.c) + ' arama kutusu oldu: yazılan değer «' + sname + '» sayfasının «' + kName + '» sütununda aranır; ' + gets.map(g => colLabel(Ts, g)).join(', ') + ' → ' + (ti !== home ? '«' + wb.sheets[ti].name + '» ' : '') + rng + ' (canlı formül).' +
+    (cur === '' ? ' ' + X.addr(L.cell.r, L.cell.c) + ' şu an boş: aranacak değeri yazın.' : dup > 1 ? ' «' + cur + '» ' + dup + ' satırda var; ilki getirilir.' : dup === 0 ? ' «' + cur + '» bulunamadı (sonuç boş).' : '') + listNote);
+  res.steps.push({ kind: 'lookup', sheet: wb.sheets[ti].name, cell: X.addr(L.cell.r, L.cell.c), range: rng, cells: gets.map((g, j) => [frow, tc + j]), count: 0, rows: [] });
+}
+
+// ================= Ek eylemler: `add graph …` · `add pic …` (adımın içinde, istenen sayıda) =================
+// Parça `add graph` / `graph` / `add pic` / `pic` ile başlar; kendi sözcükleri (to, x, y, xN, yN, tür, name, size, color,
+// fit, from clipboard, "adres") bittiği yerde biter. Öncesi / sonrası boru hattının kalanıdır (konumlar korunur).
+const GRAPH_W = new Set(['graph', 'chart', 'grafik']);
+const PIC_W = new Set(['pic', 'picture', 'image', 'img', 'gorsel', 'resim']);
+const ADD_W = new Set(['add', 'ekle']);
+const EXTRA_TYPO = ['graph', 'chart', 'grafik', 'pic', 'picture', 'image', 'resim'];
+const GTYPES = { column: 'column', columns: 'column', sutun: 'column', bar: 'bar', cubuk: 'bar', line: 'line', cizgi: 'line', pie: 'pie', pasta: 'pie', area: 'area', alan: 'area',
+  scatter: 'scatter', dagilim: 'scatter', doughnut: 'doughnut', donut: 'doughnut', halka: 'doughnut', stacked: 'stacked', yigilmis: 'stacked' };
+const GTYPE_TR = { column: 'sütun', bar: 'çubuk', line: 'çizgi', pie: 'pasta', area: 'alan', scatter: 'dağılım', doughnut: 'halka', stacked: 'yığılmış sütun' };
+const RE_AXIS = /^([xyXY])(\d{0,3})$/;
+const SIZE_W = new Set(['size', 'boyut']);
+const ROW_W = new Set(['row', 'satir']);
+const CLIP_W = new Set(['clipboard', 'pano', 'panodan']);
+function extraTypo(w) { const f = fold(w); if (f.length < 3 || EXTRA_TYPO.includes(f)) return null; let best = null, bd = 9; for (const k of EXTRA_TYPO) { const d = lev(f, k); if (d < bd) { bd = d; best = k; } } return bd <= (f.length >= 5 ? 2 : 1) ? best : null; }
+function extractExtras(src) {
+  const tk = lex(src, true), extras = [], errs = [];
+  const isId = (t, set) => !!t && t.t === 'id' && set.has(fold(t.v));
+  const isAddr = t => !!t && t.t === 'id' && RE_ADDR.test(t.v) && /\d/.test(t.v);
+  const isAxis = t => !!t && t.t === 'id' && RE_AXIS.test(t.v);
+  const opIs = (t, v) => !!t && t.t === 'op' && t.v === v;
+  const localKey = t => !!t && t.t === 'id' && (isAxis(t) || kwOf(t) === 'to' || kwOf(t) === 'color' || NAMEW.has(fold(t.v)) || SIZE_W.has(fold(t.v)) || Object.prototype.hasOwnProperty.call(GTYPES, fold(t.v)) || fold(t.v) === 'fit' || fold(t.v) === 'sigdir' || fold(t.v) === 'from' || CLIP_W.has(fold(t.v)));
+  let i = 0;
+  while (i < tk.length) {
+    const t = tk[i], nx = tk[i + 1];
+    let kind = null, s = t.s, j = i, word = null;
+    const n2 = tk[i + 2]; let preType = null;
+    const isType = q => !!q && q.t === 'id' && Object.prototype.hasOwnProperty.call(GTYPES, fold(q.v));
+    if (isId(t, ADD_W) && isType(nx) && n2 && n2.t === 'id' && GRAPH_W.has(fold(n2.v))) { kind = 'graph'; j = i + 3; word = n2.v; preType = GTYPES[fold(nx.v)]; }
+    else if (isType(t) && nx && nx.t === 'id' && GRAPH_W.has(fold(nx.v)) && !(i > 0 && kwOf(tk[i - 1]) === 'to')) { kind = 'graph'; j = i + 2; word = nx.v; preType = GTYPES[fold(t.v)]; }
+    else if (isId(t, ADD_W) && nx && nx.t === 'id') {
+      if (GRAPH_W.has(fold(nx.v))) { kind = 'graph'; j = i + 2; word = nx.v; }
+      else if (PIC_W.has(fold(nx.v))) { kind = 'pic'; j = i + 2; word = nx.v; }
+      else if (fold(t.v) === 'add') { const fx = extraTypo(nx.v); if (fx) { errs.push({ msg: `\`${nx.v}\` anlaşılmadı; \`${fx}\` mı?`, s: nx.s, e: nx.e, fix: fx, word: nx.v }); return { extras: [], errs, rest: src }; } }
+    } else if (t.t === 'id' && (GRAPH_W.has(fold(t.v)) || PIC_W.has(fold(t.v)))) {
+      // `add` yazılmadan: ardından konum / eksen / tür / to geliyorsa ya da adımın tek sözcüğüyse
+      if (isAddr(nx) || (nx && nx.t === 'id' && (kwOf(nx) === 'to' || isAxis(nx) || Object.prototype.hasOwnProperty.call(GTYPES, fold(nx.v)) || CLIP_W.has(fold(nx.v)) || fold(nx.v) === 'from')) || (nx && nx.t === 'str' && PIC_W.has(fold(t.v))) || (i === 0 && !nx)) {
+        kind = GRAPH_W.has(fold(t.v)) ? 'graph' : 'pic'; j = i + 1; word = t.v;
+      }
+    } else if (i === 0 && t.t === 'id' && isAddr(nx)) {
+      const fx = extraTypo(t.v); if (fx && !kwOf(t)) { errs.push({ msg: `\`${t.v}\` anlaşılmadı; \`${fx}\` mı?`, s: t.s, e: t.e, fix: fx, word: t.v }); return { extras: [], errs, rest: src }; }
+    }
+    if (!kind) { i++; continue; }
+    const ex = { kind, word, s, e: tk[j - 1].e, pos: null, type: preType, blank: [], title: null, size: null, fit: false, source: null, url: null, color: null, axes: [], parts: [] };
+    const E = (msg, a, b) => errs.push({ msg: `\`${word}\`: ${msg}`, s: a.s, e: (b || a).e });
+    { const pv = tk[i - 1]; if (pv && (opIs(pv, ',') || (pv.t === 'id' && (pv.v === 'and' || pv.v === 've')))) ex.blank.push([pv.s, pv.e]); }
+    const srcSpec = () => {
+      // eksen kaynağı: sütun (harf / başlık) · satır (3 · row 3) · aralık (A2:A15 · Sayfa2!B2:B10)
+      const a = tk[j]; if (!a) return null;
+      if (a.t === 'num') { j++; return { t: 'row', n: a.v, s: a.s, e: a.e }; }
+      if (isId(a, ROW_W) && tk[j + 1] && tk[j + 1].t === 'num') { j += 2; return { t: 'row', n: tk[j - 1].v, s: a.s, e: tk[j - 1].e }; }
+      let sheet = null, b = a;
+      if ((a.t === 'id' || a.t === 'str') && opIs(tk[j + 1], '!') && tk[j + 2]) { sheet = a.v; j += 2; b = tk[j]; }
+      if (!b || !(b.t === 'id' || b.t === 'str' || b.t === 'bq')) return null;
+      if (b.t === 'id' && isAddr(b) && opIs(tk[j + 1], ':') && isAddr(tk[j + 2])) {
+        const p = parseAddrRef(b.v), q = parseAddrRef(tk[j + 2].v); j += 3;
+        return { t: 'range', sheet, r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c), s: a.s, e: tk[j - 1].e };
+      }
+      if (b.t === 'id' && isAddr(b)) { const p = parseAddrRef(b.v); j++; return { t: 'range', sheet, r1: p.r, c1: p.c, r2: p.r, c2: p.c, s: a.s, e: b.e }; }
+      if (sheet != null) return null;
+      j++; return { t: 'col', v: b.v, s: b.s, e: b.e };
+    };
+    let lastSeries = null;
+    const axisAt = quiet => {
+      const x = tk[j], m = RE_AXIS.exec(x.v), ax = m[1].toLowerCase(), n = m[2] === '' ? 0 : +m[2]; j++;
+      const list = [];
+      for (;;) { const sp = srcSpec(); if (!sp) break; list.push(sp); if (ax === 'y' && opIs(tk[j], ',') && tk[j + 1] && !isAxis(tk[j + 1]) && !localKey(tk[j + 1]) && !isId(tk[j + 1], ADD_W) && !GRAPH_W.has(tk[j + 1].t === 'id' ? fold(tk[j + 1].v) : '')) { j++; continue; } break; }
+      if (!list.length) { if (!quiet) E('`' + x.v + '`' + ' sonrasında sütun, satır ya da aralık gerekli (ör. ' + x.v + ' A · ' + x.v + ' Tutar · ' + x.v + ' 3 · ' + x.v + ' A2:A15)', x); return null; }
+      list.forEach((sp, k) => { const a = { ax, n: n + k, src: sp, color: null, s: x.s, e: sp.e }; ex.axes.push(a); if (ax === 'y') lastSeries = a; });
+      ex.parts.push({ k: 'axis', key: x.v, s: x.s, e: list[list.length - 1].e });
+      return [x.s, list[list.length - 1].e];
+    };
+    const jStart = j;
+    const isFill = q => !!q && (opIs(q, ',') || (q.t === 'id' && (q.v === 'and' || q.v === 've')));
+    while (j < tk.length) {
+      const x = tk[j], f = x.t === 'id' ? fold(x.v) : '';
+      if (isFill(x)) { const q = tk[j + 1]; if (q && (localKey(q) || isAddr(q) || isFill(q) || (kind === 'pic' && q.t === 'str'))) { j++; continue; } break; }
+      if (j === jStart && isAddr(x) && /^[A-Z]/.test(x.v)) { const p = parseAddrRef(x.v); ex.pos = { sheet: null, r: p.r, c: p.c }; j++; ex.parts.push({ k: 'to', s: x.s, e: x.e }); continue; }
+      if (isId(x, ADD_W) && tk[j + 1] && tk[j + 1].t === 'id' && (GRAPH_W.has(fold(tk[j + 1].v)) || PIC_W.has(fold(tk[j + 1].v)) || extraTypo(tk[j + 1].v))) break;
+      if (x.t === 'id' && isAxis(x) && kind === 'graph') { axisAt(false); continue; }
+      if (x.t === 'id' && kwOf(x) === 'to') {
+        j++; const a = tk[j];
+        if (a && (a.t === 'id' || a.t === 'str') && opIs(tk[j + 1], '!') && isAddr(tk[j + 2])) { const p = parseAddrRef(tk[j + 2].v); ex.pos = { sheet: a.v, r: p.r, c: p.c }; j += 3; }
+        else if (isAddr(a)) { const p = parseAddrRef(a.v); ex.pos = { sheet: null, r: p.r, c: p.c }; j++; }
+        else if (a && (a.t === 'id' || a.t === 'str') && !localKey(a) && !kwOf(a)) { ex.pos = { sheet: a.v, r: null, c: null }; j++; }
+        else E('`to` sonrasında hücre gerekli (ör. to E1 · to Sayfa2!E1)', x);
+        ex.parts.push({ k: 'to', s: x.s, e: tk[j - 1].e }); continue;
+      }
+      if (isAddr(x) && !ex.pos) { const p = parseAddrRef(x.v); ex.pos = { sheet: null, r: p.r, c: p.c }; j++; ex.parts.push({ k: 'to', s: x.s, e: x.e }); continue; }
+      if (x.t === 'id' && kind === 'graph' && Object.prototype.hasOwnProperty.call(GTYPES, f)) { ex.type = GTYPES[f]; j++; ex.parts.push({ k: 'type', s: x.s, e: x.e }); continue; }
+      if (x.t === 'id' && SIZE_W.has(f)) {
+        j++; const a = tk[j]; let w = null, h = null;
+        if (a && a.t === 'num') {
+          w = a.v; j++; const b = tk[j]; const m = b && b.t === 'id' ? /^[xX×](\d+(?:\.\d+)?)$/.exec(b.v) : null;
+          if (m) { h = +m[1]; j++; }
+          else if (b && ((b.t === 'id' && /^[xX×]$/.test(b.v)) || opIs(b, '*') || opIs(b, ',')) && tk[j + 1] && tk[j + 1].t === 'num') { h = tk[j + 1].v; j += 2; }
+        }
+        if (w == null || h == null || w <= 0 || h <= 0) E('`size` biçimi: size 8x15 (sütun x satır hücre) ya da size 480x300 (piksel)', x);
+        else ex.size = { w, h };
+        ex.parts.push({ k: 'size', s: x.s, e: tk[j - 1].e }); continue;
+      }
+      if (x.t === 'id' && kwOf(x) === 'color') {
+        j++; const a = tk[j]; let hex = null;
+        if (a && a.t === 'hex') { let hh = a.v.toLowerCase(); if (hh.length === 4) hh = '#' + hh[1] + hh[1] + hh[2] + hh[2] + hh[3] + hh[3]; hex = hh; }
+        else if (a && a.t === 'id' && Object.prototype.hasOwnProperty.call(GCOLORS, fold(a.v))) hex = GCOLORS[fold(a.v)];
+        if (!hex) { E('`color` için renk gerekli (ör. color green · color #2563eb)', x); continue; }
+        j++; if (lastSeries) lastSeries.color = hex; else ex.color = hex;
+        ex.parts.push({ k: 'color', s: x.s, e: a.e }); continue;
+      }
+      if (x.t === 'id' && NAMEW.has(f)) {
+        j++; const a0 = tk[j];
+        if (a0 && a0.t === 'str') { ex.title = a0.v; j++; }
+        else { const k0 = j; while (j < tk.length && (!localKey(tk[j]) || NAMEW.has(fold(tk[j].v))) && !kwOf(tk[j]) && !isId(tk[j], ADD_W) && !isAddr(tk[j]) && tk[j].t !== 'str') j++; if (j > k0) ex.title = src.slice(tk[k0].s, tk[j - 1].e).replace(/_/g, ' ').trim(); }
+        if (!ex.title) E('`name` sonrasında başlık gerekli (ör. name Aylık Satış)', x);
+        ex.parts.push({ k: 'name', s: x.s, e: tk[j - 1].e }); continue;
+      }
+      if (kind === 'pic' && x.t === 'id' && (f === 'fit' || f === 'sigdir')) { ex.fit = true; j++; ex.parts.push({ k: 'fit', s: x.s, e: x.e }); continue; }
+      if (kind === 'pic' && x.t === 'id' && (f === 'from' || CLIP_W.has(f))) { if (f === 'from') j++; if (isId(tk[j], CLIP_W)) { ex.source = 'clipboard'; j++; } else E('`from` sonrasında `clipboard` (pano) bekleniyor', x); ex.parts.push({ k: 'from', s: x.s, e: tk[j - 1].e }); continue; }
+      if (kind === 'pic' && x.t === 'str') { ex.source = 'url'; ex.url = x.v; j++; ex.parts.push({ k: 'url', s: x.s, e: x.e }); continue; }
+      break;   // başka bir parça: boru hattının devamı
+    }
+    ex.e = tk[j - 1].e;
+    if (kind === 'graph' && !extras.some(q => q.kind === 'graph')) {
+      // sıra serbest: grafik sözcüğünden önce yazılmış x / y / xN / yN parçaları da bu grafiğe aittir
+      let fillAt = -1; const end = j, i0 = extras.length ? tk.findIndex(q => q.s >= extras[extras.length - 1].e) : 0;
+      for (let k = Math.max(0, i0); k < i; k++) {
+        const q = tk[k]; if (!(q.t === 'id' && isAxis(q)) || (k > 0 && (kwOf(tk[k - 1]) === 'to' || (opIs(tk[k - 1], ',') && k - 1 !== fillAt)))) continue;
+        j = k; const n0 = ex.axes.length, p0 = ex.parts.length; const sp = axisAt(true);
+        if (sp) { if (isFill(tk[j]) && j < i) { sp[1] = tk[j].e; fillAt = j; } ex.blank.push(sp); k = j - 1; } else { ex.axes.length = n0; ex.parts.length = p0; }
+      }
+      j = end;
+    }
+    extras.push(ex);
+    i = j;
+  }
+  if (!extras.length) return { extras, errs, rest: src };
+  let rest = src;
+  for (const ex of extras) for (const [a, b] of [[ex.s, ex.e]].concat(ex.blank || [])) rest = rest.slice(0, a) + ' '.repeat(b - a) + rest.slice(b);
+  // eksen denetimi: aynı numara iki kez olmaz
+  for (const ex of extras) {
+    const seen = new Set();
+    for (const a of ex.axes) { const k = a.ax + a.n; if (seen.has(k)) errs.push({ msg: `\`${ex.word}\`: \`${a.ax}${a.n || ''}\` iki kez yazılmış (çoklu seri için ${a.ax}1, ${a.ax}2 … kullanın)`, s: a.s, e: a.e }); seen.add(k); }
+    if (ex.axes.length && !ex.axes.some(a => a.ax === 'y')) errs.push({ msg: `\`${ex.word}\`: en az bir \`y\` (değer) gerekli (ör. ${ex.word} E1 x A y D)`, s: ex.s, e: ex.e });
+  }
+  return { extras, errs, rest };
+}
+// grafik seri renkleri (canlı tonlar; hücre boyama renkleri soluk olduğu için ayrı)
+const GCOLORS = { red: '#dc2626', kirmizi: '#dc2626', green: '#16a34a', yesil: '#16a34a', blue: '#2563eb', mavi: '#2563eb', yellow: '#eab308', sari: '#eab308', orange: '#ea580c', turuncu: '#ea580c',
+  purple: '#7c3aed', mor: '#7c3aed', pink: '#db2777', pembe: '#db2777', gray: '#64748b', grey: '#64748b', gri: '#64748b', black: '#111827', siyah: '#111827', cyan: '#0891b2', turkuaz: '#0891b2' };
+const SET_W = new Set(['set', 'yerlestir', 'koy']);
+function rewriteSet(src) {
+  let tk; try { tk = lex(src, true); } catch (e) { return src; }
+  let out = src;
+  for (let i = 0; i < tk.length; i++) {
+    const t = tk[i], nx = tk[i + 1], pv = tk[i - 1];
+    if (t.t !== 'id' || !SET_W.has(fold(t.v)) || !nx) continue;
+    if (pv && ((pv.t === 'op' && pv.v === ',') || (pv.t === 'id' && ['list', 'copy', 'only', 'wot', 'sort', 'unique'].includes(KW[fold(pv.v)] || '')))) continue;   // sütun listesinin içinde: sütun adıdır
+    if (nx.t === 'op' && nx.v !== '!') continue;
+    const L = t.e - t.s;
+    out = out.slice(0, t.s) + (nx.t === 'id' && kwOf(nx) === 'to' ? ' '.repeat(L) : 'to' + ' '.repeat(L - 2)) + out.slice(t.e);
+  }
+  return out;
+}
+function parseStep(src, off, index, errors) { const st = parseStepX(rewriteSet(src), off, index, errors); st.text = src; return st; }
+function parseStepX(src, off, index, errors) {
+  const LK = parseLookup(src);
+  if (LK) {
+    for (const e of LK.errs) errors.push({ step: index, msg: e.msg, s: off + e.s, e: off + e.e });
+    const st = emptyStep(index, src, off);
+    st.extras = [Object.assign(LK.L, { s: off, e: off + src.length })]; st.core = false;
+    st.blocks.push({ kw: 'lookup', word: LK.L.word, s: off + (src.length - src.trimStart().length), e: off + src.trimEnd().length, extra: true });
+    return st;
+  }
+  let XX;
+  try { XX = extractExtras(src); } catch (e) { if (e instanceof SynErr) return parseStepCore(src, off, index, errors); throw e; }
+  const FR = XX.errs.length ? null : extractFrom(XX.rest);
+  if (FR) XX.rest = FR.rest;
+  if (!XX.extras.length && !XX.errs.length && !FR) return parseStepCore(src, off, index, errors);
+  if (!XX.extras.length && !XX.errs.length && FR) {
+    const st = FR.rest.trim() ? parseStepCore(FR.rest, off, index, errors) : emptyStep(index, src, off);
+    if (!FR.rest.trim()) { st.list = { cols: [] }; st.blocks.push({ kw: 'list', word: 'list', s: off + FR.s, e: off + FR.s, implied: true }); }
+    st.from = { sheet: FR.sheet }; st.blocks.push({ kw: 'from', word: 'from', s: off + FR.s, e: off + FR.e, extra: true }); st.spans.push({ s: off + FR.s, e: off + FR.s + 4, type: 'kw' });
+    st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
+    return st;
+  }
+  for (const e of XX.errs) errors.push(Object.assign({ step: index, msg: e.msg, s: off + e.s, e: off + e.e }, e.fix ? { fix: e.fix, word: e.word } : {}));
+  if (!XX.extras.length) return emptyStep(index, src, off);
+  const st = XX.rest.trim() ? parseStepCore(XX.rest, off, index, errors) : emptyStep(index, src, off);
+  st.extras = XX.extras.map(x => Object.assign({}, x, { s: off + x.s, e: off + x.e }));
+  for (const x of XX.extras) {
+    st.blocks.push({ kw: x.kind, word: x.word, s: off + x.s, e: off + x.e, extra: true });
+    st.spans.push({ s: off + x.s, e: off + x.s + (src.slice(x.s, x.e).match(/^\S+(\s+\S+)?/) || [''])[0].length, type: 'kw' });
+  }
+  st.core = !!XX.rest.trim();
+  if (FR) { st.from = { sheet: FR.sheet }; st.blocks.push({ kw: 'from', word: 'from', s: off + FR.s, e: off + FR.e, extra: true }); }
+  const g0 = st.extras.find(x => x.kind === 'graph') || st.extras[0];
+  const bare = st.core && !st.src.length && !st.fns.length && !st.list && !st.copySrc && !st.new && !st.conds.length && !st.rows && !st.choose && !st.color && !st.del && !st.move && !st.append && !st.agg.length;
+  if (bare && g0) {
+    let used = false;
+    if (st.names && st.names.length && !g0.title) { g0.title = st.names.map(n => n.v).join(', '); st.names = null; st.blocks = st.blocks.filter(b => b.kw !== 'name'); used = true; }
+    if (st.to != null && !g0.pos) { const ref = st.toRef != null ? String(st.toRef) : null; const m = /^(?:(.+)!)?([A-Za-z]{1,3}[1-9]\d{0,6})$/.exec(ref != null ? ref.trim() : String(st.to).trim()); const p = m ? parseAddrRef(m[2].toUpperCase()) : null; if (p) { g0.pos = { sheet: ref != null ? st.to : (m[1] || null), r: p.r, c: p.c }; st.toRef = null; st.to = null; st.appendTo = false; st.blocks = st.blocks.filter(b => b.kw !== 'to'); used = true; } }
+    if (used && !st.blocks.some(b => !b.extra)) st.core = false;
+  }
+  st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
+  return st;
+}
+const colPx = (sh, c) => { let x = 0; for (let k = 0; k < c; k++) x += sh.hiddenC && sh.hiddenC.has(k) ? 0 : (sh.colW[k] || 88); return x; };
+const rowPx = (sh, r) => { let y = 0; for (let k = 0; k < r; k++) y += sh.hiddenR && sh.hiddenR.has(k) ? 0 : (sh.rowH[k] || 26); return y; };
+function vecOf(wb, home, s, cells) {
+  // hücre listesini en kısa biçime indir: aralık · {c, rows} · {r, cols}
+  const o = s !== home ? { sheet: wb.sheets[s].name } : {};
+  if (!cells.length) return Object.assign(o, { r1: 0, c1: 0, r2: -1, c2: 0 });
+  const sameC = cells.every(x => x[1] === cells[0][1]), sameR = cells.every(x => x[0] === cells[0][0]);
+  if (sameC) { const rs = cells.map(x => x[0]); const cont = rs.every((r, k) => !k || r === rs[k - 1] + 1); return cont ? Object.assign(o, { r1: rs[0], c1: cells[0][1], r2: rs[rs.length - 1], c2: cells[0][1] }) : Object.assign(o, { c: cells[0][1], rows: rs }); }
+  if (sameR) { const cs = cells.map(x => x[1]); const cont = cs.every((c, k) => !k || c === cs[k - 1] + 1); return cont ? Object.assign(o, { r1: cells[0][0], c1: cs[0], r2: cells[0][0], c2: cs[cs.length - 1] }) : Object.assign(o, { r: cells[0][0], cols: cs }); }
+  return Object.assign(o, { cells });
+}
+function placeFor(ctx, st, ex, what) {
+  // konum: to E1 · to Sayfa2!E1 · etkin boş hücre (tablo dışı) · tablonun sağında ilk boş yer
+  const wb = ctx.wb; let ti = ctx.si, r = null, c = null;
+  if (ex.pos) {
+    if (ex.pos.sheet != null) { ti = wb.sheetIndex(String(ex.pos.sheet).trim()); if (ti < 0) fail(`\`${ex.word}\`: «${ex.pos.sheet}» sayfası yok` + hint(ex.pos.sheet, sheetNames(wb))); }
+    r = ex.pos.r; c = ex.pos.c;
+  }
+  const T = table(wb, ti);
+  if (r == null) {
+    const a = ti === ctx.si ? ctx.opts.active : null;
+    const inside = a && a.r != null && T.cols.length && a.c >= T.c0 && a.c <= T.c1 && a.r >= (T.hr >= 0 ? T.hr : T.start) && a.r <= T.last;
+    if (a && a.r != null && !inside && !filled(wb.cell(ti, a.r, a.c))) { r = a.r; c = a.c; }
+    else { const d = wb.dims(ti); c = Math.max(T.cols.length ? T.c1 + 2 : 0, d.cols + 1); r = T.hr >= 0 ? T.hr : Math.max(0, T.start); if (what === 'pic') r = Math.max(r, 0); }
+  }
+  return { ti, r, c };
+}
+function numericCol(wb, s, c, rows) { let n = 0, k = 0, d = 0; for (const r of rows.slice(0, 60)) { const v = wb.value(s, r, c); if (v == null || v === '') continue; k++; if (typeof v === 'number') { n++; const nf = wb.numFmt ? wb.numFmt(s, r, c) : null; if (nf && X.isDateFormat(nf)) d++; } } return { num: k > 0 && n === k && d < k / 2, date: k > 0 && d >= k / 2, any: k > 0 }; }
+function doGraph(ctx, st, ex, core) {
+  const wb = ctx.wb, res = ctx.res, si = ctx.si;
+  const { ti, r: pr, c: pc } = placeFor(ctx, st, ex, 'graph');
+  const sh = wb.sheets[ti];
+  const T = table(wb, si);
+  const baseRows = core && core.rows ? core.rows : T.rows;
+  const series = []; const notes = []; let multiX = false;
+  const nameOfCol = (s, Ts, c) => { const x = Ts.cols.find(o => o.index === c); return x && x.header ? x.header : X.colName(c) + ' sütunu'; };
+  const resolveSrc = sp => {
+    // → { s, cells:[[r,c]…], name }
+    if (sp.t === 'range') {
+      let s = si; if (sp.sheet != null) { s = wb.sheetIndex(String(sp.sheet).trim()); if (s < 0) fail(`\`${ex.word}\`: «${sp.sheet}» sayfası yok` + hint(sp.sheet, sheetNames(wb))); }
+      const cells = []; for (let r = sp.r1; r <= sp.r2; r++) for (let c = sp.c1; c <= sp.c2; c++) cells.push([r, c]);
+      if (sp.r1 !== sp.r2 && sp.c1 !== sp.c2) fail(`\`${ex.word}\`: eksen aralığı tek satır ya da tek sütun olmalı (${X.addr(sp.r1, sp.c1)}:${X.addr(sp.r2, sp.c2)})`);
+      const Ts = table(wb, s); let name = X.addr(sp.r1, sp.c1) + ':' + X.addr(sp.r2, sp.c2);
+      if (sp.c1 === sp.c2 && Ts.hr >= 0) name = nameOfCol(s, Ts, sp.c1); else if (sp.r1 === sp.r2 && Ts.cols.length) { const v = wb.display(s, sp.r1, Ts.c0); if (v !== '' && sp.c1 > Ts.c0) name = v; }
+      return { s, cells, name };
+    }
+    if (sp.t === 'row') {
+      const r = sp.n - 1; if (!(sp.n >= 1) || sp.n % 1) fail(`\`${ex.word}\`: satır numarası geçersiz (${sp.n})`);
+      if (!T.cols.length) fail(`\`${ex.word}\`: sayfada tablo yok`);
+      // ilk sütun satırın adıdır (metinse); değerler kalan sütunlardan
+      const first = T.c0, lead = wb.value(si, r, first), txtLead = typeof lead === 'string' && T.c1 > T.c0;
+      const cells = []; for (let c = txtLead || (T.hr === r && T.c1 > T.c0) ? first + 1 : first; c <= T.c1; c++) cells.push([r, c]);
+      return { s: si, cells, name: txtLead ? String(lead) : sp.n + '. satır', isRow: true };
+    }
+    const c = mustCol(wb, T, sp.v, `\`${ex.word}\``);
+    return { s: si, cells: baseRows.map(r => [r, c]), name: nameOfCol(si, T, c) };
+  };
+  if (ex.axes.length) {
+    const xs = new Map(), ys = [];
+    for (const a of ex.axes) { if (a.ax === 'x') xs.set(a.n, resolveSrc(a.src)); else ys.push(Object.assign({ n: a.n, color: a.color }, resolveSrc(a.src))); }
+    ys.sort((a, b) => a.n - b.n);
+    const xFor = n => { let best = null; for (const [k, v] of xs) if (k <= n && (best == null || k > best[0])) best = [k, v]; return best ? best[1] : (xs.size ? [...xs.entries()].sort((a, b) => a[0] - b[0])[0][1] : null); };
+    for (const y of ys) {
+      let x = xFor(y.n), yc = y.cells;
+      // satır kaynağında yalnız sayısal (tarih olmayan) hücreler seri değeridir
+      if (y.isRow) yc = yc.filter(([r, c]) => { const v = wb.value(y.s, r, c); if (typeof v !== 'number') return false; const nf = wb.numFmt ? wb.numFmt(y.s, r, c) : null; return !(nf && X.isDateFormat(nf)); });
+      // satır ekseninde x ile y aynı sütunlara hizalanır
+      if (x && x.isRow && y.isRow) { const set = new Set(yc.map(q => q[1])); x = Object.assign({}, x, { cells: x.cells.filter(q => set.has(q[1])) }); const sx = new Set(x.cells.map(q => q[1])); yc = yc.filter(q => sx.has(q[1])); }
+      if (x && x.cells.length !== yc.length) { const n = Math.min(x.cells.length, yc.length); notes.push(`«${y.name}»: x ${x.cells.length}, y ${yc.length} değer; ${n} değere göre çizildi`); x = Object.assign({}, x, { cells: x.cells.slice(0, n) }); yc = yc.slice(0, n); }
+      let nums = 0, firstBad = null;
+      for (const [r, c] of yc) { const v = wb.value(y.s, r, c); if (typeof v === 'number') nums++; else if (v != null && v !== '' && !firstBad) firstBad = X.addr(r, c) + ' = «' + wb.display(y.s, r, c) + '»'; }
+      if (!nums) fail(`\`${ex.word}\`: «${y.name}» serisinde sayı yok` + (firstBad ? ` (${firstBad})` : '') + '; y için sayısal sütun / satır seçin');
+      series.push({ name: y.name, color: y.color || null, x: x ? vecOf(wb, ti, x.s, x.cells) : null, y: vecOf(wb, ti, y.s, yc), _x: x, _n: yc.length });
+    }
+    multiX = xs.size > 1;
+  } else {
+    // eksen verilmedi: yazılan veri → listelenen sütunlar → tablonun tamamı; ilk metin/tarih sütunu x, sayısallar y
+    let s = si, cols = T.cols.map(c => c.index), rows = baseRows, Ts = T, hdrRow = null;
+    if (core && core.rec && core.rec.kind === 'write' && core.rec.cells && core.rec.cells.length) {
+      s = wb.sheetIndex(core.rec.target); if (s < 0) s = si; Ts = table(wb, s);
+      cols = [...new Set(core.rec.cells.map(q => q[1]))].sort((a, b) => a - b); rows = [...new Set(core.rec.cells.map(q => q[0]))].sort((a, b) => a - b);
+      hdrRow = core.rec.header != null ? core.rec.header - 1 : (rows[0] > 0 ? rows[0] - 1 : null);
+    } else if (core && core.cols && core.cols.length) cols = core.cols;
+    if (!cols.length || !rows.length) fail(`\`${ex.word}\`: çizilecek veri yok`);
+    let xc = null; const ycs = [];
+    for (const c of cols) { const k = numericCol(wb, s, c, rows); if (!k.any) continue; if (k.num) ycs.push(c); else if (xc == null) xc = c; }
+    if (!ycs.length) fail(`\`${ex.word}\`: sayısal sütun yok; hangi sütunların çizileceğini yazın (ör. ${ex.word} E1 x A y D)`);
+    const nm = c => { if (hdrRow != null) { const v = wb.value(s, hdrRow, c); if (typeof v === 'string' && v.trim()) return v.trim(); } return nameOfCol(s, Ts, c); };
+    const xv = xc != null ? { s, cells: rows.map(r => [r, xc]), name: nm(xc) } : null;
+    for (const c of ycs) series.push({ name: nm(c), color: null, x: xv ? vecOf(wb, ti, s, xv.cells) : null, y: vecOf(wb, ti, s, rows.map(r => [r, c])), _x: xv, _n: rows.length });
+  }
+  // tür: yazılmadıysa veriye göre
+  let type = ex.type;
+  if (!type) {
+    const x0 = series[0]._x; let dateX = false;
+    if (x0 && x0.cells.length) dateX = numericCol(wb, x0.s, x0.cells[0][1], x0.cells.map(q => q[0])).date && x0.cells.every(q => q[1] === x0.cells[0][1]);
+    type = dateX ? 'line' : 'column';
+  }
+  if (multiX) notes.push('seriler farklı x verdi; yatay eksen ilk x sütunundan alındı');
+  const pts = series[0]._n;
+  if (ex.color && !series[0].color) series[0].color = ex.color;
+  const spec = { id: 'g' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36), type, title: ex.title || '', labels: pts <= 16, series: series.map(x => ({ name: x.name, color: x.color, x: x.x, y: x.y })) };
+  // konum ve boyut
+  spec.x = colPx(sh, pc); spec.y = rowPx(sh, pr);
+  if (ex.size) {
+    if (ex.size.w <= 60 && ex.size.h <= 200 && ex.size.w % 1 === 0 && ex.size.h % 1 === 0) { spec.w = colPx(sh, pc + ex.size.w) - spec.x; spec.h = rowPx(sh, pr + ex.size.h) - spec.y; }
+    else { spec.w = Math.round(ex.size.w); spec.h = Math.round(ex.size.h); }
+    spec.w = Math.max(160, Math.min(2400, spec.w)); spec.h = Math.max(120, Math.min(1800, spec.h));
+  } else { spec.w = 480; spec.h = 300; }
+  if (!ex.pos) { for (let guard = 0; guard < 50; guard++) { const hit = (sh.charts || []).find(ch => ch.x < spec.x + spec.w && ch.x + (ch.w || 480) > spec.x && ch.y < spec.y + spec.h && ch.y + (ch.h || 300) > spec.y); if (!hit) break; spec.y = hit.y + (hit.h || 300) + 16; } }
+  wb.snapSheet(ti);
+  sh.charts = (sh.charts || []).concat([spec]);
+  const where = (ti !== si ? '«' + sh.name + '» ' : '') + X.addr(pr, pc);
+  res.messages.push(`Grafik eklendi (${GTYPE_TR[type] || type}, ${series.length} seri, ${pts} nokta): ${where}` + (spec.title ? ` · «${spec.title}»` : '') + '.' + (notes.length ? ' ' + notes.join('; ') + '.' : ''));
+  res.steps.push({ kind: 'graph', sheet: sh.name, id: spec.id, type, series: series.length, points: pts, anchor: X.addr(pr, pc), count: 0, rows: [] });
+  res.charts = (res.charts || []).concat([{ sheet: sh.name, id: spec.id }]);
+}
+async function doPic(ctx, st, ex) {
+  const wb = ctx.wb, res = ctx.res, si = ctx.si;
+  const { ti, r: pr, c: pc } = placeFor(ctx, st, ex, 'pic');
+  const sh = wb.sheets[ti];
+  const where = (ti !== si ? '«' + sh.name + '» ' : '') + X.addr(pr, pc);
+  if (typeof ctx.opts.pickImage !== 'function') {
+    // ön izleme / arayüzsüz çalıştırma: görsel gerçek çalıştırmada seçilir
+    res.messages.push(`Görsel çalıştırınca seçilecek (${where}).`);
+    res.steps.push({ kind: 'pic', sheet: sh.name, anchor: X.addr(pr, pc), pending: true, count: 0, rows: [] });
+    return;
+  }
+  let imgs = await ctx.opts.pickImage({ source: ex.source || 'file', url: ex.url || null, multiple: true, anchor: X.addr(pr, pc) });
+  if (imgs && !Array.isArray(imgs)) imgs = [imgs];
+  if (!imgs || !imgs.length) { const e = new Error('Görsel seçilmedi; hiçbir şey eklenmedi.'); e.cmd = true; e.cancelled = true; throw e; }
+  wb.snapSheet(ti);
+  if (!sh.images) sh.images = [];
+  let row = pr; const placed = [];
+  for (const im of imgs) {
+    if (!im || typeof im.data !== 'string' || !/^data:image\//.test(im.data)) fail('`' + ex.word + '`: görsel okunamadı');
+    const nw = im.w > 0 ? im.w : 0, nh = im.h > 0 ? im.h : 0;
+    const o = { row, col: pc, data: im.data, ext: im.ext === 'jpeg' || im.ext === 'jpg' ? 'jpeg' : im.ext === 'gif' ? 'gif' : 'png' };
+    if (ex.title) o.alt = ex.title; else if (im.name) o.alt = String(im.name).slice(0, 120);
+    let step = 1;
+    if (ex.fit) { /* hücre boyutu değişmez; görsel hücreye sığdırılır */ }
+    else if (ex.size && ex.size.w <= 60 && ex.size.h <= 200 && ex.size.w % 1 === 0 && ex.size.h % 1 === 0) {
+      // hücre sayısı: görsel o kadar sütun x satırı kaplar (hücre boyutları değişmez)
+      o.w = colPx(sh, pc + ex.size.w) - colPx(sh, pc); o.h = rowPx(sh, row + ex.size.h) - rowPx(sh, row); step = ex.size.h;
+    } else {
+      let w, h;
+      if (ex.size) { w = Math.round(ex.size.w); h = Math.round(ex.size.h); }
+      else if (nw && nh) { w = Math.min(nw, 240); h = Math.round(w * nh / nw); if (h > 320) { h = 320; w = Math.round(h * nw / nh); } w = Math.max(w, 40); h = Math.max(h, 26); }
+      else { w = 150; h = 112; }
+      w = Math.max(24, Math.min(1600, w)); h = Math.max(16, Math.min(1200, h));
+      sh.colW = Object.assign({}, sh.colW, { [pc]: Math.max(sh.colW[pc] || 88, w + 8) }); sh.rowH = Object.assign({}, sh.rowH, { [row]: Math.max(sh.rowH[row] || 26, h + 8) });
+    }
+    sh.images = sh.images.filter(x => x.row !== o.row || x.col !== o.col).concat([o]); placed.push(X.addr(row, pc)); row += step;
+  }
+  wb.ver = (wb.ver || 0) + 1;
+  res.messages.push(`${placed.length > 1 ? placed.length + ' görsel' : 'Görsel'} eklendi: ${ti !== si ? '«' + sh.name + '» ' : ''}${placed.join(', ')}.`);
+  res.steps.push({ kind: 'pic', sheet: sh.name, anchor: placed[0], cells: placed, count: 0, rows: [] });
+}
+async function lookupStep(ctx, L) {
+  try { doLookup(ctx, L); }
+  catch (e) {
+    if (!(e && e.needConfirm) || typeof ctx.opts.confirm !== 'function') throw e;
+    const okk = await ctx.opts.confirm(e.info || { message: e.message });
+    if (!okk) { const c = new Error('Vazgeçildi'); c.cmd = true; c.cancelled = true; throw c; }
+    ctx._lookupOk = true; try { doLookup(ctx, L); } finally { ctx._lookupOk = false; }
+  }
+}
+// koşulda hücre adresi (if Ürün == K1): link varsa canlı arama (lookup), yoksa hücrenin o anki değeriyle bir kez
+async function cellCond(ctx, st) {
+  if (!st.text || !st.conds || !st.conds.length) return st;
+  const wb = ctx.wb, home = ctx.si;
+  const S = st.from ? wb.sheetIndex(String(st.from.sheet).trim()) : home; if (S < 0) return st;
+  const T = table(wb, S); const found = [];
+  const txt = st.text.replace(RE_CELLCOND, (m, op, sp, ref, pos) => {
+    if ((st.text.slice(0, pos).match(/"/g) || []).length % 2) return m;
+    const nm = ref.replace(/\$/g, ''); if (T.byKey.has(norm(nm))) return m;
+    const p = parseAddrRef(nm); if (!p) return m;
+    found.push({ op, ref: nm, p }); return op + sp + litOf(wb, home, p.r, p.c);
+  });
+  if (!found.length) return st;
+  if (st.link && found.length === 1 && (found[0].op === '==' || found[0].op === '=') && st.conds.length === 1) {
+    const a = st.conds[0].ast, Lh = a && a.k === 'cmp' && a.items && a.items[0] && a.items[0].k === 'name' ? a.items[0].v : null;
+    if (Lh == null) fail('canlı arama (link) için koşul `Sütun == Hücre` biçiminde olmalı (ör. if Ürün == K1)');
+    const cols = (st.src || []).filter(x => x.kind === 'col').map(x => x.v);
+    let pos = null;
+    if (st.to != null) { const ref = st.toRef != null ? String(st.toRef) : String(st.to); const p = parseAddrRef(ref.trim().toUpperCase()); if (!p) fail('canlı arama (link) için hedef bir hücre olmalı (ör. to L1)'); pos = { sheet: st.toRef != null ? st.to : null, r: p.r, c: p.c }; }
+    await lookupStep(ctx, { kind: 'lookup', word: 'lookup', cell: { sheet: null, r: found[0].p.r, c: found[0].p.c }, sheet: st.from ? st.from.sheet : wb.sheets[home].name, get: cols.length ? cols : null, all: !cols.length, by: Lh, pos, names: st.names ? st.names.map(n => n.v) : null, list: false });
+    return null;
+  }
+  const errs = []; const st2 = parseStepX(rewriteSet(txt), st.s, st.index, errs);
+  if (errs.length) fail(errs[0].msg);
+  ctx.res.messages.push(found.map(f => f.ref + ' = ' + (wb.display(home, f.p.r, f.p.c) === '' ? '(boş)' : '«' + wb.display(home, f.p.r, f.p.c) + '»')).join(', ') + ' değeriyle arandı (canlı güncelleme için sona `link` ekleyin).');
+  return st2;
+}
+async function execStep(ctx, st) {
+  const lk = st.extras && st.extras.find(x => x.kind === 'lookup');
+  if (lk) return lookupStep(ctx, lk);
+  st = await cellCond(ctx, st);
+  if (!st) return;
+  if (st.from) {
+    const wb = ctx.wb, S = wb.sheetIndex(String(st.from.sheet).trim());
+    if (S < 0) fail('`from`: «' + st.from.sheet + '» sayfası yok' + hint(st.from.sheet, sheetNames(wb)));
+    if (S !== ctx.si) {
+      const home = ctx.si, hname = wb.sheets[home].name, a = ctx.opts.active;
+      // hedef (yazılmışsa ve sayfa belirtilmemişse) etkin sayfadadır; yazılmamışsa etkin boş hücre
+      if (st.to != null && st.toRef == null && st.toMode !== 'sheet' && wb.sheetIndex(String(st.to).trim()) < 0) { st.toRef = st.to; st.to = hname; st.toMode = null; }
+      else if (st.to == null && !st.new && !st.append && a && a.r != null && !filled(wb.cell(home, a.r, a.c))) {
+        const T0 = table(wb, home); const inside = T0.cols.length && a.c >= T0.c0 && a.c <= T0.c1 && a.r >= (T0.hr >= 0 ? T0.hr : T0.start) && a.r <= T0.last;
+        if (!inside) { st.to = hname; st.toRef = X.addr(a.r, a.c); }
+      }
+      const save = ctx.opts; ctx.si = S; ctx.opts = Object.assign({}, save, { active: null });
+      try { if (!st.extras || !st.extras.length) return await execStepCore(ctx, st); return await execStepExtras(ctx, st); }
+      finally { ctx.si = home; ctx.opts = save; }
+    }
+  }
+  return execStepExtras(ctx, st);
+}
+async function execStepExtras(ctx, st) {
+  if (!st.extras || !st.extras.length) return execStepCore(ctx, st);
+  let core = null;
+  if (st.core) {
+    // grafik varsa hedefsiz `list` sonuç penceresi açmaz, etkin hücreye de yazmaz: veri grafiğe gider
+    const hasGraph = st.extras.some(x => x.kind === 'graph');
+    const save = ctx.opts; if (hasGraph) ctx.opts = Object.assign({}, save, { active: null });
+    const nBefore = ctx.res.steps.length;
+    try { await execStepCore(ctx, st); } finally { ctx.opts = save; }
+    const rec = ctx.res.steps[ctx.res.steps.length - 1]; const own = ctx.res.steps.length > nBefore ? rec : null;
+    core = { rec: own, rows: own && own.rows ? own.rows.map(n => n - 1) : null, cols: null };
+    if (hasGraph && ctx.res.list && own && own.kind !== 'write') {
+      const T = table(ctx.wb, ctx.si);
+      core.cols = (ctx.res.list.columns || []).map(L => X.colIndex(L)).filter(c => c >= 0);
+      if (!(st.src && st.src.length) && !(st.list && st.list.cols && st.list.cols.length)) core.cols = T.cols.map(c => c.index);
+      delete ctx.res.list;
+    }
+  }
+  for (const ex of st.extras) { if (ex.kind === 'graph') doGraph(ctx, st, ex, core); else await doPic(ctx, st, ex); }
+  if (!st.core) ctx.chain = ctx.chain || null;
+}
 function finishTx(wb) {
   const t = wb.tx;
   if (t && t.depth === 1 && !t.cells.size && !t.sheets.size && !t.list) { wb.tx = null; return; }
@@ -1750,12 +2985,22 @@ async function run(wb, line, opts) {
   const bad = (msg, extra) => Object.assign({ ok: false, error: msg, messages: [], steps: [] }, extra || {});
   if (!wb || !wb.sheets) return bad('Çalışma kitabı yok');
   let P; try { P = parse(line); } catch (e) { return bad('Komut okunamadı: ' + (e && e.message || e)); }
-  if (P.errors.length) return bad(P.errors.map(e => (P.steps.length > 1 || e.step ? `${e.step + 1}. adım: ` : '') + e.msg).join('\n'), { errors: P.errors });
+  const D = parseDefs(opts.code != null ? opts.code : (wb.code || ''));
+  if (P.errors.length) {
+    // öneri verilen sözcük aslında sütun / sayfa / def adıysa korunur (ör. «Lisa» sütunu)
+    const t2 = protectTypos(cleanText(line), P, wb, D.defs);
+    if (t2) { try { P = parse(t2); } catch (e) { } }
+  }
+  if (P.errors.length) {
+    const cl = cleanText(line);
+    const fixes = P.errors.filter(e => e.fix).map(e => ({ word: e.word, fix: e.fix, line: cl.slice(0, e.s) + e.fix + cl.slice(e.e) }));
+    if (fixes.length > 1) { let all = cl; for (const e of P.errors.filter(x => x.fix).sort((a, b) => b.s - a.s)) all = all.slice(0, e.s) + e.fix + all.slice(e.e); fixes.push({ word: '*', fix: 'hepsi', line: all }); }
+    return bad(P.errors.map(e => (P.steps.length > 1 || e.step ? `${e.step + 1}. adım: ` : '') + e.msg).join('\n'), { errors: P.errors, fixes });
+  }
   if (!P.steps.length) return bad('Komut boş');
   const si = opts.si != null ? opts.si : wb.active;
   if (!wb.sheets[si]) return bad('Sayfa bulunamadı');
-  const D = parseDefs(opts.code != null ? opts.code : (wb.code || ''));
-  const ctx = { wb, si, D, opts, res, chain: null, activate: null, stepNo: 0 };
+  const ctx = { wb, si, D, opts, res, chain: null, activate: null, stepNo: 0, nSteps: P.steps.length, line: cleanText(line) };
   if (wb.tx) return bad('Başka bir düzenleme sürüyor; biraz sonra yeniden deneyin');
   wb.begin();
   try {
@@ -1765,7 +3010,7 @@ async function run(wb, line, opts) {
   } catch (e) {
     rollback(wb);
     const msg = e && e.cmd ? e.message : 'Beklenmeyen hata: ' + (e && e.message || e);
-    return bad((P.steps.length > 1 ? `${ctx.stepNo + 1}. adım: ` : '') + msg, { cancelled: !!(e && e.cancelled) });
+    return bad((P.steps.length > 1 ? `${ctx.stepNo + 1}. adım: ` : '') + msg, { cancelled: !!(e && e.cancelled), needConfirm: !!(e && e.needConfirm) });
   }
   if (D.errors.length && P.steps.some(s => s.fns.length)) res.warnings = D.errors.map(e => `Fonksiyonlar, satır ${e.line}: ${e.msg}`);
   return res;
@@ -1984,10 +3229,105 @@ function buildCards() {
   K('o-sum', OZ, 'sum', 'Sütunun altına gerçek TOPLA/SUM formülü yazar; yeniden çalıştırınca aynı hücreyi günceller.', 'Tutar() sum');
   K('o-avg', OZ, 'avg', 'Sütunun altına ORTALAMA/AVERAGE formülü yazar.', 'avg Fiyat');
   K('o-count', OZ, 'count', 'Sütundaki dolu hücreleri sayan formül yazar (BAĞ_DEĞ_DOLU_SAY/COUNTA).', 'count Ürün');
+  const GO = 'Gönder';
+  K('g-append', GO, 'list … append to … name', 'Kaynak → süzgeç → hedef: Ürün sütununun 1. ve 3. öğesini K sütununun altına, «GEREKLİ» başlığıyla ekler (append: son dolu hücrenin altına).', 'list Ürün choose 1,3 append to K name GEREKLİ');
+  K('g-to-col', GO, 'to Sütun', 'Seçilen sütunların DEĞERLERİNİ (biçim ve dolguyla) hedef sütundan başlayarak yan yana yazar; dolu hücre varsa önce sorar. Başlık adı ya da harf yazılabilir.', 'list Ürün, Tutar if Tutar > 1000 to K');
+  K('g-to-cell', GO, 'to Hücre', 'Sonucu o hücreden aşağı yazar (to K5). Başka sayfa: to Sayfa2!E5 · to Sayfa2!E.', 'list Müşteri unique to K20');
+  K('g-sheet', GO, 'to Sayfa!Sütun', 'Başka sayfanın sütununa / hücresine yazar; sayfa yoksa açar (yakın ad varsa önerir).', 'list Ürün choose first 3 to Sayfa2!E');
+  K('g-copy', GO, 'copy Sütun to …', 'copy = değerleri gönder (list gibi). Hedefe yazılan hücreler color ile boyanır.', 'copy A to K name Dikkatli OL color yellow');
+  K('g-value', GO, 'choose if value', 'value (değer) = kaynak sütunun o satırdaki değeri; choose if = süzgeç. Renk hedefe yazılan hücrelere uygulanır.', 'list Adet choose if value > 50 append to K name Gerekli color green');
+  K('g-sort', GO, 'sort / top / unique', 'Sırala (sort Sütun desc · sırala … azalan), en büyük N (top 3 Tutar), en küçük N (bottom 2 Fiyat), yinelenenleri at (unique).', 'list Ürün, Tutar sort Tutar desc to K');
+  K('g-top', GO, 'top N Sütun', 'En büyük N satır (bottom: en küçük). Başlık birden çok sözcük olabilir.', 'list Ürün top 3 Tutar to K name En çok');
+  K('g-link', GO, 'link (bağla)', 'Değer yerine canlı bağlantı formülü yazar (=A2, başka sayfaya =Sayfa1!A2); kaynak değişince güncellenir.', 'list Tutar choose 1,2 to K link');
+  K('g-fn', GO, 'Fonksiyon → hedef', 'def kendi sütununa değil, verilen hedefe yazılır; satırlar hizalıysa Excel formülü olarak.', 'Tutar() if Durum == "Aktif" to K name Aktif tutar');
+  K('g-expr', GO, 'İfade → hedef', 'def yazmadan satır içi hesap: A * 1.2 · Adet * Fiyat · upper(Ürün) · round(Fiyat * 1.2, 2). apply Fonk() kaynağa def uygular.', 'list Fiyat * 1.2 to K name Zamlı');
+  K('g-new', GO, 'new list …', 'Yalnız seçilen sütunlar ve satırlar yeni sayfaya; name başlık olur.', 'new list Ürün, Müşteri if Durum == "Aktif" name Ürün, Kişi');
   K('z-chain', 'Zincir', '->', 'Adımları sırayla çalıştırır; bir adımın bulduğu / eklediği satırlarda sonraki adım devam eder.', 'append Sayfa2 choose all -> Tutar() -> color red if Tutar > 500');
+  const GR = 'Grafik ve görsel';
+  K('gr-xy', GR, 'graph E1 x A y D', 'E1 hücresine grafik ekler: x = yatay eksen, y = değerler. Sütun harfi, başlık adı, satır numarası ya da aralık yazılabilir. Sıra serbesttir; virgül ve `and` dolgudur.', 'graph x Ürün, y Tutar to K1');
+  K('gr-multi', GR, 'Çoklu seri: y D, F · y1 · y2', 'Birden çok seri: `y D, F` ya da `y D y1 F y2 G`. Her seriye kendi x\'i için `x1 … y1 …`. Seri rengi: `y D color green`.', 'graph K1 x Ürün y Adet, Tutar name Satışlar');
+  K('gr-type', GR, 'Tür · başlık · boyut', 'Tür: column bar line pie area scatter doughnut stacked (sütun çubuk çizgi pasta alan dağılım). Başlık `name`, boyut `size 8x15` (hücre) ya da `size 480x300` (piksel).', 'add pie graph to K1 x Ürün y Tutar name Pay size 6x14');
+  K('gr-pipe', GR, 'Süzülmüş veriden grafik', 'Satırdaki seçim grafiğin verisi olur: önce listeleyin / süzün, sonra `add graph`. Hedefe yazıyorsanız grafik yazılan veriden çizilir.', 'list Ürün, Tutar if Tutar > 2000 add graph to K1');
+  K('gr-pic', GR, 'add pic to E1', 'Hücreye görsel ekler; dosya penceresi açılır (birden çok seçilirse alt alta). `from clipboard` panodaki görseli alır. Boyut: `size 300x200`, `size 4x6` (hücre) ya da `fit`.', 'add pic to K2 size 300x200 name Logo');
+  // ---------- KOMUT SÖZLÜĞÜ: dilin her sözcüğü, anlamı ve örneği (tek kaynak; panel "Formüller / Sözlük" sekmesi buradan çizilir) ----------
+  // o.need: 'pick' (seçim ister) · 'file' (dosya ister) · o.safe: "Dene" sayfayı değiştirmez · o.ex2: ikinci örnek
+  const WORDS = [];
+  const W = (id, cat, word, syn, desc, ex, o) => WORDS.push(Object.assign({ id: 'w-' + id, cat, title: word, syn: syn || '', desc, example: ex, template: ex, kind: 'command', dict: true }, o || {}));
+  const SK = 'Sözlük · Kaynak', SS = 'Sözlük · Süzgeç', SD = 'Sözlük · Dönüştür', SH = 'Sözlük · Hedef', SB = 'Sözlük · Biçim', SG = 'Sözlük · Grafik / Görsel', SL = 'Sözlük · Bul ve getir', SR = 'Sözlük · Satır / sütun işlemleri', SO = 'Sözlük · Özet', SF = 'Sözlük · Fonksiyon', SM = 'Sözlük · Formül', SN = 'Sözlük · Genel';
+  W('list', SK, 'list', 'listele, göster', 'Yazdığınız sütunları alır. Hedef yazmazsanız sonucu pencerede gösterir, sayfayı değiştirmez.', 'list Ürün, Tutar', { safe: true, ex2: 'list  (tüm sütunlar)' });
+  W('copy', SK, 'copy', 'kopyala', 'Sütunların değerlerini başka bir yere kopyalar; hedef (to) şarttır.', 'copy A to K name Kopya', { ex2: 'copy A, C to Sayfa2!B' });
+  W('from', SK, 'from', 'kaynak', 'Veriyi etkin sayfadan değil, adını yazdığınız sayfadan alır. Hedef yine etkin sayfadadır.', 'list Fiyat, Kategori from Sayfa2 if Ürün == "Kalem" to K5', { ex2: 'list from Sayfa2' });
+  W('all', SK, 'all', 'tümü, hepsi', 'Tüm satırlar / tüm sütunlar demektir: new ile "değişmeyenler de", choose ile "her sütunda ara".', 'new Tutar() all');
+  W('value', SK, 'value', 'değer', 'Listelenen sütunun o satırdaki değeri. Sütun adını yinelemeden koşul ve hesap yazmak içindir.', 'list Adet if value > 50', { safe: true, ex2: 'list Adet value * 2 to K' });
+  W('rows', SS, 'rows', '', 'Ekranda görünen satır numaralarıyla satır seçer (1 başlıktır, atlanır).', 'list rows 5:15', { safe: true, ex2: 'rows 2, 7, 12 · rows first 10 · rows last 5 · rows 8:' });
+  W('if', SS, 'if', 'eğer', 'Koşula uyan satırları seçer. Metin ve tarih tırnaklı, sayı tırnaksız; and / or / not kullanılır. "if" yazmasanız da olur.', 'list if Adet > 50 and Durum == "Aktif"', { safe: true, ex2: 'list Tarih > 25.11.2026' });
+  W('logic', SS, 'and / or / not', 've, veya, değil', 'Koşulları birleştirir: and = ikisi de, or = herhangi biri, not = değil. Parçalar ARASINDAKİ and yalnız dolgudur.', 'list if Adet > 50 or Durum == "Bitti"', { safe: true });
+  W('choose-n', SS, 'choose 1,3', 'seç', 'Listelenenlerin SIRA numarasıyla seçer (1 = listedeki ilk öğe). rows ise ekrandaki satır numarasıdır.', 'list Ürün choose 1,3', { safe: true, ex2: 'choose 2:5 · choose first 3 · choose last 2' });
+  W('choose', SS, 'choose', 'seç', 'Tek başına yazılırsa işaret kutulu seçim listesi açar; seçtikleriniz koda "choose 1,3" olarak yazılır.', 'list Ürün choose', { need: 'pick' });
+  W('choose-col', SS, 'choose Sütun', 'ara', 'Arama kutusu açar; yazdığınız değeri o sütunlarda (choose all: hepsinde) arar.', 'list choose Ürün and Müşteri', { need: 'pick', ex2: 'list choose all' });
+  W('choose-if', SS, 'choose if', '', 'choose\'dan sonra if gelirse kutu açılmaz, koşula göre süzer.', 'list Adet choose if value > 50', { safe: true });
+  W('unique', SS, 'unique', 'benzersiz, tekil', 'Yinelenen değerleri atar (seçilen sütunlara göre).', 'list Müşteri unique', { safe: true });
+  W('sort', SS, 'sort', 'sırala', 'Sıralar: asc / artan (küçükten büyüğe), desc / azalan (büyükten küçüğe). Birden çok sütun yazılabilir.', 'list Ürün, Tutar sort Tutar desc', { safe: true });
+  W('top', SS, 'top', '', 'Verilen sütuna göre en büyük N satırı alır.', 'list Ürün, Tutar top 3 Tutar', { safe: true });
+  W('bottom', SS, 'bottom', '', 'Verilen sütuna göre en küçük N satırı alır.', 'list Ürün, Tutar bottom 3 Tutar', { safe: true });
+  W('expr', SD, 'Satır içi hesap', '', 'Sütun adı yerine hesap yazılır; her satır için hesaplanıp gönderilir (def yazmadan).', 'copy Adet * Fiyat to K name Tutar2', { ex2: 'list upper(Ürün) to K · list round(Fiyat * 1.2, 2) to K' });
+  W('fn-to', SD, 'Fonksiyon() to', '', 'Tanımlı fonksiyonu hesaplar ama sonucu kendi sütununa değil, yazdığınız hedefe yazar.', 'Tutar() to K name Toplam');
+  W('apply', SD, 'apply', 'with, uygula', 'Listelenen sütunun her değerine bir fonksiyon uygular.', 'list Ürün apply Buyuk() to K');
+  W('to', SH, 'to', '', 'Hedef: sütun (to K ya da to Net), hücre (to K5: oradan aşağı), sayfa (to Rapor) ya da sayfadaki hücre (to Sayfa2!B3). Dolu hücre varsa önce sorar.', 'list Ürün to K', { ex2: 'to K5 · to Rapor · to Sayfa2!B3 · to column K · to sheet Rapor' });
+  W('append', SH, 'append to', 'add to, ekle', 'Altına ekler: hedef sütunda son dolu hücrenin ALTINA yazar (üzerine yazmaz). Baştan yazmak için set / to.', 'list Ürün choose 1,3 append to K name GEREKLİ');
+  W('set', SH, 'set', 'yerleştir, koy', 'Yerine koyar: hedefin BAŞINDAN yazar (to ile aynı; dolu hücre varsa önce sorar). add / append ise var olanın altına ekler.', 'list Ürün choose 1,3 set K name GEREKLİ', { ex2: 'set to K · set K5 · set Sayfa2!B3' });
+  W('add', SH, 'add to', 'ekle, append', 'Altına ekler: hedef sütunda son dolu hücrenin altına yazar (append to ile aynı). set ise baştan yazar. add graph / add pic nesne ekler.', 'list Ürün choose 1,3 add to K name GEREKLİ');
+  W('new', SH, 'new', 'yeni', 'Sonucu otomatik açılan yeni sayfaya yazar.', 'new list Ürün, Tutar if Tutar > 2000', { ex2: 'new Tutar() all' });
+  W('name', SH, 'name', 'ad, başlık', 'Hedef sütunun başlığını yazar. Tırnak gerekmez; birden çok sütun için virgül.', 'copy Ürün to K name Dikkatli OL', { ex2: 'name Ad Bir, Ad İki' });
+  W('link', SH, 'link', 'bağla', 'Değer yerine canlı bağlantı formülü yazar (=A2); kaynak değişince hedef de değişir.', 'list Ürün to K link');
+  W('wot', SH, 'wot', 'without, hariç', 'Aktarırken yazdığınız sütunları DIŞARIDA bırakır.', 'new all wot Müşteri, Tarih');
+  W('only', SH, 'only', 'sadece, yalnız', 'Aktarırken YALNIZ yazdığınız sütunları alır.', 'new all only Ürün, Tutar');
+  W('active', SH, 'Boş hücreye yazma', '', 'Hedef yazmazsanız ve tablonun dışında boş bir hücre seçiliyse sonuç o hücreden aşağı yazılır.', 'list Ürün choose 1,3');
+  W('color', SB, 'color', 'renk, boya', 'Boyar. Hedef varsa YAZILAN hücreleri, yoksa uyan satırları. color none rengi kaldırır.', 'color green if Durum == "Ödendi"', { ex2: 'renkler: red green blue yellow orange purple pink gray white · #ffcc00' });
+  W('graph', SG, 'graph', 'chart, grafik', 'Grafik ekler. Hücre adresi konumdur; "add" ve "to" yazmasanız da olur.', 'graph x Ürün, y Tutar to K1', { ex2: 'add graph  (ilk metin sütunu x, sayısallar y)' });
+  W('graph-xy', SG, 'x / y', '', 'x = yatay eksen, y = değerler. Sütun harfi, başlık, satır numarası (x 1) ya da aralık (y D2:D15) yazılır.', 'graph K1 x A y D');
+  W('graph-n', SG, 'x1 y1 · y D, F', '', 'Çoklu seri: y D, F ya da y D y1 F y2 G. Her seriye kendi x\'i: x1 … y1 …', 'graph K1 x Ürün y Adet, Tutar name Satışlar');
+  W('graph-type', SG, 'Grafik türü · size', 'sütun çubuk çizgi pasta alan dağılım', 'Tür: column bar line pie area scatter doughnut stacked. Boyut: size 8x15 (hücre) ya da size 480x300 (piksel).', 'add pie graph to K1 x Ürün y Tutar size 6x14');
+  W('pic', SG, 'pic', 'picture, image, resim, görsel', 'Hücreye görsel ekler; dosya penceresi açılır. size 300x200, size 4x6 (hücre), fit (sığdır), from clipboard (panodan).', 'add pic to K2', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
+  W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada aranır, istediğiniz sütunlar yanına canlı formülle gelir.', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup P1 in Sayfa2 get all' });
+  W('get', SL, 'get', 'getir', 'lookup ile getirilecek sütunlar. get all = o satırın hepsi.', 'lookup P1 in Sayfa2 get Kategori');
+  W('by', SL, 'by', '', 'lookup hangi sütunda arasın. Yazmazsanız kaynak tablonun ilk metin sütunu.', 'lookup P1 in Sayfa2 by Ürün get Fiyat');
+  W('withlist', SL, 'with list', 'liste', 'Arama hücresine, kaynak sütundaki değerlerden açılır liste ekler.', 'lookup P1 in Sayfa2 get Fiyat with list');
+  W('cellcond', SL, 'if Sütun == P1', '', 'Koşulda sabit yerine hücre: P1\'in değeriyle arar. Sonuna link eklerseniz canlı olur (P1 değişince güncellenir).', 'list Fiyat from Sayfa2 if Ürün == P1 to Q1 link');
+  W('del', SR, 'del', 'delete, sil', 'Koşula ya da satır aralığına uyan satırları siler. Koşulsuz çalışmaz.', 'del if Adet == 0');
+  W('move', SR, 'move', 'taşı', 'Satırı / sütunu taşır: konuma (move 2 to end · move 5:7 to 2 · move 5 up), sütunu (move Fiyat to end) ya da başka sayfaya (move to Arsiv if …).', 'move 2 to end', { ex2: 'move to Arsiv if Durum == "Bitti"' });
+  W('duplicate', SR, 'duplicate', 'çoğalt', 'Etkin sayfayı "Ad (2)" diye çoğaltır.', 'duplicate');
+  W('copyall', SR, 'copy all to', '', 'Sayfanın tamamını (formül, biçim, genişlik) hedef sayfaya birebir kopyalar.', 'copy all to Yedek');
+  W('appendsheet', SR, 'append Sayfa choose', 'ekle', 'Değeri başka sayfada arar, bulunan satırı etkin sayfanın altına yeni kayıt olarak ekler.', 'append Sayfa2 choose Ürün', { need: 'pick' });
+  W('sum', SO, 'sum', 'topla', 'Sütunun altına gerçek TOPLA formülü yazar.', 'sum Tutar');
+  W('avg', SO, 'avg', 'average, ortalama', 'Sütunun altına ORTALAMA formülü yazar.', 'avg Fiyat');
+  W('count', SO, 'count', 'say', 'Sütundaki dolu hücreleri sayan formül yazar.', 'count Ürün');
+  W('min', SO, 'min', '', 'Sütunun altına en küçük değeri veren formülü yazar.', 'min Fiyat');
+  W('max', SO, 'max', '', 'Sütunun altına en büyük değeri veren formülü yazar.', 'max Fiyat');
+  W('def', SF, 'def', '', 'Fonksiyon tanımlar: adı = hedef sütun, parametreler = girdi sütunları. Fonksiyonlar sekmesinde yazılır.', 'def Tutar(Adet, Fiyat): return Adet * Fiyat', { kind: 'def' });
+  W('call', SF, 'Fonksiyon()', '', 'Tanımlı fonksiyonu çalıştırır; her satıra uygulanır ve kendi sütununa yazar.', 'Tutar()', { ex2: 'Tutar() rows 5:15 if Adet > 10' });
+  W('builtins', SF, 'Hazır işlevler', '', 'def ve satır içi hesapta: round abs min max sum avg product len str int float year month day today date datestr · metin: .upper() .lower() .strip() .title() .replace("a","b") .startswith("x")', 'list round(Fiyat * 1.2, 2) to K');
+  W('formula', SM, '= formül', '', 'Klasik Excel formülü; hücreye yazılır. Türkçe ya da İngilizce: =TOPLA(D2:D15) = =SUM(D2:D15).', '=TOPLA(D2:D15)', { kind: 'formula', en: '=SUM(D2:D15)' });
+  W('formula-to', SM, '= … to Sütun', '', 'Formülü tek seferde sütunun bütün satırlarına yazar; satır numarası kendiliğinden kayar. rows ile yalnız bazı satırlar.', '=D2*E2 to Net', { kind: 'word', ex2: '=D2*E2 to Net rows 5:15 · =F2+G2 to Yeni_Ad' });
+  W('chain', SN, '->', '', 'Adımları sırayla çalıştırır; sonraki adım öncekinin bulduğu satırlarda devam eder.', 'list if Adet > 10 -> color green');
+  W('order', SN, 'Sıra serbest', '', 'Bir adımın parçalarını istediğiniz sırada yazın; uygulama sırası hep aynıdır: kaynak → rows → koşul → unique → sort → top → choose 1,3 → hesap → hedef + name → color. Virgül ve "and" parçalar arasında dolgudur.', 'name Gerekli append to K color green list Adet choose if value > 50');
+  C.unshift(...WORDS);
   return C;
 }
 const CARDS = buildCards();
+// sözcüğün sözlük girdisi (çubukta imlecin üstündeki sözcüğün anlamı için)
+const WORD_IDX = (() => { const m = new Map(); for (const c of CARDS) { if (!c.dict) continue; const ws = [c.title.split(/[\s·(]/)[0]].concat(String(c.syn || '').split(',')); for (const w of ws) { const k = fold(w); if (k && !m.has(k)) m.set(k, c); } } return m; })();
+function wordInfo(w) {
+  const k = fold(w); if (!k) return null;
+  if (WORD_IDX.has(k)) return WORD_IDX.get(k);
+  if (/^[xy]\d*$/.test(k)) return CARDS.find(c => c.id === (k.length > 1 ? 'w-graph-n' : 'w-graph-xy')) || null;
+  if (KW[k]) return CARDS.find(c => c.dict && fold(c.title.split(/\s/)[0]) === KW[k]) || null;
+  if (Object.prototype.hasOwnProperty.call(GTYPES, k) || k === 'size' || k === 'boyut') return CARDS.find(c => c.id === 'w-graph-type') || null;
+  if (k === 'asc' || k === 'desc' || k === 'artan' || k === 'azalan') return WORD_IDX.get('sort') || null;
+  if (k === 'in') return WORD_IDX.get('lookup') || null;
+  if (k === 'add') return CARDS.find(c => c.id === 'w-add') || null;
+  return null;
+}
 
 // ================= Örnek çalışma kitabı =================
 function sample() {
@@ -2151,8 +3491,18 @@ function applyFormulaTo(wb, si, plan) {
   return plan.cells.length;
 }
 
-G.XCMD = {
-  parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo,
+// yazım hatalı satır: bütün önerilerle düzeltilince komut oluyorsa düzeltilmiş satır (yoksa null); kendiliğinden ÇALIŞTIRILMAZ
+function typoLine(line, wb) {
+  let P; try { P = parse(line); } catch (e) { return null; }
+  const fx = (P.errors || []).filter(e => e.fix && e.s != null && line.slice(e.s, e.e) === e.word).sort((a, b) => b.s - a.s);
+  if (!fx.length) return null;
+  let t = line; for (const e of fx) t = t.slice(0, e.s) + e.fix + t.slice(e.e);
+  return isCommand(t, wb) ? t : null;
+}
+G.XCMD = { typoLine, GTYPES, GCOLORS, parseLookup, wordInfo,
+  parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo, fillChoose, pickText,
+  // hedef türü (blok şeridi için): { kind: 'col'|'cell'|'sheet'|'new', letter?, addr?, sheet? } ya da null
+  targetOf(wb, line, step) { try { const P = parse(line); const st = P.steps[step || 0]; if (!st) return null; const ctx = { wb, si: wb.active, res: { messages: [] } }; const fake = Object.assign({}, st); if (st.toRef && wb.sheetIndex(String(st.to).trim()) < 0) return { kind: 'cell', sheet: st.to, ref: st.toRef }; const t = resolveTarget(ctx, fake); if (!t) return null; return Object.assign({}, t, t.c != null ? { letter: X.colName(t.c) } : {}, t.r != null ? { addr: X.addr(t.r, t.c) } : {}); } catch (e) { return null; } },
   // yardımcılar (arayüz ve testler için)
   table, norm, fold, COLORS, KEYWORDS: KW, BUILTINS: Object.keys(BUILTINS), METHODS: Object.keys(METHODS), isDef: t => typeof t === 'string' && /^\s*def\s/i.test(cleanText(t))
 };

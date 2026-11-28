@@ -374,7 +374,15 @@ class Workbook {
     sh.merges = sh.merges.filter(m => adjR(m, a1, a2) && (m.r2 > m.r1 || m.c2 > m.c1));
     sh.cf = sh.cf.filter(x => adjR(x.range, a1, a2));
     sh.dv = sh.dv.filter(x => adjR(x.range, a1, a2));
-    sh.charts = sh.charts.filter(x => adjR(x.range, a1, a2));
+    const mvIdx = p => (n < 0 && p >= at && p < at - n) ? null : (p >= at ? p + n : p);
+    const adjVec = v => {
+      if (!v || v.sheet != null) return;
+      if (v.rows) { if (axis === 'r') v.rows = v.rows.map(mvIdx).filter(p => p != null); else { const c = mvIdx(v.c); if (c == null) v.rows = []; else v.c = c; } }
+      else if (v.cols) { if (axis === 'c') v.cols = v.cols.map(mvIdx).filter(p => p != null); else { const r = mvIdx(v.r); if (r == null) v.cols = []; else v.r = r; } }
+      else if (v.cells) v.cells = v.cells.map(([r, c]) => axis === 'r' ? [mvIdx(r), c] : [r, mvIdx(c)]).filter(q => q[0] != null && q[1] != null);
+      else if (!adjR(v, a1, a2)) v.r2 = v.r1 - 1;
+    };
+    sh.charts = sh.charts.filter(x => { if (x.series) { x.series.forEach(sr => { adjVec(sr.x); adjVec(sr.y); }); return true; } return !x.range || adjR(x.range, a1, a2); });
     sh.images = (sh.images || []).filter(image => {
       let p = axis === 'r' ? image.row : image.col;
       if (n < 0 && p >= at && p < at - n) return false;

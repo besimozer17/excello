@@ -6,7 +6,29 @@ const COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2'
 const TYPES = [['column', 'Sütun'], ['bar', 'Çubuk'], ['line', 'Çizgi'], ['area', 'Alan'], ['pie', 'Pasta'], ['doughnut', 'Halka'], ['stacked', 'Yığılmış sütun'], ['scatter', 'Dağılım']];
 
 // Alandan seri verisi çıkar
+function vecCells(model, si, v) {
+  const s = v.sheet != null ? model.sheetIndex(v.sheet) : si; if (s < 0) return { s: si, cells: [] };
+  let cells;
+  if (v.cells) cells = v.cells; else if (v.rows) cells = v.rows.map(r => [r, v.c]); else if (v.cols) cells = v.cols.map(c => [v.r, c]);
+  else { cells = []; for (let r = v.r1; r <= v.r2; r++) for (let c = v.c1; c <= v.c2; c++) cells.push([r, c]); }
+  return { s, cells };
+}
+// komutla eklenen grafik: spec.series = [{ name, color, x: vektör | null, y: vektör }] (vektör: aralık · {c, rows} · {r, cols} · {cells})
+function seriesData(model, si, spec) {
+  const out = { labels: [], series: [] }; let n = 0;
+  const ys = spec.series.map(sr => { const y = vecCells(model, si, sr.y); n = Math.max(n, y.cells.length); return y; });
+  const fx = spec.series.find(sr => sr.x);
+  if (fx) { const x = vecCells(model, si, fx.x); out.labels = x.cells.map(([r, c]) => model.display(x.s, r, c)); }
+  while (out.labels.length < n) out.labels.push(String(out.labels.length + 1));
+  spec.series.forEach((sr, k) => {
+    const y = ys[k]; const values = y.cells.map(([r, c]) => { const v = model.value(y.s, r, c); return typeof v === 'number' ? v : null; });
+    while (values.length < n) values.push(null);
+    out.series.push({ name: sr.name || 'Seri ' + (k + 1), values, fmt: y.cells.length ? model.numFmt(y.s, y.cells[0][0], y.cells[0][1]) : null });
+  });
+  return out;
+}
 function extract(model, si, g, lr) {
+  if (g && g.series) return seriesData(model, si, g);
   if (g && g.q) return query(model, si, g.q);
   if (g && g.range) { lr = g.lr; g = g.range; }
   const vals = model.values(si, g.r1, g.c1, g.r2, g.c2);
@@ -112,7 +134,7 @@ function draw(cv, spec, data, theme) {
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const th = Object.assign({ bg: '#ffffff', fg: '#1f2937', muted: '#6b7280', grid: '#e5e7eb', font: '-apple-system, "Segoe UI", system-ui, sans-serif' }, theme || {});
   ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, H);
-  const colors = spec.colors || COLORS;
+  const colors = spec.colors || (spec.series && spec.series.some(x => x.color) ? spec.series.map((x, k) => x.color || COLORS[k % COLORS.length]) : COLORS);
   let top = 12;
   if (spec.title) { ctx.fillStyle = th.fg; ctx.font = `600 15px ${th.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(spec.title, W / 2, 10, W - 20); top = 34; }
   const type = spec.type || 'column';

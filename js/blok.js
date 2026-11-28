@@ -32,9 +32,10 @@ const fold = s => XC().fold(s);
 const norm = s => XC().norm(s);
 
 // ================= Sözcükler =================
-const EN = new Set(['rows', 'wot', 'only', 'all', 'if', 'new', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'without', 'delete', 'colour', 'average']);
+const EN = new Set(['rows', 'wot', 'only', 'all', 'if', 'new', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'without', 'delete', 'colour', 'average',
+  'name', 'link', 'unique', 'sort', 'top', 'bottom', 'apply', 'with']);
 // Türkçe yazan kullanıcıya eklenen parçalar da Türkçe yazılır (motor `fold` ile tanır: eğer → eger)
-const TRW = { if: 'eğer', new: 'yeni', copy: 'kopyala', duplicate: 'çoğalt', choose: 'seç', append: 'ekle', color: 'renk', del: 'sil', move: 'taşı', list: 'listele', sum: 'topla', avg: 'ortalama', count: 'say', all: 'tümü', wot: 'hariç', only: 'sadece' };
+const TRW = { name: 'ad', link: 'bağla', unique: 'benzersiz', sort: 'sırala', apply: 'uygula', if: 'eğer', new: 'yeni', copy: 'kopyala', duplicate: 'çoğalt', choose: 'seç', append: 'ekle', color: 'renk', del: 'sil', move: 'taşı', list: 'listele', sum: 'topla', avg: 'ortalama', count: 'say', all: 'tümü', wot: 'hariç', only: 'sadece' };
 const COLOR_EN = ['red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'gray', 'white'];
 const COLOR_TR = { red: 'kırmızı', green: 'yeşil', blue: 'mavi', yellow: 'sarı', orange: 'turuncu', purple: 'mor', pink: 'pembe', gray: 'gri', white: 'beyaz', none: 'yok' };
 const LOGIC_L = new Set(['and', 'or', 'not', 'in', 'is', 've', 'veya', 'değil', 'if', 'else', 'elif', 'return', 'def', 'pass', 'for', 'while']);
@@ -44,14 +45,15 @@ const DIRW = new Set(['up', 'yukari', 'down', 'asagi', 'left', 'sol', 'right', '
 // kutu türü → [başlık, renk sınıfı]
 const KIND = {
   fn: ['Fonksiyon', 'fn'], rows: ['Satırlar', 'sel'], if: ['Koşul', 'sel'], all: ['Tümü', 'sel'], choose: ['Arama', 'sel'],
-  new: ['Yeni sayfa', 'out'], to: ['Sayfaya', 'out'], wot: ['Hariç', 'out'], only: ['Yalnız', 'out'], copy: ['Kopyala', 'out'], duplicate: ['Çoğalt', 'out'], append: ['Ekle', 'out'],
+  new: ['Yeni sayfa', 'out'], to: ['Hedef', 'out'], name: ['Başlık', 'out'], link: ['Bağla', 'out'], unique: ['Benzersiz', 'sel'], sort: ['Sırala', 'sel'], top: ['En büyük', 'sel'], bottom: ['En küçük', 'sel'], apply: ['Dönüştür', 'fn'], wot: ['Hariç', 'out'], only: ['Yalnız', 'out'], copy: ['Kopyala', 'out'], duplicate: ['Çoğalt', 'out'], append: ['Ekle', 'out'],
   color: ['Boya', 'act'], del: ['Sil', 'act'], move: ['Taşı', 'act'], list: ['Liste', 'act'],
   sum: ['Toplam', 'agg'], avg: ['Ortalama', 'agg'], count: ['Sayı', 'agg'], min: ['En küçük', 'agg'], max: ['En büyük', 'agg'],
+  graph: ['Grafik', 'act'], pic: ['Görsel', 'act'], from: ['Kaynak sayfa', 'sel'], lookup: ['Bul ve getir', 'act'],
   raw: ['Anlaşılmadı', 'raw'], formula: ['Formül', 'fx'], fto: ['Sütuna', 'out'], frows: ['Satırlar', 'sel'], def: ['def', 'fn']
 };
 const AGGK = new Set(['sum', 'avg', 'count', 'min', 'max']);
 // aynı adımda bir kez anlamlı parçalar: ikinci kez eklenmez, var olan düzenlenir
-const SINGLE = new Set(['rows', 'if', 'all', 'choose', 'new', 'to', 'append', 'color', 'del', 'move', 'list', 'copy', 'duplicate', 'wot', 'only', 'sum', 'avg', 'count', 'min', 'max']);
+const SINGLE = new Set(['rows', 'if', 'all', 'choose', 'new', 'to', 'append', 'color', 'del', 'move', 'list', 'copy', 'duplicate', 'wot', 'only', 'sum', 'avg', 'count', 'min', 'max', 'name', 'link', 'unique', 'sort', 'top', 'bottom', 'apply']);
 
 const RE_ID = /^[\p{L}_][\p{L}\p{N}_]*$/u;
 function isKw(f) { const K = XC() && XC().KEYWORDS; return !!(K && Object.prototype.hasOwnProperty.call(K, f)); }
@@ -111,15 +113,27 @@ function parseLine(text) {
     const S = { i, s: p.s, e: p.s + p.src.length, st, boxes: [], errors: M.errors.filter(e => e.step === i), err: null };
     const bl = st ? st.blocks : [];
     let pos = S.s;
-    const raw = (a, b) => { const t = src.slice(a, b); if (!t.trim()) return; const lead = t.length - t.replace(/^\s+/, '').length, tt = t.trim(); S.boxes.push({ kind: 'raw', word: '', s: a + lead, e: a + lead + tt.length, text: tt }); };
+    const raw = (a, b) => {
+      const t = src.slice(a, b); if (!t.trim()) return; const lead = t.length - t.replace(/^\s+/, '').length, tt = t.trim();
+      // parçalar arasındaki dolgu `and` / `ve`: ayrı «anlaşılmadı» kutusu değil, önceki kutunun sonuna eklenir (metin korunur)
+      const prev = S.boxes[S.boxes.length - 1];
+      if (prev && /^(and|ve)$/i.test(tt)) { prev.e = a + lead + tt.length; prev.text = src.slice(prev.s, prev.e); return; }
+      S.boxes.push({ kind: 'raw', word: '', s: a + lead, e: a + lead + tt.length, text: tt });
+    };
     for (let k = 0; k < bl.length; k++) {
       const b = bl[k]; raw(pos, b.s);
-      const box = { kind: b.kw, word: b.word || '', s: b.s, e: b.e };
+      const box = { kind: b.kw, word: b.implied ? '' : (b.word || ''), s: b.s, e: b.e };
+      if (b.implied) box.implied = true;
+      if (b.kw === 'choose') { box.pick = !!b.pick; box.bare = !!b.bare; box.filterOnly = !!b.filterOnly; }
+      if (b.kw === 'list' && b.implied) box.kind = 'list';
+      if (b.kw === 'copy' && b.src) box.src = true;
       const nx = bl[k + 1];
-      // move / copy / duplicate + hemen ardındaki `to` tek kutu: «move 2 to end», «copy all to Yedek»
-      if ((b.kw === 'move' || b.kw === 'copy' || b.kw === 'duplicate') && nx && nx.kw === 'to' && !src.slice(b.e, nx.s).trim()) { box.e = nx.e; box.toWord = nx.word; k++; }
+      // move / copy / duplicate + hemen ardındaki `to` tek kutu: «move 2 to end», «copy all to Yedek» (copy A to G: kaynak + hedef ayrı kutu)
+      if ((b.kw === 'move' || (b.kw === 'copy' && !b.src) || b.kw === 'duplicate') && nx && nx.kw === 'to' && !src.slice(b.e, nx.s).trim()) { box.e = nx.e; box.toWord = nx.word; k++; }
+      // `append to E`: tek kutu (hedefin altına ekle)
+      if (b.kw === 'append' && nx && nx.kw === 'to' && !src.slice(b.e, nx.s).trim() && /^\s*\S+\s*$/.test(src.slice(b.s, b.e))) { box.kind = 'to'; box.appendTo = true; box.appendWord = b.word; box.word = nx.word; box.e = nx.e; k++; }
       box.text = src.slice(box.s, box.e);
-      if (box.kind !== 'fn' && !EN.has(fold(box.word))) M.tr = true;
+      if (box.kind !== 'fn' && box.word && !EN.has(fold(box.word)) && !(box.appendTo && EN.has(fold(box.appendWord)))) M.tr = true;
       S.boxes.push(box); pos = box.e;
     }
     raw(pos, S.e);
@@ -129,7 +143,7 @@ function parseLine(text) {
       const first = S.boxes[0], last = S.boxes[S.boxes.length - 1];
       if (!first || (a <= first.s && b >= last.e && S.boxes.length > 1)) { S.err = er.msg; continue; }
       const hit = S.boxes.filter(x => a < x.e && b > x.s);
-      if (hit.length) hit.forEach(x => { x.err = x.err || er.msg; }); else last.err = last.err || er.msg;
+      if (hit.length) hit.forEach(x => { x.err = x.err || er.msg; if (er.fix && !x.fix) x.fix = { s: er.s, e: er.e, to: er.fix, word: er.word }; }); else last.err = last.err || er.msg;
     }
     M.steps.push(S);
   });
@@ -319,7 +333,8 @@ function defTemplate(ctx, multiline) {
 
 // ================= Palet tanımları =================
 const CARD_OF = { rows: 'r-range', if: 'k-if', all: 'c-new-all', choose: 's-choose', append: 's-append', new: 'c-new', to: 'c-to', wot: 'c-wot', only: 'c-only', copy: 'c-copy', duplicate: 'c-dup',
-  color: 'k-color', del: 'k-del', move: 'k-move', movepos: 'k-move-row', movecol: 'k-move-col', list: 'k-list', sum: 'o-sum', avg: 'o-avg', count: 'o-count', chain: 'z-chain', defnew: 'd-tutar' };
+  color: 'k-color', del: 'k-del', move: 'k-move', movepos: 'k-move-row', movecol: 'k-move-col', list: 'k-list', sum: 'o-sum', avg: 'o-avg', count: 'o-count', chain: 'z-chain', defnew: 'd-tutar',
+  'g-src': 'g-to-col', 'g-copy': 'g-copy', 'g-expr': 'g-expr', 'g-apply': 'g-expr', 'g-pick': 'g-append', 'g-pickask': 'g-append', 'g-unique': 'g-sort', 'g-sort': 'g-sort', 'g-top': 'g-top', 'g-bottom': 'g-top', 'g-tocol': 'g-to-col', 'g-tocell': 'g-to-cell', 'g-append': 'g-append', 'g-name': 'g-append', 'g-link': 'g-link' };
 const DESC = {
   fn: ['Fonksiyonu (def) çalıştırır: adı hedef sütun, parametreleri girdi sütunlarıdır.', 'Tutar()'],
   defnew: ['Tek satırlık fonksiyon yazar; Enter ile Fonksiyonlar sekmesine eklenir.', 'def Tutar(Adet, Fiyat): return Adet * Fiyat'],
@@ -337,6 +352,15 @@ const DESC = {
   sum: ['Sütunun altına TOPLA formülü yazar.', 'Tutar() sum'], avg: ['Sütunun altına ORTALAMA formülü yazar.', 'avg Fiyat'], count: ['Dolu hücre sayısı formülü yazar.', 'count Ürün'],
   min: ['Sütunun altına MİN formülü yazar.', 'min Fiyat'], max: ['Sütunun altına MAK formülü yazar.', 'max Fiyat'],
   chain: ['Yeni zincir adımı: sonraki adım öncekinin bulduğu satırlarda sürer.', 'list if Adet > 10 -> color green'],
+  'g-src': ['Kaynak sütunlar: değerleri hedefe gönderilecek sütunlar (list A, C).', 'list A, C to K'], 'g-copy': ['copy Sütun = değerleri gönder (list gibi; copy all ayrı).', 'copy A to K name Dikkatli OL color yellow'],
+  'g-expr': ['Satır içi hesap: def yazmadan ifade (A * 1.2, Adet * Fiyat, upper(Ürün)).', 'list Fiyat * 1.2 to K'], 'g-apply': ['Kaynağa fonksiyon (def) uygular; sonuç hedefe yazılır.', 'list Ürün apply Fonk() to K'],
+  'g-pick': ['Sonucun SIRA numaraları (sayfa satırı değil): 1,3 · 2:5 · first 3 · last 2.', 'list A choose 1,3 to K'], 'g-pickask': ['Yalın choose: işaretli seçim listesi açar; seçim metne «choose 1,3» olarak yazılır.', 'new list A choose'],
+  'g-unique': ['Yinelenenleri atar (ilk görülen kalır).', 'list Müşteri unique to K'], 'g-sort': ['Sıralar (asc/desc; çok anahtar).', 'list Ürün sort Tutar desc to K'],
+  'g-top': ['En büyük N satır.', 'list Ürün top 3 Tutar to K'], 'g-bottom': ['En küçük N satır.', 'list Ürün bottom 2 Fiyat to K'],
+  'g-tocol': ['Değerleri sütuna yazar (başlığın altından; dolu hücre varsa sorar).', 'list A to K'], 'g-tocell': ['Hücreden aşağı yazar.', 'list A to K5'],
+  'g-append': ['Sütunun son dolu hücresinin altına ekler.', 'list A choose 1,3 append to E name GEREKLİ'], 'g-name': ['Hedefin başlığı (birden çok: virgülle).', 'name GEREKLİ'], 'g-link': ['Değer yerine canlı bağlantı formülü (=A2).', 'list A to K link'],
+  name: ['Hedefin başlığı.', 'name GEREKLİ'], link: ['Canlı bağlantı formülü yazar.', 'link'], unique: ['Yinelenenleri atar.', 'unique'], sort: ['Sıralar.', 'sort Tutar desc'], top: ['En büyük N.', 'top 3 Tutar'], bottom: ['En küçük N.', 'bottom 2 Fiyat'], apply: ['Kaynağa def uygular.', 'apply Fonk()'],
+  graph: ['Grafik ekler: x = yatay eksen, y = değerler (y D, F çoklu seri).', 'graph x Ürün, y Tutar to K1'], pic: ['Hücreye görsel ekler (dosya penceresi açılır).', 'add pic to K2'],
   fto: ['Formülü bu sütunun bütün veri satırlarına yazar (satır numarası kayar).', '=D2*E2 to Net'], frows: ['Yalnız bu satırlara yazar.', '=D2*E2 to Net rows 5:15']
 };
 const PAL_CMD = [
@@ -346,6 +370,8 @@ const PAL_CMD = [
   ['Aktarma', [['new', 'new', 'new'], ['to', 'to', 'to'], ['wot', 'wot', 'wot'], ['only', 'only', 'only'], ['copy', 'copy', 'copy all to'], ['duplicate', 'duplicate', 'duplicate']]],
   ['Koşul ve işlem', [['color', 'color', 'color'], ['del', 'del', 'del'], ['move', 'move', 'move to'], ['movepos', 'move', 'move 2 to end'], ['movecol', 'move', 'move Sütun'], ['list', 'list', 'list']]],
   ['Özet', [['sum', 'sum', 'sum'], ['avg', 'avg', 'avg'], ['count', 'count', 'count'], ['min', 'min', 'min'], ['max', 'max', 'max']]],
+  ['Gönder (kaynak → hedef)', [['g-src', 'list', 'list A (kaynak)'], ['g-copy', 'copy', 'copy A (kaynak)'], ['g-expr', 'list', 'ifade (A * 1.2)'], ['g-apply', 'apply', 'Dönüştür (apply)'], ['g-pick', 'choose', 'choose 1,3'], ['g-pickask', 'choose', 'choose (liste)'],
+    ['g-unique', 'unique', 'unique'], ['g-sort', 'sort', 'sort'], ['g-top', 'top', 'top N'], ['g-bottom', 'bottom', 'bottom N'], ['g-tocol', 'to', 'to Sütun'], ['g-tocell', 'to', 'to Hücre'], ['g-append', 'to', 'append to'], ['g-name', 'name', 'name'], ['g-link', 'link', 'link']]],
   ['Zincir', [['chain', 'chain', '->']]]
 ];
 function cardInfo(id) {
@@ -596,7 +622,11 @@ function attach0(input, host, opts) {
     paintRt();
   }
   function boxEl(st, b, i, j, stale) {
-    const K = KIND[b.kind] || ['?', 'raw'];
+    let K = KIND[b.kind] || ['?', 'raw'];
+    if (b.implied) K = b.kind === 'if' ? ['Koşul', K[1]] : ['Kaynak', K[1]];
+    else if (b.kind === 'to' && b.appendTo) K = ['Sona ekle', 'out'];
+    else if (b.kind === 'copy' && b.src) K = ['Kaynak (copy)', 'sel'];
+    else if (b.kind === 'choose' && (b.pick || b.bare)) K = [b.bare ? 'Seç (liste)' : 'Seç (sıra)', 'sel'];
     const on = S.sel && S.sel.s === i && S.sel.b === j;
     const warn = needWarn(st, b);
     const ctl = (t, tt, f) => el('button', { type: 'button', class: 'xb-cb', tabindex: '-1', title: tt, 'aria-label': tt, text: t, onclick: e => { e.stopPropagation(); f(); } });
@@ -652,6 +682,13 @@ function attach0(input, host, opts) {
     if (M.mode === 'def' && S.defP && S.defP.errors.length) msgs = S.defP.errors.slice(0, 4).map(e => `Satır ${e.line}: ${e.msg}`);
     errLine.classList.toggle('show', msgs.length > 0);
     msgs.slice(0, 4).forEach(m => errLine.append(el('div', { text: '⚠ ' + m })));
+    // yazım hatası önerileri: tek tıkla düzelt
+    if (M.mode === 'command') for (const er of (M.errors || []).filter(e => e.fix && e.s != null).slice(0, 4)) {
+      const b = el('button', { type: 'button', class: 'xb-btn xb-sm xb-primary xb-fix', text: 'Düzelt: ' + er.fix, title: `«${er.word}» → «${er.fix}»` });
+      b.addEventListener('mousedown', e => e.preventDefault());
+      b.addEventListener('click', () => { const t = M.text; if (t.slice(er.s, er.e) === er.word) { setText(t.slice(0, er.s) + er.fix + t.slice(er.e)); try { input.focus({ preventScroll: true }); } catch (e) { } } });
+      errLine.append(b);
+    }
   }
   // def modunda: fonksiyon kutuları (tıkla → satırına git)
   function renderDefStrip() {
@@ -720,19 +757,29 @@ function attach0(input, host, opts) {
     const commit = t => commitBox(i, j, t);
     const w = k => tr && TRW[k] ? TRW[k] : k;
     const L = b.kind === 'formula' || b.kind === 'fto' || b.kind === 'frows' || b.kind === 'raw' ? null : localStep(b.text);
-    const word = b.word || firstWord(b.text);
+    const word = b.implied ? '' : (b.word || firstWord(b.text));
+    const wj = (w, rest) => w ? (rest ? w + ' ' + rest : w) : rest;
+    if (b.fix) return edFix(b, commit);
     switch (b.kind) {
       case 'fn': return edFn(b, ctx, commit);
       case 'rows': return edRows((L && L.rows) || [], items => commit(`${word} ${rowsText(items, tr)}`), tr, ctx);
       case 'frows': return edRows(parseRowsSpec(b.text.slice(word.length).trim()), items => commit(`${word} ${rowsText(items, false)}`), false, ctx);
-      case 'if': return edCond(b.text.slice(word.length).trim(), ctx, c => commit(`${word} ${c}`), tr);
+      case 'if': return edCond(b.text.slice(word.length).trim(), ctx, c => commit(wj(word, c)), tr);
       case 'color': return edColor(L, word, commit, tr);
-      case 'to': return edSheet(L && L.to, ctx, n => commit(`${word} ${sheetRef(n)}`), {});
+      case 'to': return edTarget(b, L, ctx, commit, tr);
+      case 'name': return edName(b, word, commit);
+      case 'unique': return edCols(L, 'unique', word, ctx, commit);
+      case 'sort': return edSort(L, word, ctx, commit, tr);
+      case 'top': case 'bottom': return edTop(L, b.kind, word, ctx, commit);
+      case 'apply': return edApply(L, word, ctx, commit);
+      case 'link': return el('p', { class: 'xb-muted', text: 'Değer yerine canlı bağlantı formülü yazılır (=A2; başka sayfaya =Sayfa1!A2): kaynak değişince hedef de değişir. Ayarı yok.' });
+      case 'choose': if (b.pick || (L && L.pick)) return edPick(L, word, commit, tr, ctx); if (b.bare || (L && L.pickAsk)) return el('p', { class: 'xb-muted', text: 'Yalın choose: ÖN İZLEME bölümündeki listeden satırları işaretleyin; seçim metne «choose 1,3» olarak yazılır.' }); if (b.filterOnly || (L && L.chooseIf)) return el('p', { class: 'xb-muted', text: 'choose if = süzgeç (arama kutusu açılmaz); koşulu yanındaki «if» kutusundan düzenleyin.' }); return edCols(L, b.kind, word, ctx, commit);
+      case 'list': if (L && L.src && L.src.some(x => x.kind === 'expr')) return edSrc(b, word, ctx, commit); return edCols(L, b.kind, word, ctx, commit);
       case 'append': return edSheet(L && L.append, ctx, n => commit(`${word} ${sheetRef(n)}`), { exclude: ctx.active });
-      case 'copy': { const aw = (/^\s*\S+\s+(\S+)\s+to\b/i.exec(b.text) || [])[1]; const allW = aw && XC().KEYWORDS[fold(aw)] === 'all' ? aw : w('all'); return edSheet(L && L.to, ctx, n => commit(`${word} ${allW} ${b.toWord || 'to'} ${sheetRef(n)}`), { exclude: ctx.active }); }
+      case 'copy': { if (b.src || (L && L.copySrc)) return edSrc(b, word, ctx, commit); const aw = (/^\s*\S+\s+(\S+)\s+to\b/i.exec(b.text) || [])[1]; const allW = aw && XC().KEYWORDS[fold(aw)] === 'all' ? aw : w('all'); return edSheet(L && L.to, ctx, n => commit(`${word} ${allW} ${b.toWord || 'to'} ${sheetRef(n)}`), { exclude: ctx.active }); }
       case 'duplicate': return edSheet(L && L.to, ctx, n => commit(n ? `${word} ${b.toWord || 'to'} ${sheetRef(n)}` : word), { optional: true, exclude: ctx.active });
       case 'move': return edMove(b, L, word, ctx, commit, tr);
-      case 'list': case 'wot': case 'only': case 'choose': case 'sum': case 'avg': case 'count': case 'min': case 'max': return edCols(L, b.kind, word, ctx, commit);
+      case 'wot': case 'only': case 'sum': case 'avg': case 'count': case 'min': case 'max': return edCols(L, b.kind, word, ctx, commit);
       case 'fto': return edFto(b, ctx, commit);
       case 'raw': return edRaw(b.text, commit, 'Anlaşılmayan parça — düzeltin ya da silin');
       case 'formula': return edRaw(b.text, commit, 'Formül');
@@ -890,7 +937,7 @@ function attach0(input, host, opts) {
     sel = sel.map(String);
     const same = (a, c) => norm(String(a).replace(/`/g, '')) === norm(c.header || '\u0000') || String(a) === c.letter;
     const refOf = a => { const c = ctx.cols.find(x => same(a, x)); return c ? c.ref : identRef(a); };
-    const gen = () => commit(sel.length ? `${word} ${sel.map(refOf).join(', ')}` : word);
+    const gen = () => commit(sel.length ? (word ? word + ' ' : '') + sel.map(refOf).join(', ') : word);
     const chips = el('div', { class: 'xb-chips' });
     const paint = () => chips.querySelectorAll('.xb-opt').forEach(b => b.classList.toggle('on', b.dataset.all ? !sel.length : sel.some(a => same(a, ctx.cols[+b.dataset.k]))));
     if (kind === 'choose' || kind === 'list' || AGGK.has(kind)) { const a = chipBtn(kind === 'choose' ? 'tüm sütunlar' : kind === 'list' ? 'tüm sütunlar' : '(fonksiyonun sütunu)', !sel.length, () => { sel = []; paint(); gen(); }); a.dataset.all = '1'; chips.append(a); }
@@ -961,9 +1008,109 @@ function attach0(input, host, opts) {
     inp.addEventListener('input', () => { const v = inp.value.trim().replace(/\s+/g, '_'); if (!v) return; name = v; paint(); commit(`${word} ${v}`); });
     return el('div', null, row(lab('Hedef sütun')), chips, row(lab('ya da yeni'), inp));
   }
+  // ----- boru hattı düzenleyicileri -----
+  // yazım hatası: tek tıkla düzelt (kendiliğinden düzeltilmez)
+  function edFix(b, commit) {
+    const f = b.fix;
+    const go = () => { const t = S.M.text; if (f.s != null && t.slice(f.s, f.e) === f.word) setText(t.slice(0, f.s) + f.to + t.slice(f.e)); else commit(b.text.replace(f.word, f.to)); };
+    return el('div', null, row(lab(`«${f.word}» anlaşılmadı`), el('button', { type: 'button', class: 'xb-btn xb-sm xb-primary xb-fix', text: 'Düzelt: ' + f.to, onclick: go })),
+      el('p', { class: 'xb-muted', text: 'Kendiliğinden düzeltilmez; düğmeye basınca metin değişir.' }), edRaw(b.text, commit, 'ya da elle düzeltin'));
+  }
+  // hedef: sütun · hücre · sayfa (· sayfa!sütun) + append
+  function edTarget(b, L, ctx, commit, tr) {
+    const tw = b.word || 'to', aw = b.appendWord || (tr ? 'ekle' : 'append');
+    const cur = (L && L.to) || '', ref = (L && L.toRef) || null, mode0 = L && L.toMode;
+    let info = null; try { info = XC().targetOf(ctx.wb, S.M.text, S.curStep); } catch (e) { info = null; }
+    const refCell = ref && /\d/.test(ref);
+    let kind = ref ? (refCell ? 'cell' : 'col') : mode0 === 'sheet' || mode0 === 'column' || mode0 === 'cell' ? (mode0 === 'column' ? 'col' : mode0) : info && info.kind ? (info.kind === 'new' ? 'sheet' : info.kind) : 'col';
+    if (kind !== 'col' && kind !== 'cell' && kind !== 'sheet') kind = 'col';
+    let sheet = ref ? cur : (kind === 'sheet' ? cur : ''), addr = ref ? (refCell ? ref : '') : (kind === 'cell' ? cur : ''), col = ref ? (refCell ? '' : ref) : (kind === 'col' ? cur.replace(/`/g, '') : '');
+    let app = !!b.appendTo, other = !!ref;
+    const gen = () => {
+      let t;
+      if (kind === 'sheet' && !other) t = sheetRef(sheet || 'Rapor');
+      else { const loc = kind === 'cell' ? (addr || 'K2') : identRef(col || 'K'); t = other ? `${sheetRef(sheet || 'Sayfa2')}!${loc}` : loc; }
+      commit(`${app ? aw + ' ' : ''}${tw} ${t}`);
+    };
+    const box = el('div');
+    function draw() {
+      box.innerHTML = '';
+      box.append(el('div', { class: 'xb-chips' }, ...[['col', 'Sütuna'], ['cell', 'Hücreden aşağı'], ['sheet', 'Sayfaya']].map(([v, t]) => chipBtn(t, kind === v, () => { kind = v; if (v === 'sheet') other = false; draw(); gen(); }))),
+        row(chipBtn(tr ? 'sona ekle (ekle to)' : 'append (sona ekle)', app, () => { app = !app; draw(); gen(); },'Son dolu hücrenin altına ekler; yoksa başlığın altından yazar (dolu hücre varsa sorulur)')));
+      if (kind === 'col') {
+        const chips = el('div', { class: 'xb-chips' });
+        ctx.cols.forEach(c => chips.append(chipBtn(c.header ? `${c.letter} · ${c.header}` : c.letter, norm(col) === norm(c.header || '\u0000') || col === c.letter, () => { col = c.header || c.letter; draw(); gen(); })));
+        const T = ctx.T, nx = T && T.cols.length ? T.cols[T.cols.length - 1].index + 1 : 0;
+        const freeL = (n => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; })(nx);
+        if (freeL) chips.append(chipBtn(freeL + ' (boş)', col === freeL, () => { col = freeL; draw(); gen(); }, 'Tablonun sağındaki ilk boş sütun'));
+        const inp = el('input', { class: 'xb-in', value: ctx.cols.some(c => c.letter === col || norm(c.header || '\u0000') === norm(col)) || col === freeL ? '' : col, placeholder: 'harf (K) ya da başlık', spellcheck: 'false', 'aria-label': 'Hedef sütun' });
+        inp.addEventListener('input', () => { const v = inp.value.trim(); if (!v) return; col = v; gen(); });
+        box.append(row(lab('Sütun')), chips, row(lab('ya da'), inp));
+      } else if (kind === 'cell') {
+        const inp = el('input', { class: 'xb-in xb-num', value: addr || 'K2', placeholder: 'K5', spellcheck: 'false', 'aria-label': 'Hücre' });
+        inp.addEventListener('input', () => { const v = inp.value.trim().toUpperCase(); if (!/^[A-Z]{1,3}[1-9][0-9]*$/.test(v)) return; addr = v; gen(); });
+        box.append(row(lab('Hücre (oradan aşağı)'), inp));
+      }
+      if (kind === 'sheet' || other) box.append(edSheet(sheet, ctx, n => { if (n) { sheet = n; gen(); } }, {}));
+      if (kind !== 'sheet') box.append(row(chipBtn('başka sayfada', other, () => { other = !other; if (other && !sheet) sheet = ctx.sheets.find(n => n !== ctx.active) || 'Sayfa2'; draw(); gen(); }, 'Sayfa2!E biçimi')));
+      if (info && info.note) box.append(el('p', { class: 'xb-muted', text: info.note }));
+      box.append(el('p', { class: 'xb-muted', text: 'Değerler (biçim ve dolguyla) yazılır; «link» kutusu canlı formül yazar. Başlık için «name».' }));
+    }
+    draw(); return box;
+  }
+  function edName(b, word, commit) {
+    const cur = b.text.slice(word.length).trim();
+    const inp = el('input', { class: 'xb-in xb-wide', value: cur, spellcheck: 'false', placeholder: 'GEREKLİ  ·  birden çok: Ad, Soyad', 'aria-label': 'Başlık' });
+    inp.addEventListener('input', () => { const v = inp.value.trim(); if (v) commit(`${word} ${v}`); });
+    return el('div', null, row(lab('Başlık'), inp), el('p', { class: 'xb-muted', text: 'Hedefin başlık satırına yazılır (to E5 → E5\'e, başka sayfa → 1. satıra). Komut sözcüğü (to, color…) geçiyorsa tırnaklayın: "Renk to". Birden çok sütun için virgül.' }));
+  }
+  function colChips(sel, ctx, onTog) {
+    const same = (a, c) => norm(String(a).replace(/`/g, '')) === norm(c.header || '\u0000') || String(a) === c.letter;
+    return el('div', { class: 'xb-chips' }, ...ctx.cols.map(c => chipBtn(c.header || c.letter, sel.some(a => same(a, c)), () => onTog(c, sel.findIndex(a => same(a, c))), c.letter)));
+  }
+  function edSort(L, word, ctx, commit, tr) {
+    let keys = L && L.sort ? L.sort.map(k => ({ v: k.v, desc: !!k.desc })) : [];
+    const gen = () => commit(keys.length ? `${word} ${keys.map(k => identRef(String(k.v).replace(/`/g, '')) + (k.desc ? (tr ? ' azalan' : ' desc') : '')).join(', ')}` : word);
+    const box = el('div');
+    function draw() {
+      box.innerHTML = '';
+      box.append(row(lab('Sıralama anahtarları (sırayla)')), colChips(keys.map(k => k.v), ctx, (c, at) => { if (at >= 0) keys.splice(at, 1); else keys.push({ v: c.header || c.letter, desc: false }); draw(); gen(); }));
+      keys.forEach((k, i) => box.append(row(lab(`${i + 1}. ${String(k.v).replace(/`/g, '')}`), chipBtn(tr ? 'artan' : 'asc', !k.desc, () => { k.desc = false; draw(); gen(); }), chipBtn(tr ? 'azalan' : 'desc', k.desc, () => { k.desc = true; draw(); gen(); }))));
+      box.append(el('p', { class: 'xb-muted', text: 'Türkçe abece; boşlar sona. Anahtar yoksa ilk kaynak sütun.' }));
+    }
+    draw(); return box;
+  }
+  function edTop(L, kind, word, ctx, commit) {
+    let n = L && L.top ? L.top.n : 3, col = L && L.top && L.top.col ? String(L.top.col).replace(/`/g, '') : ((ctx.cols.find(c => ctx.typeIdx(c.index) === 'num') || ctx.cols[0] || { header: 'A' }).header || 'A');
+    const gen = () => commit(`${word} ${n} ${identRef(col)}`);
+    const num = el('input', { class: 'xb-in xb-num', type: 'number', min: '1', value: String(n), 'aria-label': 'Kaç satır' });
+    num.addEventListener('input', () => { n = Math.max(1, Math.floor(+num.value || 1)); gen(); });
+    const cs = el('select', { class: 'xb-in', 'aria-label': 'Sütun' }, ...ctx.cols.map(c => el('option', { value: c.header || c.letter, text: c.header ? `${c.header} (${c.letter})` : c.letter, selected: norm(c.header || c.letter) === norm(col) || c.letter === col })));
+    cs.addEventListener('change', () => { col = cs.value; gen(); });
+    return el('div', null, row(lab(kind === 'top' ? 'En büyük' : 'En küçük'), num, lab('satır, sütun'), cs));
+  }
+  function edApply(L, word, ctx, commit) {
+    const names = Object.keys(ctx.defs); const cur = L && L.apply ? L.apply.name : '';
+    const chips = el('div', { class: 'xb-chips' }, ...names.map(n => chipBtn(n + '()', norm(n) === norm(cur), () => commit(`${word} ${n}()`), 'def ' + n + '(' + ctx.defs[n].params.join(', ') + ')')));
+    return el('div', null, row(lab('Dönüştür: kaynağa uygulanacak fonksiyon')), names.length ? chips : el('p', { class: 'xb-muted', text: 'Çalışma kitabında def yok (Fonksiyonlar sekmesi).' }),
+      el('p', { class: 'xb-muted', text: 'Tek parametreli def kaynak değerini alır (çok kaynakta her sütuna ayrı); çok parametreli def sütun adlarıyla bağlanır.' }));
+  }
+  function edPick(L, word, commit, tr, ctx) {
+    return el('div', null, row(lab('Sonucun SIRA numaraları (sayfa satırı değil)')), edRows((L && L.pick) || [], items => commit(`${word} ${rowsText(items, tr)}`), tr, null),
+      el('p', { class: 'xb-muted', text: 'Önceki süzgeçlerden (if, sort, unique, top) sonra kalan listenin 1., 2., … öğesi. Sayfa satırı için «rows».' }));
+  }
+  // kaynak: sütunlar ya da ifade (A * 1.2 · Adet * Fiyat · upper(Ürün))
+  function edSrc(b, word, ctx, commit) {
+    const cur = b.text.slice(word.length).trim();
+    const inp = el('input', { class: 'xb-in xb-wide', value: cur, spellcheck: 'false', placeholder: 'A, C  ·  A * 1.2  ·  Adet * Fiyat  ·  upper(Ürün)', 'aria-label': 'Kaynak' });
+    inp.addEventListener('input', () => { const v = inp.value.trim(); if (v) commit(word ? `${word} ${v}` : v); });
+    const add = t => { const v = inp.value.trim(); inp.value = v ? v + ', ' + t : t; commit(word ? `${word} ${inp.value}` : inp.value); };
+    return el('div', null, row(lab('Kaynak (sütun ya da ifade)'), inp), el('div', { class: 'xb-chips' }, ...ctx.cols.map(c => chipBtn(c.header || c.letter, false, () => add(c.ref), c.letter))),
+      el('p', { class: 'xb-muted', text: 'Süzgeçler (if, sort…) kaynak DEĞERİNE bakar; value = ilk kaynak sütun.' }));
+  }
 
   // ---------- PARÇALAR ----------
-  function stepKinds(st) { const s = new Set(); if (st) for (const b of st.boxes) { s.add(b.kind); if (b.kind === 'move') { const L = localStep(b.text); s.add(L && L.moveSrc ? (L.moveSrc.type === 'cols' ? 'movecol' : 'movepos') : 'movesheet'); } } return s; }
+  function stepKinds(st) { const s = new Set(); if (st) for (const b of st.boxes) { s.add(b.kind === 'copy' && b.src ? 'copysrc' : b.kind); if (b.appendTo) s.add('appendto'); if (b.kind === 'move') { const L = localStep(b.text); s.add(L && L.moveSrc ? (L.moveSrc.type === 'cols' ? 'movecol' : 'movepos') : 'movesheet'); } } return s; }
   function dimReason(idp, has, others) {
     const any = others > 0;
     switch (idp) {
@@ -971,11 +1118,10 @@ function attach0(input, host, opts) {
       case 'defnew': return clean(input.value).trim() ? 'Çubuk boşken yazılır' : '';
       case 'wot': case 'only': return has.has('new') || has.has('to') || has.has('list') || has.has('append') || has.has('movesheet') ? '' : 'new / to / list / append ile anlamlı';
       case 'append': return has.has('to') || has.has('new') || has.has('move') || has.has('del') ? '`append` new / to / move / del ile birlikte kullanılmaz' : '';
-      case 'to': return has.has('list') ? '`to` ile `list` birlikte kullanılmaz' : has.has('append') ? '`append` ile birlikte kullanılmaz' : '';
+      case 'to': return has.has('append') ? '`append` ile birlikte kullanılmaz' : '';
       case 'new': return has.has('append') ? '`append` ile birlikte kullanılmaz' : '';
       case 'del': return has.has('move') ? '`move` zaten taşıyıp siler' : has.has('append') ? '`append` ile birlikte kullanılmaz' : '';
       case 'move': case 'movepos': case 'movecol': return has.has('del') ? '`move` ile `del` birlikte yazılmaz' : has.has('append') ? '`append` ile birlikte kullanılmaz' : (idp === 'movecol' && any && !has.has('move')) ? 'Sütun taşıma tek başına kullanılır' : '';
-      case 'list': return has.has('to') ? '`to` ile `list` birlikte kullanılmaz' : '';
       case 'rows': return has.has('movepos') ? '`move` satırları ile `rows` birlikte yazılmaz' : '';
       default: return '';
     }
@@ -1055,6 +1201,18 @@ function attach0(input, host, opts) {
       case 'movepos': return `${w('move')} ${firstRow} to ${tr ? 'son' : 'end'}`;
       case 'movecol': return `${w('move')} ${(c0 || { ref: 'A' }).ref} to ${tr ? 'son' : 'end'}`;
       case 'list': return w('list');
+      case 'g-src': return `${w('list')} ${(c0 || { ref: 'A' }).ref}`;
+      case 'g-copy': return `${w('copy')} ${(c0 || { ref: 'A' }).ref}`;
+      case 'g-expr': return `${w('list')} ${(cNum || { ref: 'A' }).ref} * 1.2`;
+      case 'g-apply': { const one = Object.keys(ctx.defs).find(n => ctx.defs[n].params.length === 1) || Object.keys(ctx.defs)[0] || 'Fonk'; return `${tr ? 'uygula' : 'apply'} ${one}()`; }
+      case 'g-pick': return `${w('choose')} 1, 3`;
+      case 'g-pickask': return w('choose');
+      case 'g-unique': return w('unique');
+      case 'g-sort': return `${w('sort')} ${(cNum || { ref: 'A' }).ref}${tr ? ' azalan' : ' desc'}`;
+      case 'g-top': case 'g-bottom': return `${it.kw} 3 ${(cNum || { ref: 'A' }).ref}`;
+      case 'g-tocol': case 'g-tocell': case 'g-append': { const nx = T && T.cols.length ? T.cols[T.cols.length - 1].index + 1 : 0; let L = ''; let n = nx + 1; while (n > 0) { const m = (n - 1) % 26; L = String.fromCharCode(65 + m) + L; n = Math.floor((n - 1) / 26); } return it.id === 'g-append' ? `${w('append')} to ${L}` : it.id === 'g-tocell' ? `to ${L}2` : `to ${L}`; }
+      case 'g-name': return `${w('name')} GEREKLİ`;
+      case 'g-link': return w('link');
       default: if (AGGK.has(it.id)) return hasFn ? w(it.id) : `${w(it.id)} ${((it.id === 'count' ? c0 : cNum) || { ref: 'A' }).ref}`;
     }
     return it.label;
@@ -1200,8 +1358,25 @@ function attach0(input, host, opts) {
       if (!ci) { out.kind = 'ask'; out.headline = 'Çalıştırınca arama kutusu açılıp sorulacak (choose).'; out.short = '?'; return; }
       line = M.steps.slice(0, ci).map(s => M.text.slice(s.s, s.e).trim()).join(' -> ');
     }
+    let active = null; try { const a = host.activeCell ? host.activeCell() : null; if (a && a.r != null) active = { r: a.r, c: a.c }; } catch (e) { active = null; }
+    const base = { si, choose: async () => null, active, confirm: async info => { out.notes.push('⚠ ' + info.message + ' (çalıştırınca sorulur)'); return true; } };
+    // seçim listesi (yalın choose / choose 1,3): adımın o andaki sonucu işaret kutularıyla
+    const pk = M.steps.findIndex(s2 => s2.st && (s2.st.pickAsk || s2.st.pick));
+    if (pk >= 0 && (ci < 0 || pk < ci)) {
+      const stp = M.steps[pk].st; let info = null;
+      const bare = stp.pick ? XC().fillChoose(line, pk, null) : line;
+      try { await XC().run(cloneWb(wb), bare, Object.assign({}, base, { pick: async i => { info = i; return null; } })); } catch (e) { info = null; }
+      if (info) {
+        out.pick = { info, step: pk, nums: stp.pick ? pickNums(stp.pick, info.total) : [] };
+        if (stp.pickAsk) {
+          out.kind = 'pick'; out.headline = `Seçin: ${info.total} öğe — işaretledikleriniz metne «choose 1,3» olarak yazılır.`; out.short = '?';
+          for (let k = pk; k < M.steps.length; k++) out.counts[k + 1] = '?';
+          return;
+        }
+      }
+    }
     const copy = cloneWb(wb);
-    const res = await XC().run(copy, line, { si, choose: async () => null });
+    const res = await XC().run(copy, line, Object.assign({}, base, { pick: async () => null }));
     if (!res.ok) {
       out.ok = false; out.kind = 'run'; out.error = res.error; out.short = 'hata';
       const m = /^(\d+)\. adım:/.exec(res.error || ''); out.rtStep = m ? +m[1] - 1 : (M.steps.length === 1 ? 0 : null);
@@ -1243,6 +1418,7 @@ function attach0(input, host, opts) {
         case 'color': return `${r.count} satır boyanacak`;
         case 'agg': return 'özet formülü yazılacak';
         case 'list': return `liste: ${r.count} satır (sayfa değişmez)`;
+        case 'write': return r.count === 0 || !r.cells || !r.cells.length ? 'hiçbir şey yazılmayacak (uyan satır yok)' : `${r.cells.length} hücre yazılacak → ${r.target || ''}${r.range ? ' ' + r.range : ''}`;
         case 'run': { const f = r.mode === 'formula' ? fCount() : 0; return `${r.count} satır etkilenecek` + (f ? ` · ${f} hücreye formül` : ''); }
         default: return `${r.count} satır uydu`;
       }
@@ -1258,6 +1434,17 @@ function attach0(input, host, opts) {
     else if ((last.kind === 'new' || last.kind === 'to') && last.target && copy.sheetIndex(last.target) >= 0) { gsi = copy.sheetIndex(last.target); rows = (last.targetRows || []).map(r => r - 1); title = last.target; }
     else if ((last.kind === 'copy' || last.kind === 'duplicate') && copy.sheetIndex(last.sheet) >= 0) { gsi = copy.sheetIndex(last.sheet); try { rows = XC().table(copy, gsi).rows.slice(0, 8); } catch (e) { rows = []; } title = last.sheet; }
     else if (last.kind === 'list' && res.list) { out.grid = { list: res.list }; return; }
+    else if (last.kind === 'write' && last.cells && last.cells.length) {
+      const tn = last.target && copy.sheetIndex(last.target) >= 0 ? last.target : sname; const ti = copy.sheetIndex(tn);
+      const rs = [...new Set(last.cells.map(x => x[0]))].sort((a, b) => a - b), cs = [...new Set(last.cells.map(x => x[1]))].sort((a, b) => a - b);
+      if (last.header != null && !rs.includes(last.header - 1)) rs.unshift(last.header - 1);
+      let tc = []; try { const T2 = XC().table(copy, ti); tc = T2.cols.map(c => c.index); } catch (e) { }
+      const cols = []; if (ti === si && tc.length && !cs.includes(tc[0])) cols.push(tc[0]); for (const c of cs) if (cols.length < 7) cols.push(c);
+      const hl = new Set(last.cells.map(x => x[0] + ',' + x[1])); if (last.header != null) for (const c of cs) hl.add((last.header - 1) + ',' + c);
+      out.short = '✎ ' + last.cells.length;
+      out.grid = { wb: copy, si: ti, rows: rs, cols: cols.sort((a, b) => a - b), hl, strike: false, title: tn + ' — yazılacak hücreler', total: rs.length };
+      return;
+    }
     const ch = changedSet(diff, gw.sheets[gsi].name);
     if (!rows.length && ch.rows.size) rows = [...ch.rows].sort((a, b) => a - b);
     if (last.kind === 'move' && last.mode === 'column') { try { rows = XC().table(copy, si).rows.slice(0, 8); } catch (e) { } }
@@ -1354,6 +1541,50 @@ function attach0(input, host, opts) {
     if (L.rows.length > 8) w.append(el('div', { class: 'xb-muted xb-more', text: `… ${L.rows.length - 8} satır daha` }));
     return w;
   }
+  // choose 1,3 · 2:5 · first 3 · last 2 → sıra numaraları
+  function pickNums(items, total) {
+    const set = new Set();
+    for (const it of items || []) {
+      if (it.type === 'first') for (let k = 1; k <= Math.min(it.n, total); k++) set.add(k);
+      else if (it.type === 'last') for (let k = Math.max(1, total - it.n + 1); k <= total; k++) set.add(k);
+      else { const b = it.b == null || it.b === Infinity ? total : Math.min(it.b, total); for (let k = it.a; k <= b; k++) set.add(k); }
+    }
+    return [...set].sort((a, b) => a - b);
+  }
+  // ön izlemede satır içi seçim listesi: işaretlemek metni günceller, odak çubukta kalır
+  function pickList(P) {
+    const info = P.info, sel = new Set(P.nums); let last = S.pickLast != null && sel.has(S.pickLast) ? S.pickLast : null, q = S.pickQ || '';
+    const inp = el('input', { class: 'xb-in xb-pk-q', type: 'search', value: q, placeholder: 'Süz…', spellcheck: 'false', 'aria-label': 'Listeyi süz' });
+    const cnt = el('small', { class: 'xb-muted xb-pk-cnt' });
+    const tbl = el('table', { class: 'xb-pv-t xb-pk-t' });
+    const vis = () => info.rows.filter(r => !q || r.cells.some(c => lower(c).includes(lower(q))) || String(r.n) === q);
+    const write = () => { const t = clean(input.value); const nt = XC().fillChoose(t, P.step, [...sel].sort((a, b) => a - b)); S.pickQ = q; setText(nt); try { input.focus({ preventScroll: true }); input.setSelectionRange(nt.length, nt.length); } catch (e) { } };
+    const draw = () => {
+      tbl.innerHTML = '';
+      tbl.append(el('thead', null, el('tr', null, el('th', { text: '✓' }), el('th', { text: 'Sıra' }), el('th', { text: 'Satır' }), ...(info.headers || []).slice(0, 6).map(x => el('th', { text: x })))));
+      const tb = el('tbody');
+      for (const r of vis().slice(0, 300)) {
+        const cb = el('input', { type: 'checkbox', tabindex: '-1', 'aria-label': r.n + '. öğe' }); cb.checked = sel.has(r.n);
+        const tr = el('tr', { class: 'xb-pk-r' + (sel.has(r.n) ? ' on' : ''), 'data-n': r.n }, el('td', null, cb), el('th', { text: String(r.n) }), el('td', { class: 'xb-muted', text: String(r.row) }), ...r.cells.slice(0, 6).map(c => el('td', { text: c })));
+        tr.addEventListener('mousedown', e => e.preventDefault());
+        tr.addEventListener('click', e => {
+          e.preventDefault(); const on = !sel.has(r.n);
+          if (e.shiftKey && last != null) { const ns = vis().map(x => x.n), a = ns.indexOf(last), b = ns.indexOf(r.n); for (let k = Math.min(a, b); k <= Math.max(a, b); k++) on ? sel.add(ns[k]) : sel.delete(ns[k]); }
+          else on ? sel.add(r.n) : sel.delete(r.n);
+          last = r.n; S.pickLast = r.n; write();
+        });
+        tb.append(tr);
+      }
+      tbl.append(tb);
+      cnt.textContent = `${sel.size} seçili / ${info.total}` + (sel.size ? ' · choose ' + XC().pickText([...sel]) : ' · satıra tıklayın (Shift: aralık)');
+    };
+    inp.addEventListener('input', () => { q = inp.value.trim(); S.pickQ = q; draw(); });
+    const btn = (t, f) => { const b = el('button', { type: 'button', class: 'xb-btn xb-sm', text: t, onclick: f }); b.addEventListener('mousedown', e => e.preventDefault()); return b; };
+    draw();
+    return el('div', { class: 'xb-pk' }, el('div', { class: 'xb-pv-cap', text: (info.title || 'Seçin') + (info.hasTarget ? '' : ' (hedef yok: Enter liste gösterir)') }),
+      el('div', { class: 'xb-crow' }, inp, btn('Tümü', () => { vis().forEach(r => sel.add(r.n)); write(); }), btn('Hiçbiri', () => { sel.clear(); write(); }), cnt),
+      el('div', { class: 'xb-pv-sc xb-pk-sc' }, tbl));
+  }
   function paintPv(out) {
     pvBox.classList.remove('xb-busy'); pvBox.innerHTML = '';
     pvBox.dataset.kind = out.kind || ''; pvBox.dataset.ok = out.ok ? '1' : '0';
@@ -1362,6 +1593,7 @@ function attach0(input, host, opts) {
     for (const n of out.notes) pvBox.append(el('div', { class: 'xb-pv-n', text: n }));
     if (out.messages && out.messages.length) pvBox.append(el('div', { class: 'xb-pv-n xb-muted', text: 'Motor: ' + out.messages.join(' ') }));
     if (out.manual) pvBox.append(el('button', { type: 'button', class: 'xb-btn xb-primary xb-sm xb-pvgo', text: 'Ön izle', onclick: () => runPreview(true) }));
+    if (out.pick) pvBox.append(pickList(out.pick));
     if (out.grid) pvBox.append(out.grid.list ? listGrid(out.grid.list) : miniGrid(out.grid));
     pvBox.append(el('div', { class: 'xb-pv-foot xb-muted', text: 'Kitabın kopyasında denendi; tabloya bir şey yazılmadı.' }));
   }
@@ -1404,7 +1636,7 @@ function attach0(input, host, opts) {
       const M = S.M || { mode: 'command', steps: [], errors: [] };
       return { open: S.open, pinned: S.pinned, auto: S.auto, mode: defMode ? 'def' : M.mode, text: input.value, tr: !!M.tr, curStep: S.curStep, sel: S.sel,
         steps: M.steps.map(s => ({ err: s.err, boxes: s.boxes.map(b => ({ kind: b.kind, text: b.text, word: b.word, err: b.err || null })) })), errors: (M.errors || []).map(e => e.msg),
-        counts: S.counts.slice(), pv: S.pv ? { ok: S.pv.ok, kind: S.pv.kind, headline: S.pv.headline, error: S.pv.error, count: S.pv.count, steps: S.pv.steps || null, notes: S.pv.notes.slice() } : null, pvPending: pvBox.classList.contains('xb-busy') };
+        counts: S.counts.slice(), pv: S.pv ? { ok: S.pv.ok, kind: S.pv.kind, headline: S.pv.headline, error: S.pv.error, count: S.pv.count, steps: S.pv.steps || null, notes: S.pv.notes.slice(), pick: S.pv.pick ? { total: S.pv.pick.info.total, nums: S.pv.pick.nums.slice(), step: S.pv.pick.step } : null } : null, pvPending: pvBox.classList.contains('xb-busy') };
     }
   };
   paintHead();

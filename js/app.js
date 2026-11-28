@@ -265,9 +265,10 @@ class App {
     opts = opts || {};
     const wb = this.wb; const cell = wb.cell(si, r, c); const st = cell && cell.s;
     // = ile başlamayan ve komut olan metin hücreye yazılmaz, komut olarak çalışır (hücreye yazmak için başına ')
-    if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && G.XCMD.isCommand(text, wb)) {
+    if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && (G.XCMD.isCommand(text, wb) || (G.XCMD.typoLine && G.XCMD.typoLine(text, wb)))) {
       this._skipMove = true; const line = text;
-      setTimeout(() => G.XP.runCommand(this.host, line), 0);
+      // komutun yazıldığı hücre etkin hücredir: boş ve tablonun dışındaysa sonuç oraya yazılır (list A choose 1,3)
+      setTimeout(() => G.XP.runCommand(this.host, line, si === wb.active ? { active: { r, c } } : {}), 0);
       return true;
     }
     if (!opts.raw && G.XCMD && G.XP && G.XCMD.isDef(text) && /:\s*\S/.test(text)) {
@@ -464,7 +465,7 @@ class App {
   commitToSelection(si, r, c, text, raw) {
     const wb = this.wb;
     if (si !== wb.active || !text) return null;
-    if (!raw && G.XCMD && text[0] !== '=' && text[0] !== "'" && (G.XCMD.isDef(text) || G.XCMD.isCommand(text, wb))) return null;
+    if (!raw && G.XCMD && text[0] !== '=' && text[0] !== "'" && (G.XCMD.isDef(text) || G.XCMD.isCommand(text, wb) || (G.XCMD.typoLine && G.XCMD.typoLine(text, wb)))) return null;
     if (!raw && text[0] === '=' && G.XCMD && G.XCMD.formulaTo) { try { if (G.XCMD.formulaTo(text, wb, si)) return null; } catch (e) { return null; } }
     const cells = this.targetCells(this.allRanges(), si);
     if (cells.length <= 1) return null;
@@ -677,22 +678,28 @@ class App {
     if (cut) { U.toast('Kesme birden çok seçimde yapılamaz; kopyalayın ya da tek alan seçin', 'warn'); return ''; }
     const wb = this.wb, si = wb.active; const parts = this.allRanges(true);
     const sameRows = parts.every(g => g.r1 === parts[0].r1 && g.r2 === parts[0].r2), sameCols = parts.every(g => g.c1 === parts[0].c1 && g.c2 === parts[0].c2);
-    if (!sameRows && !sameCols) { U.toast('Bu komut birden çok seçimde kullanılamaz: parçalar aynı satırlarda ya da aynı sütunlarda olmalı', 'warn'); return ''; }
+    const free = !sameRows && !sameCols;
     const cellAt = (r, c) => { const cell = wb.cell(si, r, c); const x = cell ? { v: cell.v, f: cell.f, s: cell.s, cv: wb.value(si, r, c) } : wb.spillAt(si, r, c) ? { v: wb.value(si, r, c), f: null, s: null, cv: wb.value(si, r, c) } : null; if (x) { x.r0 = r; x.c0 = c; } return x; };
     const txt = (r, c) => { let t = wb.display(si, r, c); if (/[\t\n"]/.test(t)) t = '"' + t.replace(/"/g, '""') + '"'; return t; };
-    const cells = [], lines = [];
-    if (sameRows) {
+    const cells = [], lines = []; let box = null;
+    if (free) {
+      // hizasız parçalar: sınır kutusu içinde yerleşim korunur; seçilmemiş hücreler `undefined` (yapıştırırken dokunulmaz)
+      box = { r1: Math.min(...parts.map(g => g.r1)), c1: Math.min(...parts.map(g => g.c1)), r2: Math.max(...parts.map(g => g.r2)), c2: Math.max(...parts.map(g => g.c2)) };
+      const d = wb.dims(si); box.r2 = Math.min(box.r2, Math.max(box.r1, d.rows - 1)); box.c2 = Math.min(box.c2, Math.max(box.c1, d.cols - 1));
+      const inAny = (r, c) => parts.some(g => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+      for (let r = box.r1; r <= box.r2; r++) { const row = [], tl = []; for (let c = box.c1; c <= box.c2; c++) { if (inAny(r, c)) { row.push(cellAt(r, c)); tl.push(txt(r, c)); } else { row.push(undefined); tl.push(''); } } cells.push(row); lines.push(tl.join('	')); }
+    } else if (sameRows) {
       const ps = parts.slice().sort((a, b) => a.c1 - b.c1); const cols = []; ps.forEach(g => { for (let c = g.c1; c <= g.c2; c++) if (!cols.includes(c)) cols.push(c); });
       for (let r = parts[0].r1; r <= parts[0].r2; r++) { cells.push(cols.map(c => cellAt(r, c))); lines.push(cols.map(c => txt(r, c)).join('\t')); }
     } else {
       const ps = parts.slice().sort((a, b) => a.r1 - b.r1); const rows = []; ps.forEach(g => { for (let r = g.r1; r <= g.r2; r++) if (!rows.includes(r)) rows.push(r); });
       for (const r of rows) { const row = [], tl = []; for (let c = parts[0].c1; c <= parts[0].c2; c++) { row.push(cellAt(r, c)); tl.push(txt(r, c)); } cells.push(row); lines.push(tl.join('\t')); }
     }
-    const g0 = parts[parts.length - 1];
+    const g0 = box || parts[parts.length - 1];
     this.clipData = { si, g: g0, cells, cut: false, merges: [] }; this.clip = Object.assign({ si }, this.sel); this.clipExtra = this.sels.map(g => Object.assign({ si }, g));
     this.clipTSV = lines.join('\n');
     try { navigator.clipboard && navigator.clipboard.writeText(this.clipTSV).catch(() => { }); } catch (e) { }
-    this.grid.render(); U.toast(`Kopyalandı (${parts.length} parça birleştirildi)`);
+    this.grid.render(); U.toast(free ? `Kopyalandı (${parts.length} parça, yerleşimi korunarak)` : `Kopyalandı (${parts.length} parça birleştirildi)`);
     return this.clipTSV;
   }
   // ---------- sayfayı birebir kopyala / yapıştır ----------
@@ -738,23 +745,34 @@ class App {
     if (tr) { rows = W; cols = H; }
     const sb = this.selBounds();
     if (H === 1 && W === 1 && !tr && !cd.cut && this.sels && this.sels.length) return this.pasteOneToAll(cd, mode);
-    if (H === 1 && W === 1 && (sb.r2 > sb.r1 || sb.c2 > sb.c1)) { rows = sb.r2 - sb.r1 + 1; cols = sb.c2 - sb.c1 + 1; }
+    // hedefler: Ctrl ile seçilmiş her parça (kesmede yalnız etkin alan). Hedef, kopyalananın tam katıysa yinelenir (Excel gibi);
+    // bütün satır / sütun seçiliyken yalnız tek hücre yinelenir (blok yüzlerce satıra çoğaltılmaz).
+    const nR = this.grid.nR || 200, nC = this.grid.nC || 30;
+    const parts = !cd.cut && this.sels && this.sels.length ? this.allRanges() : [sb];
+    const jobs = parts.map(g => {
+      const gh = g.r2 - g.r1 + 1, gw = g.c2 - g.c1 + 1; let rr = rows, cc = cols;
+      if (H === 1 && W === 1) { rr = gh; cc = gw; }
+      else if (!tr && gh % H === 0 && gw % W === 0 && (gh > H || gw > W) && gh < nR && gw < nC) { rr = gh; cc = gw; }
+      return { r1: g.r1, c1: g.c1, rows: rr, cols: cc };
+    });
     wb.begin();
     if (cd.cut) { if (cd.si !== si || true) wb.snapSheet(cd.si); for (let r = cd.g.r1; r <= cd.g.r2; r++) for (let c = cd.g.c1; c <= cd.g.c2; c++) wb.setCell(cd.si, r, c, null); }
     if (mode !== 'values' && mode !== 'formats') wb.snapSheet(si);
-    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    for (const job of jobs) for (let i = 0; i < job.rows; i++) for (let j = 0; j < job.cols; j++) {
       const sr = tr ? j % H : i % H, sc = tr ? i % W : j % W; const src = cd.cells[sr][sc];
-      const r = sb.r1 + i, c = sb.c1 + j; const dst = wb.cell(si, r, c);
+      if (src === undefined) continue;   // hizasız çoklu kopyadaki boşluk: hedefe dokunma
+      const r = job.r1 + i, c = job.c1 + j; const dst = wb.cell(si, r, c);
       if (mode === 'formats') { wb.patchCell(si, r, c, { s: src && src.s }); continue; }
       if (mode === 'values') { wb.patchCell(si, r, c, { v: src ? (X.isErr(src.cv) ? src.cv.code : src.cv) : null, f: null }); continue; }
       if (!src) { wb.setCell(si, r, c, null); continue; }
       const f = src.f != null ? (cd.cut ? src.f : X.shiftFormula(src.f, r - (src.r0 != null ? src.r0 : cd.g.r1 + sr), c - (src.c0 != null ? src.c0 : cd.g.c1 + sc))) : null;
       wb.setCell(si, r, c, { v: src.v, f, s: src.s });
     }
-    if (mode !== 'values' && mode !== 'formats' && cd.merges.length && !tr) { const sh = wb.sheet; for (const m of cd.merges) sh.merges.push({ r1: sb.r1 + m.r1, c1: sb.c1 + m.c1, r2: sb.r1 + m.r2, c2: sb.c1 + m.c2 }); }
+    if (mode !== 'values' && mode !== 'formats' && cd.merges.length && !tr) { const sh = wb.sheet; for (const job of jobs) for (const m of cd.merges) sh.merges.push({ r1: job.r1 + m.r1, c1: job.c1 + m.c1, r2: job.r1 + m.r2, c2: job.c1 + m.c2 }); }
     wb.end();
     if (cd.cut) { this.clipData = null; this.clip = null; }
-    this.setSel({ r: sb.r1, c: sb.c1, r1: sb.r1, c1: sb.c1, r2: sb.r1 + rows - 1, c2: sb.c1 + cols - 1 });
+    if (jobs.length === 1) { const job = jobs[0]; this.setSel({ r: job.r1, c: job.c1, r1: job.r1, c1: job.c1, r2: job.r1 + job.rows - 1, c2: job.c1 + job.cols - 1 }); }
+    else { this.grid.render(); U.toast('✓ ' + jobs.length + ' yere yapıştırıldı'); }
   }
   // Kopyalanan TEK hücre + Ctrl ile çoklu seçim: seçili bütün parçalara yapışır (formül her hedefe göre kaydırılır)
   pasteOneToAll(cd, mode) {
@@ -1084,7 +1102,24 @@ class App {
   }
 
   // ---------- grafikler ----------
+  // komutla (graph … x A y D) eklenen grafik: veri komuttan gelir; burada tür, başlık ve etiket değişir
+  seriesChartDialog(existing) {
+    const wb = this.wb, si = wb.active, C = G.XC; const spec = JSON.parse(JSON.stringify(existing));
+    const cv = h('canvas', { class: 'chart-prev' });
+    const types = h('div', { class: 'ctypes' });
+    const draw = () => requestAnimationFrame(() => C.draw(cv, spec, C.extract(wb, si, spec), this.chartTheme()));
+    C.TYPES.forEach(([k, t]) => types.append(h('button', { class: 'ctype' + (spec.type === k ? ' on' : ''), 'data-k': k, html: `<span>${t}</span>`, onclick: () => { spec.type = k; U.$$('.ctype', types).forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); } })));
+    const title = h('input', { class: 'inp', placeholder: 'Grafik başlığı (isteğe bağlı)', value: spec.title || '', oninput: () => { spec.title = title.value; draw(); } });
+    const lab = h('input', { type: 'checkbox', checked: spec.labels !== false, onchange: () => { spec.labels = lab.checked; draw(); } });
+    const info = h('p', { class: 'muted', text: 'Seriler: ' + spec.series.map(x => x.name).join(', ') + ' · veriyi değiştirmek için komutu yeniden yazın (graph E1 x A y D).' });
+    const body = h('div', { class: 'form' }, types, h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'Başlık' }), title), h('label', { class: 'chk' }, lab, ' Değer etiketlerini göster'), info, cv);
+    U.dialog({ title: icon('chart') + ' Grafiği düzenle', body, wide: true, buttons: [{ text: 'Vazgeç', value: 0 }, { text: 'Kaydet', kind: 'primary', value: 1, onClick: () => {
+      const sh = wb.sheet; wb.begin(); wb.snapSheet(si); const i = sh.charts.findIndex(x => x.id === existing.id); if (i >= 0) sh.charts[i] = Object.assign({}, sh.charts[i], { type: spec.type, title: spec.title, labels: spec.labels }); wb.end();
+    } }] });
+    draw();
+  }
   chartDialog(existing) {
+    if (existing && existing.series) return this.seriesChartDialog(existing);
     const wb = this.wb, si = wb.active; const g = existing ? existing.range : this.targetRange();
     const spec = existing ? { ...existing } : { id: 'c' + Date.now().toString(36), type: 'column', range: g, title: '', labels: true };
     const data = () => C.extract(wb, si, spec);

@@ -472,7 +472,7 @@ async function writeExcelJS(wb, fmt) {
       if (!match) continue;
       const extension = image.ext === 'jpeg' ? 'jpeg' : image.ext === 'jpg' ? 'jpeg' : image.ext || 'png';
       const id = ewb.addImage({ base64: match[1], extension });
-      ws.addImage(id, { tl: { col: image.col, row: image.row }, ext: { width: s.colW[image.col] || 88, height: s.rowH[image.row] || 26 }, editAs: 'oneCell' });
+      ws.addImage(id, { tl: { col: image.col, row: image.row }, ext: { width: image.w || s.colW[image.col] || 88, height: image.h || s.rowH[image.row] || 26 }, editAs: 'oneCell' });
     }
     meta.sheets.push({ name: s.name, charts: s.charts });
   }

@@ -140,6 +140,14 @@ function help() {
   <p><b>Tırnak kuralı:</b> metin ve tarih tırnaklı (<code>"Aktif"</code>, <code>"2026-11-28"</code> ya da <code>"28.11.2026"</code>), sayı tırnaksız (<code>Adet &gt; 5</code>, <code>Fiyat &lt;= 12,5</code>). <code>and</code> / <code>or</code> / <code>not</code> kullanılabilir.</p>
   <p><b>Sıra serbest:</b> <code>new Tutar() all</code> ile <code>all new Tutar()</code> aynıdır. Sütunlar başlık adıyla (<code>Adet</code>, boşluk yerine <code>_</code>) ya da harfle (<code>D</code>) yazılır.</p>
   <p><b>Zincir:</b> <code>-&gt;</code> adımları sırayla çalıştırır; sonraki adım öncekinin bulduğu satırlarda devam eder: <code>list if Adet &gt; 10 -&gt; color green</code>.</p>
+  <p><b>Boru hattı: kaynak → süzgeç → hedef</b> (istediğiniz yere gönderin): <code>list A choose 1,3 append to E name GEREKLİ</code> = A'yı listele, 1. ve 3. öğeyi E sütununun altına «GEREKLİ» başlığıyla ekle.</p>
+  <ul>
+    <li><b>Kaynak</b>: <code>list A, C</code> · <code>copy A</code> · <code>A …</code> (sütun adıyla başlamak yeter) · ifade: <code>list A * 1.2</code>, <code>copy Adet * Fiyat</code>, <code>list upper(Ürün)</code> · fonksiyon: <code>Tutar() to G</code>, <code>list A apply Fonk()</code>.</li>
+    <li><b>Süzgeç</b>: <code>rows 5:15</code> (sayfa satırı) · <code>if</code> / <code>choose if</code> / <code>Tarih &gt; 30.11.2026</code> · <code>unique</code> · <code>sort Tutar desc</code> · <code>top 3 Tutar</code> / <code>bottom 2 Fiyat</code> · <code>choose 1,3</code> / <code>2:5</code> / <code>first 3</code> (sonucun SIRA numarası) · yalın <code>choose</code> = işaretli seçim listesi. <code>value</code> (<code>değer</code>) = ilk kaynak sütunun değeri.</li>
+    <li><b>Hedef</b>: <code>to E</code> (başlığın altından; dolu hücre varsa sorar) · <code>append to E</code> (son dolu hücrenin altına) · <code>to E5</code> · <code>to Sayfa2!E</code> · <code>to Sayfa2</code> · <code>new</code> · hedef yazmazsanız boş ve tablo dışındaki etkin hücre. <code>name Başlık</code> başlığı yazar, <code>link</code> canlı bağlantı formülü yazar, <code>color green</code> yazılan hücreleri boyar.</li>
+    <li><b>Grafik:</b> <code>graph x Ürün, y Tutar to K1</code> · çoklu seri <code>y Adet, Tutar</code> ya da <code>y D y1 F</code> · tür <code>pie</code> · <code>name Başlık</code> · <code>size 8x15</code>. <b>Görsel:</b> <code>add pic to K2</code> (<code>size 300x200</code>, <code>fit</code>, <code>from clipboard</code>).</li>
+    <li><b>Sıra serbest</b>; uygulama sırası hep aynıdır: kaynak → rows → koşullar → unique → sort → top/bottom → choose 1,3 → dönüşüm → hedef + name → color. Süzgeçler KAYNAK değerine bakar; dönüşmüş sonuca göre süzmek için <code>-&gt;</code> ile ikinci adım yazın. Yazım hatasında «Düzelt» düğmesi çıkar.</li>
+  </ul>
   <p><b>Fonksiyon (def):</b> panelde <i>Fonksiyonlar</i> sekmesinde yazılır. Ad = hedef sütun, parametreler = girdi sütunları: <code>def Tutar(Adet, Fiyat): return Adet * Fiyat</code>. Çalıştırmak için çubuğa <code>Tutar()</code> yazın.</p>
   <p><b>Seçimden:</b> Ctrl ile hücre / sütun seçip sağ tık → <i>Seçilenlerden Formül Oluştur</i>.</p>
   <p><b>Formülü bütün sütuna uygula:</b></p>
@@ -196,13 +204,15 @@ function hlPyLine(ln) {
 // ================= Hata kutusu =================
 let errBox = null;
 function hideError() { if (errBox) { errBox.remove(); errBox = null; } }
-function showError(msg, line) {
+function showError(msg, line, fx) {
   hideError();
+  // yazım hatası önerisi: tek tıkla düzelt (sessizce kendiliğinden düzeltilmez)
+  const fixBtns = fx && fx.fixes ? fx.fixes.map(f => h('button', { class: 'xp-btn sm primary xp-fix', title: f.line, text: f.word === '*' ? 'Hepsini düzelt' : 'Düzelt: ' + f.fix, onclick: () => { hideError(); fx.run(f.line); } })) : [];
   errBox = h('div', { class: 'xp-errbox', role: 'alert' },
     h('div', { class: 'xp-eb-head' }, h('span', { html: icon('info') }), h('b', { text: 'Komut çalışmadı' }), h('button', { class: 'xp-ib', 'aria-label': 'Kapat', html: icon('x'), onclick: hideError })),
     line ? h('code', { class: 'xp-eb-line', html: hlCommand(line).html }) : null,
     h('div', { class: 'xp-eb-msg', text: msg }),
-    h('div', { class: 'xp-eb-foot' }, h('button', { class: 'xp-link', text: 'Nasıl yazılır?', onclick: () => { hideError(); help(); } })));
+    h('div', { class: 'xp-eb-foot' }, ...fixBtns, h('button', { class: 'xp-link', text: 'Nasıl yazılır?', onclick: () => { hideError(); help(); } })));
   document.body.append(errBox);
   const me = errBox; setTimeout(() => { if (errBox === me) hideError(); }, 14000);
 }
@@ -411,6 +421,46 @@ async function withPreview(host, title, fn) {
 }
 
 // ================= Komut çalıştırma =================
+// `add pic`: görsel seçici. source: 'file' (dosya penceresi, çoklu) · 'clipboard' (panodaki görsel) · 'url'
+// Döner: [{ data (veri URL'si), ext, w, h, name }] ya da null (vazgeçildi). PNG/JPG/GIF dışı ve çok büyük görsel PNG'ye çevrilir.
+function pickImages(info) {
+  const normImg = (data, type, name) => new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => {
+      let d = data, ext = /jpe?g/i.test(type) ? 'jpeg' : /gif/i.test(type) ? 'gif' : 'png', w = im.naturalWidth || 300, hh = im.naturalHeight || 200;
+      if (!/^image\/(png|jpeg|gif)$/i.test(type || '') || w > 2000 || hh > 2000) {
+        const k = Math.min(1, 2000 / Math.max(w, hh)); const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(hh * k));
+        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); d = cv.toDataURL('image/png'); ext = 'png'; w = cv.width; hh = cv.height;
+      }
+      res({ data: d, ext, w, h: hh, name: name || '' });
+    };
+    im.onerror = () => rej(new Error('Görsel okunamadı' + (name ? ' (' + name + ')' : '')));
+    im.src = data;
+  });
+  const fromBlob = (blob, name) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error || new Error('Görsel okunamadı')); fr.readAsDataURL(blob); }).then(d => normImg(d, blob.type, name));
+  if (info && info.source === 'clipboard') return (async () => {
+    if (!(navigator.clipboard && navigator.clipboard.read)) throw new Error('Bu tarayıcı panodaki görseli okumaya izin vermiyor; hücreyi seçip Ctrl+V ile yapıştırın');
+    const items = await navigator.clipboard.read(); const out = [];
+    for (const it of items) { const ty = it.types.find(t => /^image\//.test(t)); if (ty) out.push(await fromBlob(await it.getType(ty), 'pano')); }
+    if (!out.length) throw new Error('Panoda görsel yok');
+    return out;
+  })();
+  if (info && info.source === 'url') return (async () => {
+    const u = String(info.url || '');
+    if (/^data:image\//.test(u)) return [await normImg(u, (/^data:(image\/[a-z+.-]+)/i.exec(u) || [])[1] || 'image/png', '')];
+    let r; try { r = await fetch(u); } catch (e) { throw new Error('Görsel indirilemedi (adres erişilemiyor ya da site izin vermiyor): ' + u); }
+    if (!r.ok) throw new Error('Görsel indirilemedi (' + r.status + '): ' + u);
+    const b = await r.blob(); if (!/^image\//.test(b.type)) throw new Error('Adres bir görsel değil: ' + u);
+    return [await fromBlob(b, u.split('/').pop())];
+  })();
+  return new Promise((resolve, reject) => {
+    const inp = h('input', { type: 'file', accept: 'image/*', multiple: 'multiple', class: 'xp-picfile', style: 'position:fixed;left:-9999px;top:0;opacity:0' });
+    let done = false; const fin = v => { if (done) return; done = true; inp.remove(); v instanceof Error ? reject(v) : resolve(v); };
+    inp.addEventListener('change', async () => { const fs = Array.from(inp.files || []); if (!fs.length) return fin(null); try { const out = []; for (const f of fs) { if (f.size > 8 * 1024 * 1024) throw new Error('Görsel en fazla 8 MB olabilir: ' + f.name); out.push(await fromBlob(f, f.name)); } fin(out); } catch (e) { fin(e); } });
+    inp.addEventListener('cancel', () => fin(null));
+    document.body.append(inp); inp.click();
+  });
+}
 async function runCommand(host, line, opts) {
   opts = Object.assign({}, opts || {});
   line = String(line == null ? '' : line).trim();
@@ -418,34 +468,54 @@ async function runCommand(host, line, opts) {
   hideError();
   const wb = host.wb(); const si = opts.si != null ? opts.si : host.si();
   const silent = !!opts.silent; delete opts.silent;
-  const answers = [];
+  const answers = [], picks = [], pics = [];
+  let rewrote = null;
+  const pickImage = async info => { const v = await pickImages(info); pics.push(v); return v; };
   const ask = async bilgi => { const a = await chooseBox(bilgi, host); answers.push(a); return a; };
+  // yalın `choose`: işaret kutulu seçim listesi; "Koda yaz" seçimi metne yazar (çalıştırmaz)
+  const pick = async info => {
+    const a = await pickBox(info);
+    if (a && a.code) { rewrote = XC().fillChoose(line, info.step, a.nums); picks.push(null); return null; }
+    const v = a ? a.nums : null; picks.push(v); return v;
+  };
+  // dolu hücrelerin üzerine yazma: klasikte onay kutusu; ön izlemede uyarı notu (onay ön izleme penceresinde verilir)
+  const notes = [];
+  const confirmW = info => U.confirm(info.message + ' Devam edilsin mi?', 'Üzerine yazılsın mı?', 'Üzerine yaz');
   let res;
   try {
     if (host.preview) {
       const copy = cloneBook(wb);
-      const r1 = await XC().run(copy, line, Object.assign({}, opts, { si, choose: ask }));
+      const r1 = await XC().run(copy, line, Object.assign({}, opts, { si, choose: ask, pick, pickImage, confirm: async info => { notes.push('⚠ ' + info.message); return true; } }));
+      const replay = () => { let i = 0, j = 0, k = 0; return XC().run(wb, line, Object.assign({}, opts, { si, overwrite: true, choose: async () => answers[i++] || null, pick: async () => picks[j++] || null, pickImage: async () => pics[k++] || null })); };
       if (!r1.ok) res = r1;
       else {
         const d = diffBooks(wb, copy);
-        if (!d.total) res = r1;
+        const extra = (r1.steps || []).some(x => x.kind === 'graph' || x.kind === 'pic');
+        if (!d.total && extra) res = await replay();   // yalnız grafik / görsel: hücre değişmedi, doğrudan eklenir
+        else if (!d.total) res = r1;
         else {
-          const ok = await confirmPreview({ title: line, before: wb, after: copy, note: (r1.messages || []).join(' ') });
+          const ok = await confirmPreview({ title: line, before: wb, after: copy, note: notes.concat(r1.messages || []).join(' ') });
           if (!ok) res = { ok: false, cancelled: true, error: 'Vazgeçildi', messages: [], steps: [] };
-          else { let i = 0; res = await XC().run(wb, line, Object.assign({}, opts, { si, choose: async () => answers[i++] || null })); }
+          else res = await replay();
         }
       }
-    } else res = await XC().run(wb, line, Object.assign({}, opts, { si, choose: ask }));
+    } else res = await XC().run(wb, line, Object.assign({}, opts, { si, choose: ask, pick, pickImage, confirm: confirmW }));
   } catch (e) { console.error(e); res = { ok: false, error: 'Beklenmeyen hata: ' + (e.message || e), messages: [], steps: [] }; }
-  report(host, line, res, silent);
+  if (rewrote && res && !res.ok) {
+    // "Koda yaz ve devam et": seçim metne yazıldı, çalıştırılmadı; odak çubukta
+    try { host.insertText(rewrote); } catch (e) { console.error(e); }
+    if (!silent) U.toast('✓ Seçim koda yazıldı: ' + rewrote);
+    return Object.assign({}, res, { rewritten: rewrote });
+  }
+  report(host, line, res, silent, opts);
   return res;
 }
-function report(host, line, res, silent) {
+function report(host, line, res, silent, opts) {
   if (!res) return;
   pushHist({ line, ok: !!res.ok, t: Date.now(), msg: res.ok ? (res.messages || []).join(' ') : res.error || '' });
   if (!res.ok) {
     if (res.cancelled) { if (!silent) U.toast('İptal edildi'); }
-    else { state.lastError = { line, msg: res.error, t: Date.now() }; if (!silent) showError(res.error || 'Bilinmeyen hata', line); }
+    else { state.lastError = { line, msg: res.error, t: Date.now() }; if (!silent) showError(res.error || 'Bilinmeyen hata', line, res.fixes && res.fixes.length ? { fixes: res.fixes, run: fx => runCommand(host, fx, Object.assign({}, opts || {})) } : null); }
     panels.forEach(p => p._softRefresh('hist'));
     return;
   }
@@ -539,6 +609,49 @@ function chooseBox(bilgi, host) {
 }
 
 // ================= Liste sonucu =================
+// ================= yalın choose: işaret kutulu seçim listesi =================
+// info: { title, headers, rows:[{n,row,cells}], total, hasTarget, step, line } → { nums, code } | null
+function pickBox(info) {
+  hideFloating();
+  const sel = new Set(); let last = null, q = '';
+  const inp = h('input', { class: 'xp-pk-q', type: 'search', placeholder: 'Süz (yazdıkça)…', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Süz' });
+  const cnt = h('small', { class: 'xp-pk-cnt' });
+  const tbl = h('table', { class: 'xp-cb-tbl xp-pk-tbl' });
+  const vis = () => info.rows.filter(r => !q || r.cells.some(c => lower(c).includes(lower(q))) || String(r.n) === q);
+  const paint = () => {
+    tbl.innerHTML = '';
+    tbl.append(h('thead', null, h('tr', null, h('th', { class: 'ck' }), h('th', { class: 'rn', text: 'Sıra' }), h('th', { class: 'rn', text: 'Satır' }), ...(info.headers || []).map(x => h('th', { text: x })))));
+    const tb = h('tbody');
+    for (const r of vis().slice(0, 1000)) {
+      const cb = h('input', { type: 'checkbox', 'aria-label': r.n + '. öğe' }); cb.checked = sel.has(r.n);
+      const tr = h('tr', { class: sel.has(r.n) ? 'chk' : '', 'data-n': r.n }, h('td', { class: 'ck' }, cb), h('td', { class: 'rn', text: String(r.n) }), h('td', { class: 'rn', text: String(r.row) }), ...r.cells.map(c => h('td', { text: c })));
+      tr.addEventListener('click', e => {
+        const on = !sel.has(r.n);
+        if (e.shiftKey && last != null) { const ns = vis().map(x => x.n), a = ns.indexOf(last), b = ns.indexOf(r.n); for (let k = Math.min(a, b); k <= Math.max(a, b); k++) on ? sel.add(ns[k]) : sel.delete(ns[k]); }
+        else on ? sel.add(r.n) : sel.delete(r.n);
+        last = r.n; paint();
+      });
+      tb.append(tr);
+    }
+    tbl.append(tb);
+    cnt.textContent = `${sel.size} seçili / ${info.total} · ` + (sel.size ? 'choose ' + XC().pickText([...sel]) : 'satırlara tıklayın (Shift: aralık)');
+  };
+  inp.addEventListener('input', () => { q = inp.value.trim(); paint(); });
+  const bar = h('div', { class: 'xp-pk-bar' }, inp,
+    h('button', { class: 'xp-btn sm', text: 'Tümünü seç', onclick: () => { vis().forEach(r => sel.add(r.n)); paint(); } }),
+    h('button', { class: 'xp-btn sm', text: 'Hiçbiri', onclick: () => { sel.clear(); paint(); } }), cnt);
+  const body = h('div', { class: 'xp-pk' }, bar, h('div', { class: 'xp-cb-list xp-pk-list' }, tbl));
+  paint();
+  const buttons = [{ text: 'Vazgeç', value: 0 }, { text: 'Koda yaz ve devam et', value: 'code', kind: info.hasTarget ? '' : 'primary' }];
+  if (info.hasTarget) buttons.push({ text: 'Çalıştır', value: 'run', kind: 'primary' });
+  const d = U.dialog({ title: icon('check') + ' ' + esc(info.title || 'Seçin'), body, wide: true, cls: 'xp-pickdlg', buttons });
+  setTimeout(() => { try { inp.focus(); } catch (e) { } }, 30);
+  return d.promise.then(v => {
+    if (!v) return null;
+    if (!sel.size) { U.toast('Hiçbir satır seçilmedi', 'warn'); return null; }
+    return { nums: [...sel].sort((a, b) => a - b), code: v === 'code' };
+  });
+}
 function listView(list, host) {
   if (!list) return null;
   const wb = host.wb(); const si = wb.sheetIndex(list.sheet || '');
@@ -704,7 +817,8 @@ function applyDialog(host, kind, o) {
 
 // ================= Komut çubuğu davranışı =================
 const ENG_KW = ['new', 'all', 'wot', 'only', 'rows', 'first', 'last', 'if', 'and', 'or', 'not', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'none',
-  'end', 'start', 'up', 'down', 'left', 'right', 'son', 'baş', 'yukarı', 'aşağı', 'sol', 'sağ'];
+  'end', 'start', 'up', 'down', 'left', 'right', 'son', 'baş', 'yukarı', 'aşağı', 'sol', 'sağ',
+  'name', 'link', 'unique', 'sort', 'asc', 'desc', 'top', 'bottom', 'apply', 'value', 'column', 'sheet', 'cell'];
 const CMD_START = /^(new|list|del|move|color|append|copy|duplicate|rows|choose|sum|avg|count|min|max|to)\b/i;
 function classify(text, wb) {
   const t = String(text || '');
@@ -713,6 +827,8 @@ function classify(text, wb) {
   if (t[0] === "'") return 'value';
   if (XC().isDef(t)) return 'def';
   let isC = false; try { isC = XC().isCommand(t, wb); } catch (e) { isC = false; }
+  // yazım hatası düzeltilince komut oluyorsa komut sayılır: çalıştırınca «`color` mı?» + Düzelt düğmesi çıkar (hücreye yazılmaz)
+  if (!isC) { try { isC = !!(XC().typoLine && XC().typoLine(t, wb)); } catch (e) { isC = false; } }
   return isC ? 'command' : 'value';
 }
 const BADGE = { formula: ['Formül', 'f'], command: ['Komut', 'c'], value: ['Değer', 'v'], def: ['def', 'd'] };
@@ -792,6 +908,12 @@ function attachBar(input, host, opts) {
       const r = hlCommand(t);
       hint.innerHTML = '';
       hint.append(h('div', { class: 'xp-hint-code', html: r.html }));
+      try {
+        const pos = input.selectionStart == null ? t.length : input.selectionStart; const L = t.slice(0, pos), Rr = t.slice(pos);
+        const w = ((/[\p{L}_][\p{L}\p{N}_]*$/u.exec(L) || [''])[0]) + ((/^[\p{L}\p{N}_]*/u.exec(Rr) || [''])[0]) || (/([\p{L}_][\p{L}\p{N}_]*)\s*$/u.exec(L) || [])[1] || '';
+        const wi = w && XC().wordInfo ? XC().wordInfo(w) : null;
+        if (wi) hint.append(h('small', { class: 'xp-hint-word' }, h('b', { text: wi.title + (wi.syn ? ' (' + wi.syn + ')' : '') + ': ' }), wi.desc));
+      } catch (e) { /* ipucu isteğe bağlı */ }
       if (k === 'command') hint.append(h('small', { class: 'xp-hint-ok', text: '↵ Enter: komut olarak çalışır (hücreye yazılmaz)' }));
       else hint.append(h('small', { class: 'xp-hint-bad', text: (r.errors[0] ? r.errors[0].msg + ' — ' : 'Komut tanınmadı (sütun / sayfa adı yanlış olabilir) — ') + 'Enter hücreye metin yazar' }));
       if (!blocked) { place(hint); hint.classList.add('show'); }
@@ -839,8 +961,9 @@ function attachBar(input, host, opts) {
 // çubuktan gelen metni işler: formül / değer → host.setCell, komut → runCommand
 function submit(host, text) {
   const k = classify(text, host.wb());
-  if (k === 'command') return runCommand(host, text);
   let a = null; try { a = host.activeCell(); } catch (e) { a = null; }
+  // etkin hücre motorun "yeri göstermiş oluyoruz" kuralı için verilir (boş ve tablo dışındaysa sonuç oraya yazılır)
+  if (k === 'command') return runCommand(host, text, a && a.r != null ? { active: { r: a.r, c: a.c } } : {});
   if (k === 'def') { const wb = host.wb(); wb.code = upsertDef(wb.code || '', text.trim()); wb.dirty = true; wb.emit && wb.emit(); U.toast('✓ Fonksiyon eklendi (Fonksiyonlar sekmesi)'); panels.forEach(p => p.refresh()); return null; }
   if (!a || a.r == null || a.c == null) { U.toast('Önce yazılacak hücreyi seçin', 'warn'); return null; }
   return host.setCell(a.r, a.c, text);
@@ -1030,10 +1153,19 @@ function rowRelative(text) {
 // 2) Formül kartları
 function renderCards(el, host, panel) {
   el.innerHTML = '';
-  const q = h('input', { class: 'xp-inp xp-search', placeholder: 'Ara: topla, eğer, choose, renk…', spellcheck: 'false', 'aria-label': 'Kart ara' });
+  const q = h('input', { class: 'xp-inp xp-search', placeholder: 'Sözlükte ara: list, seç, renk, graph, lookup, topla…', spellcheck: 'false', 'aria-label': 'Sözlükte ara' });
   const chips = h('div', { class: 'xp-chips' });
   const listEl = h('div', { class: 'xp-cards' });
-  el.append(h('div', { class: 'xp-srow' }, h('span', { html: icon('search') }), q), chips,
+  // "Nasıl okunur": kaynak → süzgeç → hedef; kullanıcının örneği sözcük sözcük açıklanmış
+  const how = h('details', { class: 'xp-how' });
+  how.innerHTML = `<summary><b>Nasıl okunur?</b> kaynak → süzgeç → hedef</summary>
+    <p>Komut konuşur gibi yazılır: <b>neyi</b> (kaynak) · <b>hangilerini</b> (süzgeç) · <b>nereye</b> (hedef). Parçaların sırası serbesttir; virgül ve <code>and</code> dolgudur.</p>
+    <div class="xp-how-ex"><span><code>list A</code><small>A sütununu al</small></span><span><code>choose 1,3</code><small>1. ve 3. öğeyi seç</small></span><span><code>append to E</code><small>E'nin altına ekle</small></span><span><code>name GEREKLİ</code><small>başlığı GEREKLİ yap</small></span></div>
+    <div class="xp-how-ex"><span><code>copy A</code><small>A'yı kopyala</small></span><span><code>to G</code><small>G sütununa</small></span><span><code>name Dikkatli OL</code><small>başlığı bu olsun</small></span><span><code>color yellow</code><small>yazılanı sarıya boya</small></span></div>
+    <div class="xp-how-ex"><span><code>graph</code><small>grafik ekle</small></span><span><code>x Ürün</code><small>yatay eksen</small></span><span><code>y Tutar</code><small>değerler</small></span><span><code>to K1</code><small>K1'e koy</small></span></div>
+    <p class="xp-muted">Uygulama sırası hep aynıdır: kaynak → rows → koşul → unique → sort → top → choose 1,3 → hesap → hedef + name → color. Adımlar <code>-&gt;</code> ile zincirlenir. Aşağıda her sözcüğün anlamı ve örneği var.</p>`;
+  if (!LS.get('howSeen', false)) { how.open = true; LS.set('howSeen', true); }
+  el.append(h('div', { class: 'xp-srow' }, h('span', { html: icon('search') }), q), how, chips,
     h('p', { class: 'xp-muted xp-tip', html: 'İpucu: <code>=D2*E2 to F</code> formülü F sütununun bütün satırlarına yazar (<code>to Net rows 5:15</code> yalnız o satırlara). Ctrl+Enter seçili hücrelerin hepsine yazar.' }), listEl);
   const cards = XC().CARDS || [];
   const cats = ['Tümü', ...new Set(cards.map(c => c.cat))];
@@ -1045,18 +1177,27 @@ function renderCards(el, host, panel) {
     const el2 = h('div', { class: 'xp-card' + (isOpen ? ' open' : ''), 'data-id': c.id });
     const head = h('button', { class: 'xp-card-h', onclick: () => { openId = isOpen ? null : c.id; draw(); } },
       h('span', { class: 'xp-card-k k-' + (c.kind || 'command'), text: c.kind === 'formula' ? 'fx' : c.kind === 'def' ? 'def' : '›_' }),
-      h('span', { class: 'xp-card-t' }, h('b', { text: c.title }), h('small', { text: c.desc })));
+      h('span', { class: 'xp-card-t' }, h('b', { text: c.title }), c.syn ? h('em', { class: 'xp-card-syn', text: ' ' + c.syn }) : null, h('small', { text: c.desc })));
     el2.append(head);
     if (isOpen) {
       const det = h('div', { class: 'xp-card-d' });
       det.append(h('p', { text: c.desc }));
       if (c.kind === 'formula') {
         det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Türkçe' }), h('code', { text: c.template })), h('div', { class: 'xp-ex' }, h('small', { text: 'English' }), h('code', { text: c.en || c.template })));
+        if (c.ex2) det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Ayrıca' }), h('code', { text: c.ex2 })));
+      } else if (c.dict && c.kind !== 'def') {
+        if (c.syn) det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Türkçesi' }), h('code', { text: c.syn })));
+        det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Örnek' }), h('code', { html: c.template[0] === '=' ? c.template.replace(/</g, '&lt;') : hlCommand(c.template).html })));
+        if (c.ex2) det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Ayrıca' }), h('code', { text: c.ex2 })));
+        if (c.need) det.append(h('p', { class: 'xp-muted', text: c.need === 'file' ? 'Çalıştırınca dosya penceresi açılır.' : 'Çalıştırınca seçim / arama kutusu açılır.' }));
       } else if (c.kind === 'def') det.append(h('pre', { class: 'xp-ex-pre', html: c.template.split('\n').map(hlPyLine).join('\n') }));
       else det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Örnek' }), h('code', { html: hlCommand(c.template).html })));
       const acts = h('div', { class: 'xp-card-a' });
       if (c.kind === 'def') {
         acts.append(h('button', { class: 'xp-btn sm primary', onclick: () => { touch(c.id); const wb = host.wb(); wb.code = upsertDef(wb.code || '', c.template); wb.dirty = true; try { wb.emit(); } catch (e) { } panel.show('funcs'); panels.forEach(p => p.refresh()); U.toast('✓ Fonksiyonlara eklendi'); } }, h('span', { html: icon('plus') }), 'Fonksiyonlara ekle'));
+      } else if (c.dict && c.kind !== 'formula') {
+        acts.append(h('button', { class: 'xp-btn sm primary', 'data-act': 'bar', onclick: () => { touch(c.id); host.insertText(c.template); } }, h('span', { html: icon('plus') }), 'Çubuğa koy'));
+        if (c.safe) acts.append(h('button', { class: 'xp-btn sm', 'data-act': 'try', title: 'Sayfayı değiştirmez; sonucu pencerede gösterir', onclick: () => { touch(c.id); runCommand(host, c.template); } }, 'Dene'));
       } else {
         acts.append(h('button', { class: 'xp-btn sm primary', onclick: () => { touch(c.id); host.insertText(c.template); } }, h('span', { html: icon('plus') }), 'Ekle'));
         if (c.kind === 'formula') acts.append(h('button', { class: 'xp-btn sm', onclick: () => { touch(c.id); const a = host.activeCell(); if (!a || a.r == null) { U.toast('Önce bir hücre seçin', 'warn'); return; } host.setCell(a.r, a.c, c.template); U.toast('✓ ' + X.addr(a.r, a.c) + ' hücresine yazıldı'); } }, 'Hücreye yaz'));
@@ -1072,7 +1213,7 @@ function renderCards(el, host, panel) {
   function draw() {
     listEl.innerHTML = '';
     const ql = lower(q.value.trim());
-    const match = c => (cat === 'Tümü' || c.cat === cat) && (!ql || lower(c.title + ' ' + c.desc + ' ' + c.example + ' ' + (c.en || '') + ' ' + c.cat).includes(ql));
+    const match = c => (cat === 'Tümü' || c.cat === cat) && (!ql || lower(c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + c.example + ' ' + (c.ex2 || '') + ' ' + (c.en || '') + ' ' + c.cat).includes(ql));
     const vis = cards.filter(match);
     if (!vis.length) { listEl.append(h('p', { class: 'xp-muted', text: 'Eşleşen kart yok.' })); return; }
     if (!ql && cat === 'Tümü') {
@@ -1118,7 +1259,7 @@ registerTab({ id: 'cards', title: 'Formüller', icon: 'list', order: 20, render:
 registerTab({ id: 'hist', title: 'Geçmiş', icon: 'clock', order: 30, render: renderHist, update: renderHist });
 
 G.XP = {
-  mount, registerTab, runCommand, chooseBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar,
+  mount, registerTab, runCommand, chooseBox, pickBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar,
   // ek yardımcılar (AI sekmesi ve testler için)
   tabs, help, classify, submit, diffBooks, cloneBook, upsertDef, hlCommand, showError, state, panels
 };

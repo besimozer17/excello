@@ -173,3 +173,13 @@ select.xb-in { padding-right: 4px; }
   .xb-chip, .xb-btn { height: 34px; }
   .xb-in { height: 34px; }
 }
+
+/* boru hattı: satır içi seçim listesi (yalın choose) + düzelt düğmesi */
+.xb-pk { margin: 6px 0; }
+.xb-pk .xb-crow { gap: 6px; flex-wrap: wrap; align-items: center; }
+.xb-pk-q { flex: 1 1 140px; min-width: 120px; }
+.xb-pk-sc { max-height: 220px; overflow: auto; }
+.xb-pk-t tr.xb-pk-r { cursor: pointer; }
+.xb-pk-t tr.xb-pk-r.on td, .xb-pk-t tr.xb-pk-r.on th { background: var(--accent-soft, #dcfce7); font-weight: 600; }
+.xb-pk-t input[type=checkbox] { pointer-events: none; width: 14px; height: 14px; margin: 0; }
+.xb-fix { margin: 4px 6px 0 0; }
