@@ -43,11 +43,29 @@ function lookupFn(name) {
   if (TR2EN[t]) return TR2EN[t];
   if (TR2EN[u]) return TR2EN[u];
   if (FN[t]) return t;
+  const f = foldI(name); if (FOLD[f]) return FOLD[f];
   return null;
+}
+// i/İ/ı/I farkını yok sayan anahtar ("INDIS", "Indis" -> İNDİS)
+function foldI(s) { return trUp(s).replace(/İ/g, 'I'); }
+const FOLD = {}, XFOLD = {};   // katalog yüklendikten sonra doldurulur (aşağıda "Excel uyumu")
+// Excel'de olan ama Excello'nun hesaplamadığı fonksiyonlar: yalnız çeviri için İngilizce adı döndürür
+function lookupXl(name) {
+  const u = name.toUpperCase(); if (XL_EN2TR[u]) return u;
+  const t = trUp(name); if (XL_TR2EN[t]) return XL_TR2EN[t]; if (XL_TR2EN[u]) return XL_TR2EN[u];
+  return XFOLD[foldI(name)] || null;
+}
+// Kullanıcının yazdığı ad yalnız Türkçe mi (İngilizce bir fonksiyon adı değil)?
+function isTrOnlyName(name) {
+  const u = name.toUpperCase(); if (FN[u] || XL_EN2TR[u]) return false;
+  return !!(lookupFn(name) || lookupXl(name));
 }
 
 // ---------- Belirteçlere ayırma ----------
-const RE_ERR = /^#(DIV\/0!|VALUE!|REF!|NAME\?|N\/A|NUM!|NULL!|DÖNGÜ!)/i;
+const RE_ERR = /^#(DIV\/0!|VALUE!|REF!|NAME\?|N\/A|NUM!|NULL!|DÖNGÜ!|SPILL!|CALC!|GETTING_DATA|TAŞMA!|HESAPLA!|HESAP!|SAYI\/0!|SAYI!|DEĞER!|BAŞV!|AD\?|YOK|BOŞ!|VER[İI]_ALINIYOR)/i;
+// Türkçe Excel hata adları -> Excello/İngilizce kod (anahtarlar foldI ile)
+const ERR_IN = { '#YOK': '#N/A', '#DEĞER!': '#VALUE!', '#BAŞV!': '#REF!', '#SAYI/0!': '#DIV/0!', '#AD?': '#NAME?', '#SAYI!': '#NUM!', '#BOŞ!': '#NULL!', '#VERI_ALINIYOR': '#GETTING_DATA', '#SPILL!': '#TAŞMA!', '#CALC!': '#HESAP!', '#HESAPLA!': '#HESAP!' };
+const errCode = s => { const k = foldI(s); return ERR_IN[k] || k; };
 const RE_QSHEET = /^'((?:[^']|'')+)'!/;
 const RE_SHEET = /^([^\s!'"(),;:+\-*\/^&=<>%{}#$]+)!/;
 const RE_CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_(.])/;
@@ -55,10 +73,22 @@ const RE_COLS = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(.])/;
 const RE_ROWS = /^(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_(.])/;
 const RE_ID = /^[A-Za-zÇĞİÖŞÜçğıöşü_\\][A-Za-z0-9ÇĞİÖŞÜçğıöşü_.]*/;
 
-function hasSemi(src) { let q = false; for (const ch of src) { if (ch === '"') q = !q; else if (!q && ch === ';') return true; } return false; }
+// Tırnak ve dizi sabiti ({...}) dışında ';' var mı? (Türkçe ayraç)
+function hasSemi(src) { let q = false, d = 0; for (const ch of src) { if (ch === '"') q = !q; else if (q) continue; else if (ch === '{') d++; else if (ch === '}') d = Math.max(0, d - 1); else if (!d && ch === ';') return true; } return false; }
+// Dizi sabitinin hangi dilde yazıldığı: TR Excel'de sütun ';' satır '\' ve ondalık ','; EN Excel'de sütun ',' satır ';'
+function braceTr(src) {
+  let q = false, d = 0;
+  for (const ch of src) { if (ch === '"') q = !q; else if (q) continue; else if (ch === '{') d++; else if (ch === '}') d = Math.max(0, d - 1); else if (d && ch === '\\') return true; }
+  const re = /("(?:[^"]|"")*")|([A-Za-zÇĞİÖŞÜçğıöşü_][A-Za-z0-9ÇĞİÖŞÜçğıöşü_.]*)\s*\(/g; let m;
+  while ((m = re.exec(src))) if (m[2] && isTrOnlyName(m[2].replace(/^(_xlfn\.|_xlws\.)+/i, ''))) return true;
+  return false;
+}
+const upName = s => /[^\x00-\x7f]/.test(s) ? trUp(s) : s.toUpperCase();
 
-function tokenize(src) {
-  const toks = []; let i = 0; const n = src.length; const semi = hasSemi(src); const stack = [];
+// lang === 'en': kaynak kesin İngilizce sözdizimidir (saklanan formül / dosya); sezgi kullanılmaz
+function tokenize(src, lang) {
+  const toks = []; let i = 0; const n = src.length; const en = lang === 'en'; const semi = !en && hasSemi(src); const stack = [];
+  const btr = !en && src.includes('{') && (semi || braceTr(src)); let depth = 0;
   while (i < n) {
     const ch = src[i]; const rest = src.slice(i); let m;
     if (/\s/.test(ch)) { i++; continue; }
@@ -67,7 +97,15 @@ function tokenize(src) {
       for (;;) { if (j >= n) throw new Error('Kapanmamış tırnak'); if (src[j] === '"') { if (src[j + 1] === '"') { s += '"'; j += 2; continue; } break; } s += src[j++]; }
       toks.push({ t: 'str', v: s }); i = j + 1; continue;
     }
-    if ((m = RE_ERR.exec(rest))) { toks.push({ t: 'err', v: m[0].toUpperCase() }); i += m[0].length; continue; }
+    if (ch === '{') { toks.push({ t: '{' }); stack.push(true); depth++; i++; continue; }
+    if (ch === '}') { if (!depth) throw new Error('Beklenmeyen karakter: }'); toks.push({ t: '}' }); stack.pop(); depth--; i++; continue; }
+    if (depth) {
+      if (ch === '\\') { toks.push({ t: 'arow' }); i++; continue; }
+      if (ch === ';') { toks.push({ t: btr ? 'acol' : 'arow' }); i++; continue; }
+      const pv = toks[toks.length - 1];
+      if (ch === ',' && (!btr || !/[0-9]/.test(src[i + 1] || '') || (pv && /^(num|str|bool|err)$/.test(pv.t)))) { toks.push({ t: 'acol' }); i++; continue; }
+    }
+    if ((m = RE_ERR.exec(rest))) { toks.push({ t: 'err', v: errCode(m[0]) }); i += m[0].length; continue; }
     let sheet = null, sl = 0;
     if ((m = RE_QSHEET.exec(rest))) { sheet = m[1].replace(/''/g, "'"); sl = m[0].length; }
     else if ((m = RE_SHEET.exec(rest))) { sheet = m[1]; sl = m[0].length; }
@@ -80,19 +118,23 @@ function tokenize(src) {
     if ((m = RE_ROWS.exec(r2))) { toks.push({ t: 'rows', sheet, ar1: !!m[1], r1: +m[2] - 1, ar2: !!m[3], r2: +m[4] - 1 }); i += sl + m[0].length; continue; }
     if (sheet) throw new Error('Geçersiz başvuru');
     if (/[0-9]/.test(ch) || ((ch === '.' || ch === ',') && /[0-9]/.test(src[i + 1] || ''))) {
-      m = semi ? /^(\d+(,\d*)?|,\d+)(e[+-]?\d+)?/i.exec(rest) : /^(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?/i.exec(rest);
+      m = (depth ? btr : semi) ? /^(\d+([.,]\d*)?|[.,]\d+)(e[+-]?\d+)?/i.exec(rest) : /^(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?/i.exec(rest);
       if (m) {
         let txt = m[0].replace(',', '.'); let len = m[0].length;
-        if (!semi && !m[2] && !m[3] && !stack.some(x => x) && src[i + len] === ',' && /\d/.test(src[i + len + 1] || '')) {
+        if (!en && !semi && !m[2] && !m[3] && !stack.some(x => x) && src[i + len] === ',' && /\d/.test(src[i + len + 1] || '')) {
           const m2 = /^,(\d+)/.exec(src.slice(i + len)); txt += '.' + m2[1]; len += m2[0].length;
         }
         toks.push({ t: 'num', v: txt }); i += len; continue;
       }
     }
     if ((m = RE_ID.exec(rest))) {
-      const name = m[0]; i += name.length;
+      let name = m[0]; i += name.length;
       let k = i; while (k < n && src[k] === ' ') k++;
-      if (src[k] === '(') { const en = lookupFn(name); toks.push({ t: 'func', v: en || name.toUpperCase(), known: !!en }); continue; }
+      if (src[k] === '(') {
+        name = name.replace(/^(_xlfn\.|_xlws\.|_xludf\.)+/i, '');   // Excel dosyasındaki önekler
+        const fe = lookupFn(name); toks.push({ t: 'func', v: fe || lookupXl(name) || upName(name), known: !!fe }); continue;
+      }
+      name = name.replace(/^_xlpm\./i, '');   // LET/LAMBDA parametreleri
       const u = trUp(name);
       if (u === 'TRUE' || u === 'DOĞRU' || name.toUpperCase() === 'TRUE') { toks.push({ t: 'bool', v: true }); continue; }
       if (u === 'FALSE' || u === 'YANLIŞ' || name.toUpperCase() === 'FALSE') { toks.push({ t: 'bool', v: false }); continue; }
@@ -118,23 +160,48 @@ function refText(t) {
   return '#REF!';
 }
 
+// Excel dosyasında sayfa adı: düz ASCII ad ve hücre/R1C1 başvurusuna benzemiyorsa tırnaksız, yoksa tırnaklı (tırnak her zaman geçerlidir)
+function quoteSheetFile(n) {
+  return /^[A-Za-z_][A-Za-z0-9_.]*$/.test(n) && !/^[A-Za-z]{1,3}\d+$/.test(n) && !/^(R\d*C?\d*|C\d*)$/i.test(n) && !/^(TRUE|FALSE)$/i.test(n) ? n : "'" + n.replace(/'/g, "''") + "'";
+}
+function trFnName(en) { return FN[en] ? FN[en].tr : (XL_EN2TR[en] || en); }
+
+// lang: 'en' (saklama), 'tr' (görüntüleme), 'file' (xlsx içindeki <f>; _xlfn. önekleri ile)
 function serialize(toks, lang) {
-  const tr = lang === 'tr'; let out = '';
-  for (const t of toks) {
+  const tr = lang === 'tr', file = lang === 'file'; let out = '';
+  // Türkçe görüntü yeniden girildiğinde aynı formüle dönmeli: ';' ayracı ya da yalnız Türkçe bir ad yoksa
+  // fonksiyon içindeki ondalıklar '.', dizi sabitleri İngilizce yazılır (aksi halde "1,5" iki bağımsız değişken sanılır)
+  let numSafe = true, trSafe = true;
+  if (tr) { numSafe = toks.some(t => t.t === 'sep'); trSafe = numSafe || toks.some(t => t.t === 'arow') || toks.some(t => t.t === 'func' && trFnName(t.v) !== t.v && isTrOnlyName(trFnName(t.v))); }
+  const lam = file && toks.some(t => t.t === 'func' && (t.v === 'LET' || t.v === 'LAMBDA'));
+  const stack = []; let depth = 0;
+  for (let ti = 0; ti < toks.length; ti++) {
+    const t = toks[ti];
     switch (t.t) {
-      case 'num': out += tr ? t.v.replace('.', ',') : t.v; break;
+      case 'num': {
+        if (file) { out += String(Number(t.v)).toUpperCase(); break; }
+        const comma = tr && (depth ? trSafe : (numSafe || !stack.some(x => x)));
+        out += comma ? t.v.replace('.', ',') : t.v; break;
+      }
       case 'str': out += '"' + t.v.replace(/"/g, '""') + '"'; break;
       case 'bool': out += tr ? (t.v ? 'DOĞRU' : 'YANLIŞ') : (t.v ? 'TRUE' : 'FALSE'); break;
-      case 'err': out += t.v; break;
-      case 'ref': case 'cols': case 'rows': out += refText(t); break;
-      case 'func': out += (tr && FN[t.v] ? FN[t.v].tr : t.v); break;
-      case 'name': out += t.v; break;
+      case 'err': out += file ? (XL_ERR_OUT[t.v] || '#N/A') : t.v; break;
+      case 'ref': case 'cols': case 'rows':
+        if (file && t.sheet != null) { const u = Object.assign({}, t, { sheet: null }); out += quoteSheetFile(t.sheet) + '!' + refText(u); }
+        else out += refText(t);
+        break;
+      case 'func': out += tr ? trFnName(t.v) : file ? fileFnName(t.v) : t.v; break;
+      case 'name': out += (lam ? '_xlpm.' : '') + t.v; break;
       case 'op': out += t.v; break;
-      case '(': out += '('; break;
-      case ')': out += ')'; break;
+      case '(': stack.push(ti > 0 && toks[ti - 1].t === 'func'); out += '('; break;
+      case ')': stack.pop(); out += ')'; break;
       case 'sep': out += tr ? ';' : ','; break;
       case ':': out += ':'; break;
       case 'refErr': out += '#REF!'; break;
+      case '{': depth++; out += '{'; break;
+      case '}': depth--; out += '}'; break;
+      case 'acol': out += tr && trSafe ? ';' : ','; break;
+      case 'arow': out += tr && trSafe ? '\\' : ';'; break;
     }
   }
   return out;
@@ -142,6 +209,25 @@ function serialize(toks, lang) {
 
 // Görüntüleme: İngilizce saklanan formül -> Türkçe
 function toDisplay(f) { try { return serialize(tokenize(f), 'tr'); } catch (e) { return f; } }
+function describeFormula(f) {
+  const formula = toDisplay(f);
+  let ast;
+  try { ast = parse(f); } catch (e) { return 'Formül açıklanamadı: ' + (e.message || e); }
+  if (ast.k === 'call') { const defn = FN[ast.name]; if (defn) return defn.tr + ': ' + defn.desc; }
+  if (ast.k === 'bin') {
+    const label = node => {
+      if (node.k === 'ref') return (node.sheet ? quoteSheet(node.sheet) + '!' : '') + addr(node.r, node.c);
+      if (node.k === 'rng') return (node.sheet ? quoteSheet(node.sheet) + '!' : '') + addr(node.r1, node.c1) + ':' + addr(node.r2, node.c2);
+      if (node.k === 'num') return String(node.v);
+      if (node.k === 'str') return '“' + node.v + '”';
+      if (node.k === 'call' && FN[node.name]) return FN[node.name].tr + ' sonucu';
+      return 'ara işlem sonucu';
+    };
+    const verbs = { '+': 'toplar', '-': 'çıkarır', '*': 'çarpar', '/': 'böler', '^': 'kuvvetini hesaplar', '&': 'metin olarak birleştirir', '=': 'eşitliğini karşılaştırır', '<>': 'eşit olmadığını karşılaştırır', '>': 'büyüklüğünü karşılaştırır', '<': 'küçüklüğünü karşılaştırır', '>=': 'en az olup olmadığını karşılaştırır', '<=': 'en çok olup olmadığını karşılaştırır' };
+    if (verbs[ast.op]) return label(ast.a) + ' ile ' + label(ast.b) + ' değerlerini ' + verbs[ast.op] + '.';
+  }
+  return 'Formül: ' + formula;
+}
 // Kayıt: kullanıcı girdisi (TR/EN) -> İngilizce
 function toStore(f) { return serialize(tokenize(f), 'en'); }
 
@@ -239,6 +325,28 @@ function parse(src) {
       case 'cols': return { k: 'rng', sheet: t.sheet, r1: 0, c1: Math.min(t.c1, t.c2), r2: MAXR - 1, c2: Math.max(t.c1, t.c2), whole: 1 };
       case 'rows': return { k: 'rng', sheet: t.sheet, r1: Math.min(t.r1, t.r2), c1: 0, r2: Math.max(t.r1, t.r2), c2: MAXC - 1, whole: 1 };
       case 'name': return { k: 'v', v: NAME };
+      case '{': {   // dizi sabiti: {1,2;3,4}
+        const rows = [[]];
+        for (;;) {
+          let tk = next(), sign = 0;
+          while (tk && tk.t === 'op' && (tk.v === '-' || tk.v === '+')) { sign = (sign || 1) * (tk.v === '-' ? -1 : 1); tk = next(); }
+          if (!tk) throw new Error('Dizi kapanmadı');
+          let v;
+          if (tk.t === 'num') v = (sign || 1) * parseFloat(tk.v);
+          else if (sign) throw new Error('Dizide geçersiz öğe');
+          else if (tk.t === 'str' || tk.t === 'bool') v = tk.v;
+          else if (tk.t === 'err') v = E(tk.v);
+          else throw new Error('Dizide geçersiz öğe');
+          rows[rows.length - 1].push(v);
+          const s = next();
+          if (!s) throw new Error('Dizi kapanmadı');
+          if (s.t === '}') break;
+          if (s.t === 'arow') rows.push([]);
+          else if (s.t !== 'acol') throw new Error('Dizi ayracı bekleniyor');
+        }
+        if (rows.some(r => r.length !== rows[0].length)) throw new Error('Dizi satırlarının uzunluğu farklı');
+        return { k: 'v', v: new Arr(rows) };
+      }
       case '(': { const e = expr(0); if (!peek() || peek().t !== ')') throw new Error('Parantez eksik'); next(); return e; }
       case 'func': {
         if (!peek() || peek().t !== '(') throw new Error('Parantez eksik'); next();
@@ -455,13 +563,40 @@ function nums(args, opt) {
       for (const v of a.each()) {
         if (isErr(v)) throw v;
         if (typeof v === 'number') out.push(v);
-        else if (opt && opt.a && v != null) out.push(typeof v === 'boolean' ? (v ? 1 : 0) : 0);
+        else if (opt && opt.a && v != null) {
+          // dizi sabiti/dizi sonucunda (başvuru değil) Excel: ORTALAMAA metni 0 sayar, mantıksalı atlar; MAKA/MİNA ikisini de atlar
+          if (a instanceof Arr) { if (opt.a === 'avg' && typeof v === 'string') out.push(0); }
+          else out.push(typeof v === 'boolean' ? (v ? 1 : 0) : 0);
+        }
       }
     } else {
       if (a == null) continue;
       if (isErr(a)) throw a;
       const n = toNum(a); if (isErr(n)) throw n; out.push(n);
     }
+  }
+  return out;
+}
+// OBEB/OKEK: Excel her değeri (başvurudaki dahil) sayıya çevirir: boş hücre atlanır, "5" 5, metin/"" ve mantıksal #DEĞER!, negatif #SAYI!, hiç sayı yoksa #DEĞER!
+function intNums(args) {
+  const out = [];
+  for (const a of args) for (const v of (isRng(a) ? a.list() : [a])) {
+    if (isErr(v)) throw v;
+    if (v == null) continue;
+    if (typeof v === 'boolean' || v === '') throw VAL;
+    const n = toNum(v); if (isErr(n)) throw n; if (n < 0) throw NUM; out.push(Math.floor(n));
+  }
+  if (!out.length) throw VAL;
+  return out;
+}
+// ENÇOK_OLAN: doğrudan yazılan, sayıya çevrilemeyen metin atlanır; tek boş hücre başvurusu #DEĞER! (Excel'le denendi)
+function modeNums(args) {
+  const out = [];
+  for (const a of args) {
+    if (a instanceof Range && a.h * a.w === 1 && a.get(0, 0) == null) throw VAL;
+    if (isRng(a)) { for (const v of a.each()) { if (isErr(v)) throw v; if (typeof v === 'number') out.push(v); } continue; }
+    if (a == null) continue; if (isErr(a)) throw a;
+    const n = toNum(a); if (!isErr(n)) out.push(n);
   }
   return out;
 }
@@ -536,7 +671,7 @@ def('SUMIF', 'ETOPLA', M, 'Koşula uyan hücreleri toplar.', [A('Aranan alan', '
 def('SUMIFS', 'ÇOKETOPLA', M, 'Birden çok koşula uyanları toplar.', [A('Toplam alanı', 'Toplanacak hücreler', 'range'), A('Ölçüt alanı', '', 'range'), A('Ölçüt', '', 'crit'), A('Ek ölçüt…', '', 'any', { many: true, pair: true, o: 1, pairT: ['range', 'crit'], pairL: ['Ölçüt alanı', 'Ölçüt'] })],
   (s, ...p) => { const m = multiMask(p); const l = asRange(s).list(); let t = 0; l.forEach((v, i) => { if (m[i] && typeof v === 'number') t += v; }); return t; });
 def('SUMPRODUCT', 'TOPLA.ÇARPIM', M, 'Aralıkları çarpıp toplar.', [A('Dizi', 'Aynı boyutlu alanlar', 'range', many)],
-  (...a) => { const ls = a.map(x => asRange(x).list()); const n = ls[0].length; if (ls.some(l => l.length !== n)) throw VAL; let t = 0; for (let i = 0; i < n; i++) { let p = 1; for (const l of ls) { const v = l[i]; if (isErr(v)) throw v; p *= typeof v === 'number' ? v : 0; } t += p; } return t; });
+  (...a) => { if (a.some(x => x instanceof Range && x.h * x.w === 1 && x.get(0, 0) == null)) throw VAL; const ls = a.map(x => asRange(x).list()); const n = ls[0].length; if (ls.some(l => l.length !== n)) throw VAL; let t = 0; for (let i = 0; i < n; i++) { let p = 1; for (const l of ls) { const v = l[i]; if (isErr(v)) throw v; p *= typeof v === 'number' ? v : 0; } t += p; } return t; });
 def('PRODUCT', 'ÇARPIM', M, 'Sayıları çarpar.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); return n.length ? n.reduce((p, x) => p * x, 1) : 0; });
 def('ROUND', 'YUVARLA', M, 'Sayıyı belirtilen basamağa yuvarlar.', [A('Sayı', '', 'num'), A('Basamak', 'Virgülden sonra kaç hane', 'num', { def: '2' })], (x, d) => round(N(x), N(opt(d, 0))), { pop: 1 });
 def('ROUNDUP', 'YUKARIYUVARLA', M, 'Yukarı yuvarlar.', [A('Sayı', '', 'num'), A('Basamak', '', 'num', { def: '0' })], (x, d) => { x = N(x); const f = Math.pow(10, N(opt(d, 0))); return Math.sign(x) * Math.ceil(+(Math.abs(x) * f).toPrecision(15)) / f; });
@@ -562,8 +697,8 @@ def('SIGN', 'İŞARET', M, 'Sayının işareti (1, 0, -1).', [A('Sayı', '', 'nu
 def('EVEN', 'ÇİFT', M, 'En yakın çift sayıya yuvarlar.', [A('Sayı', '', 'num')], x => { x = N(x); const s = Math.sign(x) || 1; let v = Math.ceil(Math.abs(x)); if (v % 2) v++; return s * v; });
 def('ODD', 'TEK', M, 'En yakın tek sayıya yuvarlar.', [A('Sayı', '', 'num')], x => { x = N(x); const s = Math.sign(x) || 1; let v = Math.ceil(Math.abs(x)); if (v % 2 === 0) v++; return s * v; });
 def('FACT', 'ÇARPINIM', M, 'Faktöriyel.', [A('Sayı', '', 'num')], x => { x = Math.floor(N(x)); if (x < 0) throw NUM; let r = 1; for (let i = 2; i <= x; i++) r *= i; return r; });
-def('GCD', 'OBEB', M, 'En büyük ortak bölen.', [A('Sayılar', '', 'range', many)], (...a) => nums(a).map(Math.floor).reduce((x, y) => { while (y) [x, y] = [y, x % y]; return x; }));
-def('LCM', 'OKEK', M, 'En küçük ortak kat.', [A('Sayılar', '', 'range', many)], (...a) => nums(a).map(Math.floor).reduce((x, y) => { let g = x, h = y; while (h) [g, h] = [h, g % h]; return x * y / g; }));
+def('GCD', 'OBEB', M, 'En büyük ortak bölen.', [A('Sayılar', '', 'range', many)], (...a) => intNums(a).reduce((x, y) => { while (y) [x, y] = [y, x % y]; return x; }));
+def('LCM', 'OKEK', M, 'En küçük ortak kat.', [A('Sayılar', '', 'range', many)], (...a) => intNums(a).reduce((x, y) => { let g = x, h = y; while (h) [g, h] = [h, g % h]; return x * y / g; }));
 def('SIN', 'SİN', M, 'Sinüs (radyan).', [A('Açı', '', 'num')], x => Math.sin(N(x)));
 def('COS', 'COS', M, 'Kosinüs (radyan).', [A('Açı', '', 'num')], x => Math.cos(N(x)));
 def('TAN', 'TAN', M, 'Tanjant (radyan).', [A('Açı', '', 'num')], x => Math.tan(N(x)));
@@ -581,7 +716,7 @@ def('AVERAGEIF', 'EĞERORTALAMA', ST, 'Koşula uyanların ortalaması.', [A('Ara
 def('AVERAGEIFS', 'ÇOKEĞERORTALAMA', ST, 'Çok koşullu ortalama.', [A('Ortalama alanı', '', 'range'), A('Ölçüt alanı', '', 'range'), A('Ölçüt', '', 'crit'), A('Ek ölçüt…', '', 'any', { many: true, pair: true, o: 1, pairT: ['range', 'crit'], pairL: ['Ölçüt alanı', 'Ölçüt'] })],
   (s, ...p) => { const m = multiMask(p); const l = asRange(s).list(); let t = 0, k = 0; l.forEach((v, i) => { if (m[i] && typeof v === 'number') { t += v; k++; } }); if (!k) throw DIV0; return t / k; });
 def('COUNT', 'BAĞ_DEĞ_SAY', ST, 'Sayı içeren hücreleri sayar.', [A('Alanlar', '', 'range', many)], (...a) => { let k = 0; for (const x of a) { if (isRng(x)) { for (const v of x.each()) if (typeof v === 'number') k++; } else if (x != null && !isErr(toNum(x))) k++; } return k; }, { errOk: 1, pop: 1 });
-def('COUNTA', 'BAĞ_DEĞ_DOLU_SAY', ST, 'Dolu hücreleri sayar.', [A('Alanlar', '', 'range', many)], (...a) => flat(a).filter(v => v != null && v !== '').length, { errOk: 1, pop: 1 });
+def('COUNTA', 'BAĞ_DEĞ_DOLU_SAY', ST, 'Dolu hücreleri sayar.', [A('Alanlar', '', 'range', many)], (...a) => flat(a).filter(v => v != null).length, { errOk: 1, pop: 1 });   // Excel: formülden gelen "" de dolu sayılır
 def('COUNTBLANK', 'BOŞLUKSAY', ST, 'Boş hücreleri sayar.', [A('Alan', '', 'range')], r => asRange(r).list().filter(v => v == null || v === '').length);
 def('COUNTIF', 'EĞERSAY', ST, 'Koşula uyan hücreleri sayar.', [A('Alan', '', 'range'), A('Koşul', 'Ör: >50, Evet, <>""', 'crit')], (r, c) => { const f = crit(c); return asRange(r).list().filter(v => f(v)).length; }, { pop: 1 });
 def('COUNTIFS', 'ÇOKEĞERSAY', ST, 'Birden çok koşula uyanları sayar.', [A('Ölçüt alanı', '', 'range'), A('Ölçüt', '', 'crit'), A('Ek ölçüt…', '', 'any', { many: true, pair: true, o: 1, pairT: ['range', 'crit'], pairL: ['Ölçüt alanı', 'Ölçüt'] })], (...p) => multiMask(p).filter(Boolean).length);
@@ -592,7 +727,7 @@ def('MAXIFS', 'ÇOKEĞERMAK', ST, 'Koşula uyanların en büyüğü.', [A('Mak a
 def('MINIFS', 'ÇOKEĞERMİN', ST, 'Koşula uyanların en küçüğü.', [A('Min alanı', '', 'range'), A('Ölçüt alanı', '', 'range'), A('Ölçüt', '', 'crit'), A('Ek ölçüt…', '', 'any', { many: true, pair: true, o: 1, pairT: ['range', 'crit'], pairL: ['Ölçüt alanı', 'Ölçüt'] })],
   (s, ...p) => { const m = multiMask(p); const v = asRange(s).list().filter((x, i) => m[i] && typeof x === 'number'); return v.length ? Math.min(...v) : 0; });
 def('MEDIAN', 'ORTANCA', ST, 'Ortanca değer.', [A('Sayılar', '', 'range', many)], (...a) => { const s = sortedNums(a); if (!s.length) throw NUM; const h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; });
-def('MODE', 'ENÇOK_OLAN', ST, 'En sık tekrar eden değer.', [A('Sayılar', '', 'range', many)], (...a) => { const c = new Map(); let best = null, bc = 1; for (const x of nums(a)) { const k = (c.get(x) || 0) + 1; c.set(x, k); if (k > bc) { bc = k; best = x; } } if (best == null) throw NA; return best; });
+def('MODE', 'ENÇOK_OLAN', ST, 'En sık tekrar eden değer.', [A('Sayılar', '', 'range', many)], (...a) => { const c = new Map(); let best = null, bc = 1; for (const x of modeNums(a)) { const k = (c.get(x) || 0) + 1; c.set(x, k); if (k > bc) { bc = k; best = x; } } if (best == null) throw NA; return best; });
 def('STDEV', 'STDSAPMA', ST, 'Standart sapma (örneklem).', [A('Sayılar', '', 'range', many)], (...a) => Math.sqrt(variance(nums(a), false)));
 def('STDEVP', 'STDSAPMAS', ST, 'Standart sapma (popülasyon).', [A('Sayılar', '', 'range', many)], (...a) => Math.sqrt(variance(nums(a), true)));
 def('VAR', 'VAR', ST, 'Varyans (örneklem).', [A('Sayılar', '', 'range', many)], (...a) => variance(nums(a), false));
@@ -724,23 +859,23 @@ def('COMBIN', 'KOMBİNASYON', M, 'Kaç farklı grup seçilebilir (sırasız).', 
 def('PERMUT', 'PERMÜTASYON', M, 'Kaç farklı sıralama yapılabilir.', [A('Toplam', '', 'num'), A('Seçilen', '', 'num')], (n, k) => { n = Math.floor(N(n)); k = Math.floor(N(k)); if (k < 0 || n < k) throw NUM; let r = 1; for (let i = 0; i < k; i++) r *= n - i; return r; });
 def('ROMAN', 'ROMEN', M, 'Sayıyı Romen rakamına çevirir.', [A('Sayı', '', 'num')], x => { x = Math.floor(N(x)); if (x < 0 || x > 3999) throw VAL; const m = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]; let s = ''; for (const [v, t] of m) while (x >= v) { s += t; x -= v; } return s; });
 def('ARABIC', 'ARAP', M, 'Romen rakamını sayıya çevirir.', [A('Romen rakamı', '', 'text')], s => { s = S(s).toUpperCase().trim(); const v = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 }; let t = 0; for (let i = 0; i < s.length; i++) { const a = v[s[i]], b = v[s[i + 1]] || 0; if (!a) throw VAL; t += a < b ? -a : a; } return t; });
-def('DEC2BIN', 'ONDALIKTANİKİLİYE', M, 'Ondalık sayıyı ikiliye çevirir.', [A('Sayı', '', 'num')], x => Math.floor(N(x)).toString(2));
-def('BIN2DEC', 'İKİLİKTENONDALIĞA', M, 'İkili sayıyı ondalığa çevirir.', [A('İkili sayı', '', 'text')], s => { const n = parseInt(S(s), 2); if (isNaN(n)) throw NUM; return n; });
-def('DEC2HEX', 'ONDALIKTANONALTILIYA', M, 'Ondalık sayıyı onaltılığa çevirir.', [A('Sayı', '', 'num')], x => Math.floor(N(x)).toString(16).toUpperCase());
-def('HEX2DEC', 'ONALTILIKTANONDALIĞA', M, 'Onaltılık sayıyı ondalığa çevirir.', [A('Onaltılık sayı', '', 'text')], s => { const n = parseInt(S(s), 16); if (isNaN(n)) throw NUM; return n; });
+def('DEC2BIN', 'DEC2BIN', M, 'Ondalık sayıyı ikiliye çevirir.', [A('Sayı', '', 'num')], x => Math.floor(N(x)).toString(2));
+def('BIN2DEC', 'BIN2DEC', M, 'İkili sayıyı ondalığa çevirir.', [A('İkili sayı', '', 'text')], s => { const n = parseInt(S(s), 2); if (isNaN(n)) throw NUM; return n; });
+def('DEC2HEX', 'DEC2HEX', M, 'Ondalık sayıyı onaltılığa çevirir.', [A('Sayı', '', 'num')], x => Math.floor(N(x)).toString(16).toUpperCase());
+def('HEX2DEC', 'HEX2DEC', M, 'Onaltılık sayıyı ondalığa çevirir.', [A('Onaltılık sayı', '', 'text')], s => { const n = parseInt(S(s), 16); if (isNaN(n)) throw NUM; return n; });
 def('ASIN', 'ASİN', M, 'Ark sinüs.', [A('Sayı', '', 'num')], x => Math.asin(N(x)));
 def('ACOS', 'ACOS', M, 'Ark kosinüs.', [A('Sayı', '', 'num')], x => Math.acos(N(x)));
 def('ATAN', 'ATAN', M, 'Ark tanjant.', [A('Sayı', '', 'num')], x => Math.atan(N(x)));
 def('ATAN2', 'ATAN2', M, 'x, y koordinatının açısı.', [A('x', '', 'num'), A('y', '', 'num')], (x, y) => Math.atan2(N(y), N(x)));
 alias('CEILING.MATH', 'TAVANAYUVARLA.MATEMATİK', 'CEILING');
 alias('FLOOR.MATH', 'TABANAYUVARLA.MATEMATİK', 'FLOOR');
-def('RANDARRAY', 'RASTGELEDİZİ', M, 'Rastgele sayılardan oluşan bir tablo üretir.', [A('Satır', '', 'num', { def: '5' }), A('Sütun', '', 'num', { o: 1 }), A('En az', '', 'num', { o: 1 }), A('En çok', '', 'num', { o: 1 }), A('Tam sayı', '', 'bool', { o: 1 })],
+def('RANDARRAY', 'RASGDİZİ', M, 'Rastgele sayılardan oluşan bir tablo üretir.', [A('Satır', '', 'num', { def: '5' }), A('Sütun', '', 'num', { o: 1 }), A('En az', '', 'num', { o: 1 }), A('En çok', '', 'num', { o: 1 }), A('Tam sayı', '', 'bool', { o: 1 })],
   (r, c, lo, hi, w) => { r = N(opt(r, 1)); c = N(opt(c, 1)); lo = N(opt(lo, 0)); hi = N(opt(hi, 1)); const whole = w != null && B(w); const g = []; for (let i = 0; i < r; i++) { const row = []; for (let j = 0; j < c; j++) row.push(whole ? lo + Math.floor(Math.random() * (hi - lo + 1)) : lo + Math.random() * (hi - lo)); g.push(row); } return toArr(g); }, { vol: 1 });
 
 // İstatistik
-def('AVERAGEA', 'ORTALAMAA', ST, 'Metin ve mantıksal değerleri de sayarak ortalama.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 1 }); if (!n.length) throw DIV0; return mean(n); });
-def('MAXA', 'MAKA', ST, 'Metinleri 0 sayarak en büyük.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 1 }); return n.length ? Math.max(...n) : 0; });
-def('MINA', 'MİNA', ST, 'Metinleri 0 sayarak en küçük.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 1 }); return n.length ? Math.min(...n) : 0; });
+def('AVERAGEA', 'ORTALAMAA', ST, 'Metin ve mantıksal değerleri de sayarak ortalama.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 'avg' }); if (!n.length) throw DIV0; return mean(n); });
+def('MAXA', 'MAKA', ST, 'Metinleri 0 sayarak en büyük.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 'mm' }); return n.length ? Math.max(...n) : 0; });
+def('MINA', 'MİNA', ST, 'Metinleri 0 sayarak en küçük.', [A('Değerler', '', 'range', many)], (...a) => { const n = nums(a, { a: 'mm' }); return n.length ? Math.min(...n) : 0; });
 alias('STDEV.S', 'STDSAPMA.S', 'STDEV'); alias('STDEV.P', 'STDSAPMA.P', 'STDEVP'); alias('VAR.S', 'VAR.S', 'VAR'); alias('VAR.P', 'VAR.P', 'VARP');
 alias('MODE.SNGL', 'ENÇOK_OLAN.TEK', 'MODE'); alias('RANK.EQ', 'RANK.EŞİT', 'RANK');
 alias('PERCENTILE.INC', 'YÜZDEBİRLİK.DHL', 'PERCENTILE'); alias('QUARTILE.INC', 'DÖRTTEBİRLİK.DHL', 'QUARTILE');
@@ -749,9 +884,9 @@ def('RANK.AVG', 'RANK.ORT', ST, 'Sıra (eşitlerde ortalama sıra).', [A('Sayı'
 def('PERCENTRANK', 'YÜZDERANK', ST, 'Değerin yüzde kaçlık dilimde olduğu.', [A('Liste', '', 'range'), A('Değer', '', 'num')], (r, x) => { const s = sortedNums([r]); x = N(x); if (!s.length || x < s[0] || x > s[s.length - 1]) throw NA; const below = s.filter(v => v < x).length; return Math.floor(below / (s.length - 1) * 1000) / 1000; }, { fmt: '0.0%' });
 def('TRIMMEAN', 'KIRPORTALAMA', ST, 'En uç değerleri atarak ortalama.', [A('Liste', '', 'range'), A('Atılacak oran', 'Ör: 0,2 = %20', 'num')], (r, p) => { const s = sortedNums([r]); const k = Math.floor(s.length * N(p) / 2); const t = s.slice(k, s.length - k); if (!t.length) throw NUM; return mean(t); });
 def('GEOMEAN', 'GEOORT', ST, 'Geometrik ortalama (büyüme oranları için).', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); if (!n.length || n.some(x => x <= 0)) throw NUM; return Math.exp(n.reduce((s, x) => s + Math.log(x), 0) / n.length); });
-def('HARMEAN', 'HARORT', ST, 'Harmonik ortalama.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); if (!n.length || n.some(x => x <= 0)) throw NUM; return n.length / n.reduce((s, x) => s + 1 / x, 0); });
+def('HARMEAN', 'HARORT', ST, 'Harmonik ortalama.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); if (!n.length) throw NA; if (n.some(x => x <= 0)) throw NUM; return n.length / n.reduce((s, x) => s + 1 / x, 0); });
 def('AVEDEV', 'ORTSAP', ST, 'Ortalamadan ortalama sapma.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); const m = mean(n); return n.reduce((s, x) => s + Math.abs(x - m), 0) / n.length; });
-def('DEVSQ', 'SAPKARE', ST, 'Sapmaların kareleri toplamı.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); const m = mean(n); return n.reduce((s, x) => s + (x - m) ** 2, 0); });
+def('DEVSQ', 'SAPKARE', ST, 'Sapmaların kareleri toplamı.', [A('Sayılar', '', 'range', many)], (...a) => { const n = nums(a); if (!n.length) throw NUM; const m = mean(n); return n.reduce((s, x) => s + (x - m) ** 2, 0); });
 function pairs(ya, xa) { const y = asRange(ya).list(), x = asRange(xa).list(); if (y.length !== x.length) throw NA; const p = []; y.forEach((v, i) => { if (typeof v === 'number' && typeof x[i] === 'number') p.push([x[i], v]); }); if (p.length < 2) throw DIV0; const mx = mean(p.map(q => q[0])), my = mean(p.map(q => q[1])); let sxy = 0, sxx = 0, syy = 0; p.forEach(([u, v]) => { sxy += (u - mx) * (v - my); sxx += (u - mx) ** 2; syy += (v - my) ** 2; }); if (!sxx) throw DIV0; return { mx, my, sxy, sxx, syy, b: sxy / sxx }; }
 def('SLOPE', 'EĞİM', ST, 'Doğrusal eğilimin eğimi.', [A('Y değerleri', '', 'range'), A('X değerleri', '', 'range')], (y, x) => pairs(y, x).b);
 def('INTERCEPT', 'KESMENOKTASI', ST, 'Doğrunun Y eksenini kestiği nokta.', [A('Y değerleri', '', 'range'), A('X değerleri', '', 'range')], (y, x) => { const p = pairs(y, x); return p.my - p.b * p.mx; });
@@ -851,7 +986,7 @@ def('CUMIPMT', 'TOPÖDENENFAİZ', F, 'İki taksit arası ödenen toplam faiz.', 
 def('CUMPRINC', 'TOPANAPARA', F, 'İki taksit arası ödenen toplam anapara.', [A('Faiz', '', 'num'), A('Taksit sayısı', '', 'num'), A('Kredi tutarı', '', 'num'), A('İlk taksit', '', 'num'), A('Son taksit', '', 'num'), A('Tür', '', 'num')],
   (r, n, pv, a, b, t) => { r = N(r); n = N(n); pv = N(pv); t = N(t); let s = 0; for (let k = N(a); k <= N(b); k++) s += pmtF(r, n, pv, 0, t) - ipmtF(r, k, n, pv, 0, t); return s; }, { fmt: '#,##0.00' });
 def('SLN', 'DA', F, 'Doğrusal amortisman (yıllık).', [A('Maliyet', '', 'num'), A('Hurda değeri', '', 'num'), A('Ömür (yıl)', '', 'num')], (c, s, l) => { l = N(l); if (!l) throw DIV0; return (N(c) - N(s)) / l; }, { fmt: '#,##0.00' });
-def('DDB', 'ÇAFA', F, 'Azalan bakiyeler amortismanı.', [A('Maliyet', '', 'num'), A('Hurda değeri', '', 'num'), A('Ömür', '', 'num'), A('Dönem', '', 'num'), A('Oran', '', 'num', { o: 1 })], (c, s, l, p, f) => { c = N(c); s = N(s); l = N(l); p = N(p); f = N(opt(f, 2)); let acc = 0, d = 0; for (let i = 1; i <= p; i++) { d = Math.min((c - acc) * f / l, Math.max(0, c - s - acc)); acc += d; } return d; }, { fmt: '#,##0.00' });
+def('DDB', 'ÇİFTAZALANBAKİYE', F, 'Azalan bakiyeler amortismanı.', [A('Maliyet', '', 'num'), A('Hurda değeri', '', 'num'), A('Ömür', '', 'num'), A('Dönem', '', 'num'), A('Oran', '', 'num', { o: 1 })], (c, s, l, p, f) => { c = N(c); s = N(s); l = N(l); p = N(p); f = N(opt(f, 2)); let acc = 0, d = 0; for (let i = 1; i <= p; i++) { d = Math.min((c - acc) * f / l, Math.max(0, c - s - acc)); acc += d; } return d; }, { fmt: '#,##0.00' });
 def('EFFECT', 'ETKİN', F, 'Yıllık efektif faiz.', [A('Nominal faiz', '', 'num'), A('Yılda kaç dönem', '', 'num')], (n, p) => { p = Math.floor(N(p)); return Math.pow(1 + N(n) / p, p) - 1; }, { fmt: '0.00%' });
 def('NOMINAL', 'NOMİNAL', F, 'Yıllık nominal faiz.', [A('Efektif faiz', '', 'num'), A('Yılda kaç dönem', '', 'num')], (e, p) => { p = Math.floor(N(p)); return p * (Math.pow(1 + N(e), 1 / p) - 1); }, { fmt: '0.00%' });
 def('XNPV', 'ANBD', F, 'Tarihli nakit akışlarının net bugünkü değeri.', [A('Oran', '', 'num'), A('Nakit akışları', '', 'range'), A('Tarihler', '', 'range')], (r, v, d) => { r = N(r); const vs = nums([v]), ds = nums([d]); if (vs.length !== ds.length) throw NUM; return vs.reduce((s, x, i) => s + x / Math.pow(1 + r, (ds[i] - ds[0]) / 365), 0); });
@@ -863,6 +998,127 @@ def('MIRR', 'D_İÇ_VERİM_ORANI', F, 'Değiştirilmiş iç verim oranı.', [A('
 // ölçütü liste olan EĞERSAY/ETOPLA/EĞERORTALAMA her öğe için ayrı hesaplar (özet tablolar için)
 ['SUMIF', 'COUNTIF', 'AVERAGEIF'].forEach(n => { const f = FN[n].fn; FN[n].fn = (r, c, s2) => isRng(c) && c.h * c.w > 1 ? new Arr(c.grid().map(row => row.map(x => { try { return f(r, x, s2); } catch (e) { return isErr(e) ? e : VAL; } }))) : f(r, c, s2); });
 ['MAXIFS', 'MINIFS'].forEach(n => { const f = FN[n].fn; FN[n].fn = (v, g, c, ...rest) => isRng(c) && c.h * c.w > 1 ? new Arr(c.grid().map(row => row.map(x => { try { return f(v, g, x, ...rest); } catch (e) { return isErr(e) ? e : VAL; } }))) : f(v, g, c, ...rest); });
+
+// Toplayıcılar: tek hücre BAŞVURUSU aralık gibi işlenir (Excel kuralı: başvurudaki metin/mantıksal/boş yok sayılır, hata yayılır;
+// yalnız doğrudan yazılan "5" / DOĞRU sayılır, "abc" #DEĞER! verir). Gerçek Excel'le karşılaştırma: tests/xlsx_toplayici.py
+['SUM', 'PRODUCT', 'GCD', 'LCM', 'AVERAGE', 'COUNT', 'COUNTA', 'MAX', 'MIN', 'MEDIAN', 'MODE', 'STDEV', 'STDEVP', 'VAR', 'VARP', 'SUMSQ',
+  'AVERAGEA', 'MAXA', 'MINA', 'STDEV.S', 'STDEV.P', 'VAR.S', 'VAR.P', 'MODE.SNGL', 'GEOMEAN', 'HARMEAN', 'AVEDEV', 'DEVSQ', 'NPV', 'SUBTOTAL',
+  'SUMPRODUCT', 'LARGE', 'SMALL', 'CONCAT', 'TEXTJOIN', 'COUNTBLANK'].forEach(n => { if (FN[n]) FN[n].rawRef = 1; });
+
+// ---------- Excel uyumu (xlsx) ----------
+// Gerçek Türkçe Excel 365'ten (COM: .Formula2 -> .Formula2Local) üretilmiş İngilizce=Türkçe fonksiyon adları; "=" yoksa iki dilde aynı.
+// Üretici: tests/xlsx_fn_sozluk.py. Yalnız çeviri içindir (Excello bunların çoğunu hesaplamaz; Excel'de hesaplanır).
+const XL_FN_TR = 'ABS=MUTLAK|ACCRINT=GERÇEKFAİZ|ACCRINTM=GERÇEKFAİZV|ACOS|ACOSH|ACOT|ACOTH|ADDRESS=ADRES|AGGREGATE=TOPLAMA|AMORDEGRC|AMORLINC|AND=VE|ARABIC=ARAP|AREAS=ALANSAY|ARRAYTOTEXT=DİZİMETİN|ASC|ASIN=ASİN|ASINH=ASİNH|ATAN|ATAN2|ATANH|AVEDEV=ORTSAP|AVERAGE=ORTALAMA|AVERAGEA=ORTALAMAA|AVERAGEIF=EĞERORTALAMA|AVERAGEIFS=ÇOKEĞERORTALAMA|BAHTTEXT=BAHTMETİN|BASE=TABAN|BESSELI|BESSELJ|BESSELK|BESSELY|BETA.DIST=BETA.DAĞ|BETA.INV=BETA.TERS|BETADIST=BETADAĞ|BETAINV=BETATERS|BIN2DEC|BIN2HEX|BIN2OCT|BINOM.DIST=BİNOM.DAĞ|BINOM.DIST.RANGE=BİNOM.DAĞ.ARALIK|BINOM.INV=BİNOM.TERS|BINOMDIST=BİNOMDAĞ|BITAND=BİTVE|BITLSHIFT=BİTSOLAKAYDIR|BITOR=BİTVEYA|BITRSHIFT=BİTSAĞAKAYDIR|BITXOR=BİTÖZELVEYA|BYCOL|BYROW|CEILING=TAVANAYUVARLA|CEILING.MATH=TAVANAYUVARLA.MATEMATİK|CEILING.PRECISE=TAVANAYUVARLA.DUYARLI|CELL=HÜCRE|CHAR=DAMGA|CHIDIST=KİKAREDAĞ|CHIINV=KİKARETERS|CHISQ.DIST=KİKARE.DAĞ|CHISQ.DIST.RT=KİKARE.DAĞ.SAĞK|CHISQ.INV=KİKARE.TERS|CHISQ.INV.RT=KİKARE.TERS.SAĞK|CHISQ.TEST=KİKARE.TEST|CHITEST=KİKARETEST|CHOOSE=ELEMAN|CHOOSECOLS=SÜTUNSEÇ|CHOOSEROWS=SATIRSEÇ|CLEAN=TEMİZ|CODE=KOD|COLUMN=SÜTUN|COLUMNS=SÜTUNSAY|COMBIN=KOMBİNASYON|COMBINA=KOMBİNASYONA|COMPLEX=KARMAŞIK|CONCAT=ARALIKBİRLEŞTİR|CONCATENATE=BİRLEŞTİR|CONFIDENCE=GÜVENİRLİK|CONFIDENCE.NORM=GÜVENİLİRLİK.NORM|CONFIDENCE.T=GÜVENİLİRLİK.T|CONVERT=ÇEVİR|CORREL=KORELASYON|COS|COSH|COT|COTH|COUNT=BAĞ_DEĞ_SAY|COUNTA=BAĞ_DEĞ_DOLU_SAY|COUNTBLANK=BOŞLUKSAY|COUNTIF=EĞERSAY|COUNTIFS=ÇOKEĞERSAY|COUPDAYBS=KUPONGÜNBD|COUPDAYS=KUPONGÜN|COUPDAYSNC=KUPONGÜNDSK|COUPNCD=KUPONGÜNSKT|COUPNUM=KUPONSAYI|COUPPCD=KUPONGÜNÖKT|COVAR=KOVARYANS|COVARIANCE.P=KOVARYANS.P|COVARIANCE.S=KOVARYANS.S|CRITBINOM=KRİTİKBİNOM|CSC|CSCH|CUBEKPIMEMBER=KÜPKPIÜYESİ|CUBEMEMBER=KÜPÜYESİ|CUBEMEMBERPROPERTY=KÜPÜYEÖZELLİĞİ|CUBERANKEDMEMBER=DERECELİKÜPÜYESİ|CUBESET=KÜPKÜMESİ|CUBESETCOUNT=KÜPKÜMESAYISI|CUBEVALUE=KÜPDEĞERİ|CUMIPMT=TOPÖDENENFAİZ|CUMPRINC=TOPANAPARA|DATE=TARİH|DATEDIF=ETARİHLİ|DATESTRING=TARİHDİZİ|DATEVALUE=TARİHSAYISI|DAVERAGE=VSEÇORT|DAY=GÜN|DAYS=GÜNSAY|DAYS360=GÜN360|DB=AZALANBAKİYE|DBCS|DCOUNT=VSEÇSAY|DCOUNTA=VSEÇSAYDOLU|DDB=ÇİFTAZALANBAKİYE|DEC2BIN|DEC2HEX|DEC2OCT|DECIMAL=ONDALIK|DEGREES=DERECE|DELTA|DETECTLANGUAGE=DİLİALGILA|DEVSQ=SAPKARE|DGET=VAL|DISC=İNDİRİM|DMAX=VSEÇMAK|DMIN=VSEÇMİN|DOLLAR=LİRA|DOLLARDE=LİRAON|DOLLARFR=LİRAKES|DPRODUCT=VSEÇÇARP|DROP=BIRAK|DSTDEV=VSEÇSTDSAPMA|DSTDEVP=VSEÇSTDSAPMAS|DSUM=VSEÇTOPLA|DURATION=SÜRE|DVAR=VSEÇVAR|DVARP=VSEÇVARS|ECMA.CEILING=ECMA.TAVAN|EDATE=SERİTARİH|EFFECT=ETKİN|ENCODEURL=URLKODLA|EOMONTH=SERİAY|ERF=HATAİŞLEV|ERF.PRECISE=HATAİŞLEV.DUYARLI|ERFC=TÜMHATAİŞLEV|ERFC.PRECISE=TÜMHATAİŞLEV.DUYARLI|ERROR.TYPE=HATA.TİPİ|EVEN=ÇİFT|EXACT=ÖZDEŞ|EXP=ÜS|EXPAND=GENİŞLET|EXPON.DIST=ÜSTEL.DAĞ|EXPONDIST=ÜSTELDAĞ|F.DIST=F.DAĞ|F.DIST.RT=F.DAĞ.SAĞK|F.INV=F.TERS|F.INV.RT=F.TERS.SAĞK|F.TEST|FACT=ÇARPINIM|FACTDOUBLE=ÇİFTFAKTÖR|FALSE=YANLIŞ|FDIST=FDAĞ|FIELDVALUE=ALANSAYISI|FILTER=FİLTRE|FILTERXML=XMLFİLTRELE|FIND=BUL|FINDB=BULB|FINV=FTERS|FISHER|FISHERINV=FISHERTERS|FIXED=SAYIDÜZENLE|FLOOR=TABANAYUVARLA|FLOOR.MATH=TABANAYUVARLA.MATEMATİK|FLOOR.PRECISE=TABANAYUVARLA.DUYARLI|FORECAST=TAHMİN|FORECAST.ETS=TAHMİN.ETS|FORECAST.ETS.CONFINT=TAHMİN.ETS.GVNARAL|FORECAST.ETS.SEASONALITY=TAHMİN.ETS.MEVSİMSELLİK|FORECAST.ETS.STAT=TAHMİN.ETS.İSTAT|FORECAST.LINEAR=TAHMİN.DOĞRUSAL|FORMULATEXT=FORMÜLMETNİ|FREQUENCY=SIKLIK|FTEST|FV=GD|FVSCHEDULE=GDPROGRAM|GAMMA=GAMA|GAMMA.DIST=GAMA.DAĞ|GAMMA.INV=GAMA.TERS|GAMMADIST=GAMADAĞ|GAMMAINV=GAMATERS|GAMMALN=GAMALN|GAMMALN.PRECISE=GAMALN.DUYARLI|GAUSS|GCD=OBEB|GEOMEAN=GEOORT|GESTEP=BESINIR|GETPIVOTDATA=ÖZETVERİAL|GROUPBY=GRUPLAÖLÇÜT|GROWTH=BÜYÜME|HARMEAN=HARORT|HEX2BIN|HEX2DEC|HEX2OCT|HLOOKUP=YATAYARA|HOUR=SAAT|HSTACK=YATAYYIĞ|HYPERLINK=KÖPRÜ|HYPGEOM.DIST=HİPERGEOM.DAĞ|HYPGEOMDIST=HİPERGEOMDAĞ|IF=EĞER|IFERROR=EĞERHATA|IFNA=EĞERYOKSA|IFS=ÇOKEĞER|IMABS=SANMUTLAK|IMAGE=RESİM|IMAGINARY=SANAL|IMARGUMENT=SANBAĞ_DEĞİŞKEN|IMCONJUGATE=SANEŞLENEK|IMCOS=SANCOS|IMCOSH=SANCOSH|IMCOT=SANCOT|IMCSC=SANCSC|IMCSCH=SANCSCH|IMDIV=SANBÖL|IMEXP=SANÜS|IMLN=SANLN|IMLOG10=SANLOG10|IMLOG2=SANLOG2|IMPOWER=SANKUVVET|IMPRODUCT=SANÇARP|IMREAL=SANGERÇEK|IMSEC=SANSEC|IMSECH=SANSECH|IMSIN=SANSIN|IMSINH=SANSINH|IMSQRT=SANKAREKÖK|IMSUB=SANTOPLA|IMSUM=SANÇIKAR|IMTAN=SANTAN|INDEX=İNDİS|INDIRECT=DOLAYLI|INFO=BİLGİ|INT=TAMSAYI|INTERCEPT=KESMENOKTASI|INTRATE=FAİZORANI|IPMT=FAİZTUTARI|IRR=İÇ_VERİM_ORANI|ISBLANK=EBOŞSA|ISERR=EHATA|ISERROR=EHATALIYSA|ISEVEN=ÇİFTMİ|ISFORMULA=EFORMÜLSE|ISLOGICAL=EMANTIKSALSA|ISNA=EYOKSA|ISNONTEXT=EMETİNDEĞİLSE|ISNUMBER=ESAYIYSA|ISO.CEILING=ISO.TAVAN|ISODD=TEKMİ|ISOMITTED=ATLANMIŞ|ISOWEEKNUM=ISOHAFTASAY|ISPMT|ISREF=EREFSE|ISTEXT=EMETİNSE|ISTHAIDIGIT=TAYRAKAMIYSA|KURT=BASIKLIK|LAMBDA|LARGE=BÜYÜK|LCM=OKEK|LEFT=SOLDAN|LEFTB=SOLB|LEN=UZUNLUK|LENB=UZUNLUKB|LET|LINEST=DOT|LN|LOG|LOG10|LOGEST=LOT|LOGINV=LOGTERS|LOGNORM.DIST=LOGNORM.DAĞ|LOGNORM.INV=LOGNORM.TERS|LOGNORMDIST=LOGNORMDAĞ|LOOKUP=ARA|LOWER=KÜÇÜKHARF|MAKEARRAY=DİZİOLUŞTUR|MAP|MATCH=KAÇINCI|MAX=MAK|MAXA=MAKA|MAXIFS=ÇOKEĞERMAK|MDETERM=DETERMİNANT|MDURATION=MSÜRE|MEDIAN=ORTANCA|MID=PARÇAAL|MIDB=ORTAB|MIN=MİN|MINA=MİNA|MINIFS=ÇOKEĞERMİN|MINUTE=DAKİKA|MINVERSE=DİZEY_TERS|MIRR=D_İÇ_VERİM_ORANI|MMULT=DÇARP|MOD|MODE=ENÇOK_OLAN|MODE.MULT=ENÇOK_OLAN.ÇOK|MODE.SNGL=ENÇOK_OLAN.TEK|MONTH=AY|MROUND=KYUVARLA|MULTINOMIAL=ÇOKTERİMLİ|MUNIT=BİRİMMATRİS|N=S|NA=YOKSAY|NEGBINOM.DIST=NEGBİNOM.DAĞ|NEGBINOMDIST=NEGBİNOMDAĞ|NETWORKDAYS=TAMİŞGÜNÜ|NETWORKDAYS.INTL=TAMİŞGÜNÜ.ULUSL|NOMINAL=NOMİNAL|NORM.DIST=NORM.DAĞ|NORM.INV=NORM.TERS|NORM.S.DIST=NORM.S.DAĞ|NORM.S.INV=NORM.S.TERS|NORMDIST=NORMDAĞ|NORMINV=NORMTERS|NORMSDIST=NORMSDAĞ|NORMSINV=NORMSTERS|NOT=DEĞİL|NOW=ŞİMDİ|NPER=TAKSİT_SAYISI|NPV=NBD|NUMBERSTRING=SAYIDİZİ|NUMBERVALUE=SAYIDEĞERİ|OCT2BIN|OCT2DEC|OCT2HEX|ODD=TEK|ODDFPRICE=TEKYDEĞER|ODDFYIELD=TEKYÖDEME|ODDLPRICE=TEKSDEĞER|ODDLYIELD=TEKSÖDEME|OFFSET=KAYDIR|OR=YADA|PDURATION=PSÜRE|PEARSON|PERCENTILE=YÜZDEBİRLİK|PERCENTILE.EXC=YÜZDEBİRLİK.HRC|PERCENTILE.INC=YÜZDEBİRLİK.DHL|PERCENTOF|PERCENTRANK=YÜZDERANK|PERCENTRANK.EXC=YÜZDERANK.HRC|PERCENTRANK.INC=YÜZDERANK.DHL|PERMUT=PERMÜTASYON|PERMUTATIONA=PERMÜTASYONA|PHI|PHONETIC=SES|PI=Pİ|PIVOTBY=ÖZETÖLÇÜT|PMT=DEVRESEL_ÖDEME|POISSON|POISSON.DIST=POISSON.DAĞ|POWER=KUVVET|PPMT=ANA_PARA_ÖDEMESİ|PRICE=DEĞER|PRICEDISC=DEĞERİND|PRICEMAT=DEĞERVADE|PROB=OLASILIK|PRODUCT=ÇARPIM|PROPER=YAZIM.DÜZENİ|PV=BD|QUARTILE=DÖRTTEBİRLİK|QUARTILE.EXC=DÖRTTEBİRLİK.HRC|QUARTILE.INC=DÖRTTEBİRLİK.DHL|QUOTIENT=BÖLÜM|RADIANS=RADYAN|RAND=S_SAYI_ÜRET|RANDARRAY=RASGDİZİ|RANDBETWEEN=RASTGELEARADA|RANK|RANK.AVG=RANK.ORT|RANK.EQ=RANK.EŞİT|RATE=FAİZ_ORANI|RECEIVED=GETİRİ|REDUCE|REGEXEXTRACT=NORMİFADEAYIKLA|REGEXREPLACE=NORMİFADEDEĞİŞTİR|REGEXTEST=NORMİFADESINA|REPLACE=DEĞİŞTİR|REPLACEB=DEĞİŞTİRB|REPT=YİNELE|RIGHT=SAĞDAN|RIGHTB=SAĞB|ROMAN=ROMEN|ROUND=YUVARLA|ROUNDBAHTDOWN=BAHTAŞAĞIYUVARLA|ROUNDBAHTUP=BAHTYUKARIYUVARLA|ROUNDDOWN=AŞAĞIYUVARLA|ROUNDUP=YUKARIYUVARLA|ROW=SATIR|ROWS=SATIRSAY|RRI=GERÇEKLEŞENYATIRIMGETİRİSİ|RSQ=RKARE|RTD=GZV|SCAN|SEARCH=MBUL|SEARCHB=ARAB|SEC|SECH|SECOND=SANİYE|SEQUENCE=SIRALI|SERIESSUM=SERİTOPLA|SHEET=SAYFA|SHEETS=SAYFALAR|SIGN=İŞARET|SIN=SİN|SINH=SİNH|SKEW=ÇARPIKLIK|SKEW.P=ÇARPIKLIK.P|SLN=DA|SLOPE=EĞİM|SMALL=KÜÇÜK|SORT=SIRALA|SORTBY=SIRALAÖLÇÜT|SQRT=KAREKÖK|SQRTPI=KAREKÖKPİ|STANDARDIZE=STANDARTLAŞTIRMA|STDEV=STDSAPMA|STDEV.P=STDSAPMA.P|STDEV.S=STDSAPMA.S|STDEVA=STDSAPMAA|STDEVP=STDSAPMAS|STDEVPA=STDSAPMASA|STEYX=STHYX|STOCKHISTORY=STOKGEÇMİŞİ|SUBSTITUTE=YERİNEKOY|SUBTOTAL=ALTTOPLAM|SUM=TOPLA|SUMIF=ETOPLA|SUMIFS=ÇOKETOPLA|SUMPRODUCT=TOPLA.ÇARPIM|SUMSQ=TOPKARE|SUMX2MY2=TOPX2EY2|SUMX2PY2=TOPX2AY2|SUMXMY2=TOPXEY2|SWITCH=İLKEŞLEŞEN|SYD=YAT|T=M|T.DIST=T.DAĞ|T.DIST.2T=T.DAĞ.2K|T.DIST.RT=T.DAĞ.SAĞK|T.INV=T.TERS|T.INV.2T=T.TERS.2K|T.TEST|TAKE=AL|TAN|TANH|TBILLEQ=HTAHEŞ|TBILLPRICE=HTAHDEĞER|TBILLYIELD=HTAHÖDEME|TDIST=TDAĞ|TEXT=METNEÇEVİR|TEXTAFTER=SONRAKİMETİN|TEXTBEFORE=ÖNCEKİMETİN|TEXTJOIN=METİNBİRLEŞTİR|TEXTSPLIT=METİNBÖL|THAIDAYOFWEEK=TAYHAFTANINGÜNÜ|THAIDIGIT=TAYRAKAM|THAIMONTHOFYEAR=TAYYILINAYI|THAINUMSOUND=TAYSAYISES|THAINUMSTRING=TAYSAYIDİZE|THAISTRINGLENGTH=TAYDİZEUZUNLUĞU|THAIYEAR=TAYYILI|TIME=ZAMAN|TIMEVALUE=ZAMANSAYISI|TINV=TTERS|TOCOL=SÜTUNA|TODAY=BUGÜN|TOROW=SATIRA|TRANSLATE=DİLÇEVİR|TRANSPOSE=DEVRİK_DÖNÜŞÜM|TREND=EĞİLİM|TRIM=KIRP|TRIMMEAN=KIRPORTALAMA|TRIMRANGE=KIRPARALIĞI|TRUE=DOĞRU|TRUNC=NSAT|TTEST|TYPE=TÜR|UNICHAR=UNICODEKARAKTERİ|UNICODE|UNIQUE=BENZERSİZ|UPPER=BÜYÜKHARF|USDOLLAR=ABDDOLAR|VALUE=SAYIYAÇEVİR|VALUETOTEXT=DEĞERMETİN|VAR|VAR.P|VAR.S|VARA|VARP=VARS|VARPA=VARSA|VDB=DAB|VLOOKUP=DÜŞEYARA|VSTACK=DÜŞEYYIĞ|WEBSERVICE=WEBHİZMETİ|WEEKDAY=HAFTANINGÜNÜ|WEEKNUM=HAFTASAY|WEIBULL|WEIBULL.DIST=WEIBULL.DAĞ|WORKDAY=İŞGÜNÜ|WORKDAY.INTL=İŞGÜNÜ.ULUSL|WRAPCOLS=SÜTUNSAR|WRAPROWS=SATIRSAR|XIRR=AİÇVERİMORANI|XLOOKUP=ÇAPRAZARA|XMATCH=ÇAPRAZEŞLEŞTİR|XNPV=ANBD|XOR=ÖZELVEYA|YEAR=YIL|YEARFRAC=YILORAN|YIELD=ÖDEME|YIELDDISC=ÖDEMEİND|YIELDMAT=ÖDEMEVADE|Z.TEST|ZTEST';
+const XL_EN2TR = {}, XL_TR2EN = {};
+XL_FN_TR.split('|').forEach(p => { const i = p.indexOf('='); const en = i < 0 ? p : p.slice(0, i), tr = i < 0 ? p : p.slice(i + 1); XL_EN2TR[en] = tr; XL_TR2EN[trUp(tr)] = en; });
+// Katalogda eskiden kullanılan (Excel'le uyuşmayan) Türkçe adlar girişte kabul edilmeye devam eder
+const TR_ALIAS = { 'ONDALIKTANİKİLİYE': 'DEC2BIN', 'İKİLİKTENONDALIĞA': 'BIN2DEC', 'ONDALIKTANONALTILIYA': 'DEC2HEX', 'ONALTILIKTANONDALIĞA': 'HEX2DEC', 'RASTGELEDİZİ': 'RANDARRAY', 'ÇAFA': 'DDB' };
+for (const k in TR_ALIAS) if (!TR2EN[k]) TR2EN[k] = TR_ALIAS[k];
+{ const fill = (src, dst) => { for (const k in src) { const f = foldI(k); if (!(f in dst)) dst[f] = src[k]; else if (dst[f] !== src[k]) dst[f] = null; } };
+  fill(TR2EN, FOLD); fill(XL_TR2EN, XFOLD); }
+
+// Dosyada _xlfn. öneki isteyen (Excel 2010 sonrası) fonksiyonlar; FILTER/SORT ayrıca _xlws.
+const XL_FUTURE = new Set(('ACOT ACOTH AGGREGATE ARABIC BASE BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR ' +
+  'CEILING.MATH CEILING.PRECISE CHISQ.DIST CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST COMBINA CONCAT CONFIDENCE.NORM CONFIDENCE.T COT COTH ' +
+  'COVARIANCE.P COVARIANCE.S CSC CSCH DAYS DECIMAL ECMA.CEILING ERF.PRECISE ERFC.PRECISE EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT F.TEST FILTERXML ' +
+  'FLOOR.MATH FLOOR.PRECISE FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT FORECAST.LINEAR FORMULATEXT GAMMA GAMMA.DIST ' +
+  'GAMMA.INV GAMMALN.PRECISE GAUSS HYPGEOM.DIST IFNA IFS IMCOSH IMCOT IMCSC IMCSCH IMSEC IMSECH IMSINH IMTAN ISFORMULA ISO.CEILING ISOWEEKNUM ' +
+  'LOGNORM.DIST LOGNORM.INV MAXIFS MINIFS MODE.MULT MODE.SNGL MUNIT NEGBINOM.DIST NETWORKDAYS.INTL NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV ' +
+  'NUMBERVALUE PDURATION PERCENTILE.EXC PERCENTILE.INC PERCENTRANK.EXC PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC ' +
+  'QUERYSTRING RANK.AVG RANK.EQ RRI SEC SECH SHEET SHEETS SKEW.P STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TEXTJOIN ' +
+  'UNICHAR UNICODE VAR.P VAR.S WEBSERVICE WEIBULL.DIST WORKDAY.INTL XOR Z.TEST ENCODEURL ' +
+  'FILTER SORT SORTBY UNIQUE SEQUENCE RANDARRAY XLOOKUP XMATCH LET LAMBDA TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TAKE DROP CHOOSECOLS CHOOSEROWS ' +
+  'TOCOL TOROW WRAPCOLS WRAPROWS EXPAND ARRAYTOTEXT VALUETOTEXT BYROW BYCOL MAP REDUCE SCAN MAKEARRAY ISOMITTED IMAGE GROUPBY PIVOTBY PERCENTOF ' +
+  'REGEXTEST REGEXEXTRACT REGEXREPLACE TRIMRANGE STOCKHISTORY FIELDVALUE TRANSLATE DETECTLANGUAGE ANCHORARRAY SINGLE').split(' '));
+const XL_WS = new Set(['FILTER', 'SORT']);
+function fileFnName(en) { return XL_WS.has(en) ? '_xlfn._xlws.' + en : XL_FUTURE.has(en) ? '_xlfn.' + en : en; }
+// Dosyaya yazılabilen hata sabitleri
+const XL_ERR_OUT = { '#NULL!': '#NULL!', '#DIV/0!': '#DIV/0!', '#VALUE!': '#VALUE!', '#REF!': '#REF!', '#NAME?': '#NAME?', '#NUM!': '#NUM!', '#N/A': '#N/A', '#GETTING_DATA': '#GETTING_DATA' };
+// Excello'da olup Excel'de olmayan fonksiyonlar (dosyaya formül değil hesaplanmış değer yazılır). Gerçek Excel'le doğrulandı: şu an yok.
+const EXCELLO_ONLY = new Set(Object.keys(FN).filter(en => !XL_EN2TR[en]));
+
+// Dizi döndüren fonksiyonlar (Excel'de dinamik dizi formülü olarak yazılmalı)
+const ARRAY_FN = new Set(['FILTER', 'SORT', 'SORTBY', 'UNIQUE', 'SEQUENCE', 'RANDARRAY', 'TRANSPOSE', 'TEXTSPLIT', 'TAKE', 'DROP', 'CHOOSECOLS', 'CHOOSEROWS',
+  'VSTACK', 'HSTACK', 'TOCOL', 'TOROW', 'WRAPCOLS', 'WRAPROWS', 'EXPAND', 'MMULT', 'MINVERSE', 'MUNIT', 'FREQUENCY', 'LINEST', 'LOGEST', 'TREND', 'GROWTH', 'MODE.MULT']);
+// Excel 365'in eski (dizi işaretsiz) formüllerde her zaman "@" eklediği fonksiyonlar (gerçek Excel'le denendi)
+const ALWAYS_ARR = new Set(['IFS', 'SWITCH', 'INDIRECT', 'CELL']);
+function arrayish(n) {
+  switch (n.k) {
+    case 'rng': return !(n.r1 === n.r2 && n.c1 === n.c2);
+    case 'v': return n.v instanceof Arr && n.v.h * n.v.w > 1;
+    case 'neg': case 'pct': return arrayish(n.a);
+    case 'bin': return arrayish(n.a) || arrayish(n.b);
+    case 'call': return ARRAY_FN.has(n.name) || scalarGetsArray(n) || indexArr(n);
+  }
+  return false;
+}
+// Tek değer bekleyen bağımsız değişkene dizi/çok hücreli alan verilmiş mi? (Excello her öğe için ayrı hesaplar; Excel eski formülde "@" koyar)
+function scalarGetsArray(n) {
+  const d = FN[n.name];
+  if (!d) return n.args.some(arrayish);   // Excello'nun tanımadığı fonksiyon: güvenli taraf
+  return n.args.some((a, i) => { const ad = d.args[Math.min(i, d.args.length - 1)]; return ad && ad.t !== 'range' && arrayish(a); });
+}
+// İNDİS'in satır/sütun döndürdüğü durumlar: dizi sabiti, 0 numara, 2B alanda tek numara
+function indexArr(n) {
+  if (n.name !== 'INDEX' || !n.args.length) return false;
+  const a = n.args[0];
+  if (a.k === 'v' && a.v instanceof Arr) return true;
+  if (n.args.slice(1).some(x => x.k === 'v' && x.v === 0)) return true;
+  return a.k === 'rng' && a.r1 !== a.r2 && a.c1 !== a.c2 && n.args.length < 3;
+}
+// Formül Excel'de dizi (365: dinamik dizi) olarak yazılmalı mı? Aksi halde Excel eski kuralla örtük kesişim ("@") uygular:
+// sonuç farklı olabilir (TOPLA(A1:A3*B1:B3)) ya da formül "=@..." görünür.
+function needsArray(ast) {
+  if (arrayish(ast)) return true;
+  let hit = false;
+  (function walk(n) {
+    if (hit || !n) return;
+    if ((n.k === 'bin' || n.k === 'neg' || n.k === 'pct') && arrayish(n)) { hit = true; return; }
+    if (n.k === 'call' && (ARRAY_FN.has(n.name) || ALWAYS_ARR.has(n.name) || scalarGetsArray(n) || indexArr(n) ||
+      ((n.name === 'ROW' || n.name === 'COLUMN') && n.args[0] && arrayish(n.args[0])))) { hit = true; return; }
+    if (n.a) walk(n.a); if (n.b) walk(n.b); if (n.args) n.args.forEach(walk);
+  })(ast);
+  return hit;
+}
+// Saklanan (İngilizce) formül -> xlsx dosyası için bilgi.
+// f: dosyaya yazılacak formül metni ("=" yok; null ise formül yazılamaz, hesaplanmış değer yazılmalı), arr: dizi formülü olarak işaretlenmeli mi
+// Excel'in yalnız hücre başvurusu kabul ettiği bağımsız değişkenler (gerçek Excel'le denendi: buraya sayı/dizi/ifade yazılırsa
+// Excel formülü reddeder ve DOSYA HİÇ AÇILMAZ). i: bağımsız değişken sırası (0'dan)
+const REF_PARAM = {
+  SUMIF: i => i === 0 || i === 2, AVERAGEIF: i => i === 0 || i === 2, COUNTIF: i => i === 0, COUNTBLANK: i => i === 0,
+  ISFORMULA: i => i === 0, FORMULATEXT: i => i === 0, OFFSET: i => i === 0, ROW: i => i === 0, COLUMN: i => i === 0, CELL: i => i === 1,
+  RANK: i => i === 1, 'RANK.EQ': i => i === 1, 'RANK.AVG': i => i === 1, SUBTOTAL: i => i >= 1, COUNTIFS: i => i % 2 === 0,
+  SUMIFS: i => i === 0 || i % 2 === 1, AVERAGEIFS: i => i === 0 || i % 2 === 1, MAXIFS: i => i === 0 || i % 2 === 1, MINIFS: i => i === 0 || i % 2 === 1,
+};
+// başvuru döndürebildiği için Excel'in bu yerlerde kabul ettiği fonksiyonlar
+const REF_FN = new Set(['IF', 'INDEX', 'OFFSET', 'INDIRECT', 'CHOOSE', 'XLOOKUP', 'IFS', 'SWITCH', 'SINGLE', 'TAKE']);
+function refParamProblem(ast) {
+  let bad = null;
+  (function walk(n) {
+    if (bad || !n) return;
+    if (n.k === 'call' && REF_PARAM[n.name]) n.args.forEach((a, i) => {
+      if (bad || !REF_PARAM[n.name](i)) return;
+      const ok = a.k === 'ref' || a.k === 'rng' || (a.k === 'v' && isErr(a.v)) || (a.k === 'call' && REF_FN.has(a.name));
+      if (!ok) bad = n.name;
+    });
+    if (n.a) walk(n.a); if (n.b) walk(n.b); if (n.args) n.args.forEach(walk);
+  })(ast);
+  return bad;
+}
+function excelFormula(f) {
+  let toks, ast;
+  try { toks = tokenize(String(f), 'en'); ast = parse(String(f)); } catch (e) { return { f: null, arr: false, why: 'ayrıştırılamadı' }; }
+  const only = toks.filter(t => t.t === 'func' && EXCELLO_ONLY.has(t.v)).map(t => t.v);
+  if (only.length) return { f: null, arr: false, why: 'Excel\'de yok: ' + only.join(', ') };
+  const rp = refParamProblem(ast);
+  if (rp) return { f: null, arr: false, why: (FN[rp] ? FN[rp].tr : rp) + ': Excel bu bağımsız değişkende hücre başvurusu ister' };
+  // tanımlı ad (Excello'da yok) ya da hiçbir yerde tanınmayan fonksiyon: Excel "@" koyar -> dizi olarak yaz
+  const odd = toks.some(t => t.t === 'name' || (t.t === 'func' && !FN[t.v] && !XL_EN2TR[t.v]));
+  return { f: serialize(toks, 'file'), arr: odd || needsArray(ast) };
+}
+function toFile(f) { const x = excelFormula(f); return x.f; }
+// xlsx dosyasındaki formül -> Excello'nun sakladığı biçim (_xlfn./_xlws./_xlpm. önekleri atılır)
+function fromFile(f) { if (f == null) return f; const s = String(f).replace(/^=/, ''); try { return serialize(tokenize(s, 'en'), 'en'); } catch (e) { return s; } }
 
 // ---------- Sayı biçimleri ----------
 function fmtGeneral(v) {
@@ -1008,8 +1264,9 @@ function isDateFormat(code) { return !!code && !/^(General|Genel|@)$/i.test(code
 
 G.XF = {
   FErr, E, isErr, ERRS, colName, colIndex, addr, parseAddr, quoteSheet, MAXR, MAXC,
-  tokenize, serialize, parse, evaluate, toDisplay, toStore, shiftFormula, adjustFormula, renameSheetInFormula,
+  tokenize, serialize, parse, evaluate, toDisplay, describeFormula, toStore, shiftFormula, adjustFormula, renameSheetInFormula,
   FN, lookupFn, Range, Arr, isRng,
+  lookupXl, XL_EN2TR, excelFormula, toFile, fromFile, quoteSheetFile, needsArray,
   formatValue, formatColor, fmtGeneral, isDateFormat, trFormatCode,
   parseNumLoose, parseDateLoose, parseTimeLoose, toNum, toStr, cmp,
   serialToDate, dateToSerial, ymdToSerial, nowSerial, AYLAR, GUNLER, crit

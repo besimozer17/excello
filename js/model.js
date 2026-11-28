@@ -5,6 +5,7 @@ const X = G.XF;
 const KC = X.MAXC;
 const key = (r, c) => r * KC + c;
 const kr = k => Math.floor(k / KC), kc = k => k % KC;
+const cfFormulaCache = new WeakMap();
 
 let uid = 1;
 class Sheet {
@@ -17,8 +18,10 @@ class Sheet {
     this.cf = [];          // koşullu biçim kuralları
     this.dv = [];          // veri doğrulama
     this.charts = [];      // grafikler
+    this.images = [];      // hücrelere bağlı görseller
     this.filter = null;    // {r1,c1,r2,c2, crit:{col:[değerler]}}
     this.freezeR = 0; this.freezeC = 0;
+    this.sectionTemplate = false;
     this.grid = true;
   }
 }
@@ -29,8 +32,9 @@ function cloneSheet(s) {
   n.hiddenR = new Set(s.hiddenR); n.hiddenC = new Set(s.hiddenC); n.filterR = new Set(s.filterR);
   n.merges = s.merges.map(m => ({ ...m }));
   n.cf = JSON.parse(JSON.stringify(s.cf)); n.dv = JSON.parse(JSON.stringify(s.dv)); n.charts = JSON.parse(JSON.stringify(s.charts));
+  n.images = (s.images || []).map(x => ({ ...x }));
   n.filter = s.filter ? JSON.parse(JSON.stringify(s.filter)) : null;
-  n.freezeR = s.freezeR; n.freezeC = s.freezeC; n.grid = s.grid;
+  n.freezeR = s.freezeR; n.freezeC = s.freezeC; n.sectionTemplate = !!s.sectionTemplate; n.grid = s.grid;
   return n;
 }
 
@@ -38,6 +42,7 @@ class Workbook {
   constructor() {
     this.sheets = [new Sheet('Sayfa1')];
     this.active = 0; this.ver = 1; this.name = 'Yeni Çalışma';
+    this.code = '';        // kullanıcının def metinleri (özel komut dili, js/cmd.js)
     this.undoS = []; this.redoS = []; this.tx = null; this.dirty = false;
     this.listeners = [];
   }
@@ -202,11 +207,136 @@ class Workbook {
     name = name.trim(); if (!name || /[\\/?*[\]:]/.test(name)) return false;
     const ex = this.sheetIndex(name); if (ex >= 0 && ex !== si) return false;
     const old = this.sheets[si].name; this.begin(); this.snapList();
+    this.sheets.forEach((s, i) => { if (s.cf.some(rule => rule.type === 'formula')) this.snapSheet(i); });
     this.forEachFormula((ss, r, c, cell) => { const nf = X.renameSheetInFormula(cell.f, old, name); if (nf !== cell.f) this.patchCell(ss, r, c, { f: nf }); });
+    this.sheets.forEach(s => s.cf.forEach(rule => { if (rule.type === 'formula' && rule.formula) rule.formula = X.renameSheetInFormula(rule.formula, old, name); }));
     this.sheets[si].name = name; this.end(); return true;
   }
   duplicateSheet(si) { this.begin(); this.snapList(); const n = cloneSheet(this.sheets[si]); let b = n.name + ' (2)', i = 2; while (this.sheetIndex(b) >= 0) b = n.name + ' (' + (++i) + ')'; n.name = b; this.sheets.splice(si + 1, 0, n); this.active = si + 1; this.end(); }
   moveSheet(si, d) { const j = si + d; if (j < 0 || j >= this.sheets.length) return; this.begin(); this.snapList(); const [s] = this.sheets.splice(si, 1); this.sheets.splice(j, 0, s); this.active = j; this.end(); }
+  moveColumn(si, from, to) {
+    if (si < 0 || si >= this.sheets.length || from < 0 || to < 0 || from >= KC || to >= KC) return false;
+    if (from === to) return true;
+    const sh = this.sheets[si];
+    const mapCol = c => from < to ? c === from ? to : c > from && c <= to ? c - 1 : c : c === from ? to : c >= to && c < from ? c + 1 : c;
+    const mappedCols = range => Array.from({ length: range.c2 - range.c1 + 1 }, (_, i) => mapCol(range.c1 + i)).sort((a, b) => a - b);
+    const continuousRange = (c1, c2) => {
+      const cols = mappedCols({ c1: Math.min(c1, c2), c2: Math.max(c1, c2) });
+      if (cols[cols.length - 1] - cols[0] + 1 !== cols.length) return null;
+      return c1 <= c2 ? [cols[0], cols[cols.length - 1]] : [cols[cols.length - 1], cols[0]];
+    };
+    const mapRangeCols = (c1, c2) => {
+      return continuousRange(c1, c2);
+    };
+    for (const merge of sh.merges) {
+      const cols = mappedCols(merge);
+      if (cols[cols.length - 1] - cols[0] + 1 !== cols.length) return false;
+    }
+    if ((sh.charts || []).some(chart => chart.range && !continuousRange(chart.range.c1, chart.range.c2) || chart.lr && !continuousRange(chart.lr.c1, chart.lr.c2))) return false;
+    if (sh.filter && !continuousRange(sh.filter.c1, sh.filter.c2)) return false;
+    const formulas = [];
+    for (let ssi = 0; ssi < this.sheets.length; ssi++) {
+      const sheet = this.sheets[ssi];
+      for (const [k, cell] of sheet.cells) {
+        if (cell.f == null) continue;
+        let tokens;
+        try { tokens = X.tokenize(cell.f); } catch (e) { return false; }
+        let changed = false;
+        for (let i = 0; i < tokens.length; i++) {
+          const token = tokens[i];
+          if (token.t === 'ref' && tokens[i + 1] && tokens[i + 1].t === ':' && tokens[i + 2] && tokens[i + 2].t === 'ref') {
+            const end = tokens[i + 2];
+            const applies = token.sheet != null ? token.sheet === sh.name : ssi === si;
+            if (applies && (end.sheet == null || end.sheet === token.sheet)) {
+              const mapped = mapRangeCols(token.c, end.c);
+              if (!mapped) return false;
+              const [c1, c2] = mapped;
+              changed = changed || c1 !== token.c || c2 !== end.c; token.c = c1; end.c = c2;
+              i += 2; continue;
+            }
+          }
+          if (token.sheet != null ? token.sheet !== sh.name : ssi !== si) continue;
+          if (token.t === 'ref') { const c = mapCol(token.c); changed = changed || c !== token.c; token.c = c; }
+          else if (token.t === 'cols') {
+            const mapped = mapRangeCols(token.c1, token.c2);
+            if (!mapped) return false;
+            const [c1, c2] = mapped;
+            changed = changed || c1 !== token.c1 || c2 !== token.c2; token.c1 = c1; token.c2 = c2;
+          }
+        }
+        if (changed) formulas.push({ cell, formula: X.serialize(tokens, 'en') });
+      }
+      for (const rule of sheet.cf) {
+        if (rule.type !== 'formula' || !rule.formula) continue;
+        let tokens;
+        try { tokens = X.tokenize(rule.formula); } catch (e) { return false; }
+        let changed = false;
+        for (let i = 0; i < tokens.length; i++) {
+          const token = tokens[i];
+          if (token.t === 'ref' && tokens[i + 1] && tokens[i + 1].t === ':' && tokens[i + 2] && tokens[i + 2].t === 'ref') {
+            const end = tokens[i + 2];
+            const applies = token.sheet != null ? token.sheet === sh.name : ssi === si;
+            if (applies && (end.sheet == null || end.sheet === token.sheet)) {
+              const mapped = mapRangeCols(token.c, end.c);
+              if (!mapped) return false;
+              const [c1, c2] = mapped;
+              changed = changed || c1 !== token.c || c2 !== end.c; token.c = c1; end.c = c2;
+              i += 2; continue;
+            }
+          }
+          if (token.sheet != null ? token.sheet !== sh.name : ssi !== si) continue;
+          if (token.t === 'ref') { const c = mapCol(token.c); changed = changed || c !== token.c; token.c = c; }
+          else if (token.t === 'cols') {
+            const mapped = mapRangeCols(token.c1, token.c2);
+            if (!mapped) return false;
+            const [c1, c2] = mapped;
+            changed = changed || c1 !== token.c1 || c2 !== token.c2; token.c1 = c1; token.c2 = c2;
+          }
+        }
+        if (changed) formulas.push({ rule, formula: X.serialize(tokens, 'en') });
+      }
+    }
+    this.begin();
+    this.sheets.forEach((_, i) => this.snapSheet(i));
+    formulas.forEach(x => { if (x.cell) x.cell.f = x.formula; else x.rule.formula = x.formula; });
+    const cells = new Map();
+    for (const [k, cell] of sh.cells) cells.set(key(kr(k), mapCol(kc(k))), cell);
+    sh.cells = cells;
+    const mappedObject = o => { const out = {}; for (const k in o) out[mapCol(+k)] = o[k]; return out; };
+    sh.colW = mappedObject(sh.colW);
+    sh.hiddenC = new Set([...sh.hiddenC].map(mapCol));
+    sh.images = (sh.images || []).map(image => Object.assign({}, image, { col: mapCol(image.col) }));
+    const remapRanges = list => list.flatMap(item => {
+      const cols = mappedCols(item.range), segments = [];
+      for (const c of cols) {
+        const last = segments[segments.length - 1];
+        if (last && c === last.c2 + 1) last.c2 = c;
+        else segments.push({ c1: c, c2: c });
+      }
+      return segments.map(segment => Object.assign({}, item, { range: Object.assign({}, item.range, segment) }));
+    });
+    sh.cf = remapRanges(sh.cf);
+    sh.dv = remapRanges(sh.dv);
+    sh.charts = (sh.charts || []).map(chart => {
+      const out = Object.assign({}, chart);
+      for (const field of ['range', 'lr']) if (out[field]) { const [c1, c2] = mapRangeCols(out[field].c1, out[field].c2); out[field] = Object.assign({}, out[field], { c1, c2 }); }
+      if (out.q) {
+        out.q = Object.assign({}, out.q);
+        if (out.q.lab != null) out.q.lab = mapCol(out.q.lab);
+        if (out.q.vals) out.q.vals = out.q.vals.map(v => Object.assign({}, v, { c: mapCol(v.c) }));
+        if (out.q.conds) out.q.conds = out.q.conds.map(v => Object.assign({}, v, { c: mapCol(v.c) }));
+      }
+      return out;
+    });
+    if (sh.filter) {
+      const [c1, c2] = mapRangeCols(sh.filter.c1, sh.filter.c2);
+      const crit = {};
+      Object.keys(sh.filter.crit || {}).forEach(c => { crit[mapCol(+c)] = sh.filter.crit[c]; });
+      sh.filter = Object.assign({}, sh.filter, { c1, c2, crit });
+    }
+    this.end();
+    return true;
+  }
 
   forEachFormula(fn) { this.sheets.forEach((s, si) => { for (const [k, c] of Array.from(s.cells)) if (c.f != null) fn(si, kr(k), kc(k), c); }); }
 
@@ -216,7 +346,10 @@ class Workbook {
     const sh = this.sheets[si];
     this.sheets.forEach((_, i) => this.snapSheet(i));
     // formülleri düzelt
-    this.sheets.forEach((s, ssi) => { for (const c of s.cells.values()) if (c.f != null) c.f = X.adjustFormula(c.f, s.name, sh.name, axis, at, n); });
+    this.sheets.forEach((s, ssi) => {
+      for (const c of s.cells.values()) if (c.f != null) c.f = X.adjustFormula(c.f, s.name, sh.name, axis, at, n);
+      for (const rule of s.cf) if (rule.type === 'formula' && rule.formula) rule.formula = X.adjustFormula(rule.formula, s.name, sh.name, axis, at, n);
+    });
     const moved = new Map();
     for (const [k, c] of sh.cells) {
       let r = kr(k), cc = kc(k);
@@ -242,6 +375,13 @@ class Workbook {
     sh.cf = sh.cf.filter(x => adjR(x.range, a1, a2));
     sh.dv = sh.dv.filter(x => adjR(x.range, a1, a2));
     sh.charts = sh.charts.filter(x => adjR(x.range, a1, a2));
+    sh.images = (sh.images || []).filter(image => {
+      let p = axis === 'r' ? image.row : image.col;
+      if (n < 0 && p >= at && p < at - n) return false;
+      if (p >= at) p += n;
+      if (axis === 'r') image.row = p; else image.col = p;
+      return true;
+    });
     if (sh.filter && !adjR(sh.filter, a1, a2)) sh.filter = null;
     this.end();
   }
@@ -258,7 +398,7 @@ class Workbook {
     for (const rule of s.cf) {
       const g = rule.range; if (r < g.r1 || r > g.r2 || c < g.c1 || c > g.c2) continue;
       const v = this.value(si, r, c);
-      const st = this.cfEval(si, rule, v);
+      const st = this.cfEval(si, rule, v, r, c);
       if (st) out = Object.assign(out || {}, st);
     }
     return out;
@@ -273,7 +413,7 @@ class Workbook {
     const st = { min: sorted[0], max: sorted[sorted.length - 1], avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0, sorted, counts };
     s._cfCache.set(rule, st); return st;
   }
-  cfEval(si, rule, v) {
+  cfEval(si, rule, v, r, c) {
     const num = typeof v === 'number' ? v : null;
     const a = rule.a, b = rule.b;
     const sty = rule.style || {};
@@ -293,6 +433,21 @@ class Workbook {
       case 'begins': return txt.startsWith(at) && v != null ? sty : null;
       case 'blank': return v == null || v === '' ? sty : null;
       case 'notblank': return v != null && v !== '' ? sty : null;
+      case 'formula': {
+        const dr = r - rule.range.r1, dc = c - rule.range.c1;
+        const cache = cfFormulaCache.get(rule) || new Map();
+        cfFormulaCache.set(rule, cache);
+        const k = rule.formula + '|' + dr + '|' + dc;
+        let ast = cache.get(k);
+        if (!ast) {
+          try { ast = X.parse(X.shiftFormula(rule.formula, dr, dc)); } catch (e) { return null; }
+          if (cache.size >= 256) cache.delete(cache.keys().next().value);
+          cache.set(k, ast);
+        }
+        let result;
+        try { result = X.evaluate(ast, { model: this, si, r, c }); } catch (e) { return null; }
+        return result === true || typeof result === 'number' && result !== 0 ? sty : null;
+      }
       case 'dup': case 'unique': { if (v == null || v === '') return null; const k = typeof v === 'string' ? v.toLocaleLowerCase('tr-TR') : String(v); const n = st().counts.get(k) || 0; return (rule.type === 'dup' ? n > 1 : n === 1) ? sty : null; }
       case 'top': { if (num == null) return null; const s = st().sorted; const k = Math.max(1, Math.round(a || 10)); return num >= s[Math.max(0, s.length - k)] ? sty : null; }
       case 'bottom': { if (num == null) return null; const s = st().sorted; const k = Math.max(1, Math.round(a || 10)); return num <= s[Math.min(s.length - 1, k - 1)] ? sty : null; }
@@ -328,20 +483,20 @@ class Workbook {
   // ---- kalıcılık ----
   toJSON() {
     return {
-      name: this.name, active: this.active,
+      name: this.name, active: this.active, code: this.code || '',
       sheets: this.sheets.map(s => ({
         name: s.name, cells: Array.from(s.cells, ([k, c]) => [k, c.v, c.f, c.s]),
         colW: s.colW, rowH: s.rowH, hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
-        merges: s.merges, cf: s.cf, dv: s.dv, charts: s.charts, filter: s.filter, freezeR: s.freezeR, freezeC: s.freezeC, grid: s.grid
+        merges: s.merges, cf: s.cf, dv: s.dv, charts: s.charts, images: s.images, filter: s.filter, freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
       }))
     };
   }
   static fromJSON(o) {
-    const wb = new Workbook(); wb.name = o.name || 'Çalışma'; wb.sheets = [];
+    const wb = new Workbook(); wb.name = o.name || 'Çalışma'; wb.sheets = []; wb.code = typeof o.code === 'string' ? o.code : '';
     for (const so of o.sheets) {
       const s = new Sheet(so.name);
       for (const [k, v, f, st] of so.cells) s.cells.set(k, { v: v == null ? null : v, f: f == null ? null : f, s: st || null });
-      Object.assign(s, { colW: so.colW || {}, rowH: so.rowH || {}, merges: so.merges || [], cf: so.cf || [], dv: so.dv || [], charts: so.charts || [], filter: so.filter || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, grid: so.grid !== false });
+      Object.assign(s, { colW: so.colW || {}, rowH: so.rowH || {}, merges: so.merges || [], cf: so.cf || [], dv: so.dv || [], charts: so.charts || [], images: so.images || [], filter: so.filter || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
       s.hiddenR = new Set(so.hiddenR || []); s.hiddenC = new Set(so.hiddenC || []); s.filterR = new Set(so.filterR || []);
       wb.sheets.push(s);
     }

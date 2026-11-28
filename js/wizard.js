@@ -136,7 +136,7 @@ class Wizards {
         onDone: ok => { if (!ok) inp.value = prev; sync(); onChange && onChange(); } });
     };
     const pickBtn = h('button', { class: 'btn pickbtn', type: 'button', html: icon('table') + '<span>Tablodan seç</span>', onclick: () => {
-      this.miniPick({ label: field.label, initial: inp.value, single: field.single, onDone: ref => { inp.value = ref; sync(); onChange && onChange(); }, onBig: this.app.startPick ? bigPick : null });
+      this.miniPick({ label: field.label, initial: inp.value, single: field.single, wholeColumn: field.wholeColumn, onDone: ref => { inp.value = ref; sync(); onChange && onChange(); }, onBig: this.app.startPick ? bigPick : null });
     } });
     const t = this.table;
     if (!(opts && opts.cols) || !t || !t.cols.length) { var sync = () => { }; return h('div', { class: 'pickf' }, inp, pickBtn); }
@@ -194,12 +194,15 @@ class Wizards {
     // başlık satırı: ilk satırdaki dolu hücrelerin hepsi metinse
     const hasHead = k => { const d = wb.dims(k); if (d.rows < 2) return false; let n = 0; for (let c = 0; c < d.cols; c++) { const v = wb.value(k, 0, c); if (v == null || v === '') continue; if (typeof v !== 'string') return false; n++; } return n > 0; };
     const isTotal = (k, r) => { const d = wb.dims(k); for (let c = 0; c < d.cols; c++) { const v = wb.value(k, r, c), cl = wb.cell(k, r, c); if (typeof v === 'string' && /^(genel\s+)?(toplam|total|ara toplam)/i.test(v.trim())) return true; if (cl && cl.f && /^(SUM|SUBTOTAL)\(/.test(cl.f)) return true; } return false; };
-    const colSpan = c => { const r0 = hasHead(si) ? 1 : 0; let r2 = -1; const d = wb.dims(si); for (let r = d.rows - 1; r >= r0; r--) { const v = wb.value(si, r, c); if (v != null && v !== '' && !isTotal(si, r)) { r2 = r; break; } } return { r1: r0, r2: Math.max(r0, r2) }; };
+    const colSpan = c => {
+      if (o.wholeColumn) return { r1: 0, r2: Math.max(0, wb.dims(si).rows - 1) };
+      const r0 = hasHead(si) ? 1 : 0; let r2 = -1; const d = wb.dims(si); for (let r = d.rows - 1; r >= r0; r--) { const v = wb.value(si, r, c); if (v != null && v !== '' && !isTotal(si, r)) { r2 = r; break; } } return { r1: r0, r2: Math.max(r0, r2) };
+    };
     const headName = c => hasHead(si) ? wb.display(si, 0, c) : '';
     const wrap = h('div', { class: 'mp' });
     const tabs = h('div', { class: 'segs mp-tabs' });
     const info = h('div', { class: 'mp-info' });
-    const hint = h('small', { class: 'mp-hint', text: o.single ? 'Bir hücreye dokunun.' : 'Sütun adına dokunun: o sütundaki tüm veriler seçilir. Ya da önce ilk, sonra son hücreye dokunun.' });
+    const hint = h('small', { class: 'mp-hint', text: o.single ? 'Bir hücreye dokunun.' : o.wholeColumn ? 'Sütun harfine dokunun: başlık ve mevcut satırların tamamı seçilir. Belirli bir alan için hücreleri seçin.' : 'Sütun adına dokunun: o sütundaki tüm veriler seçilir. Ya da önce ilk, sonra son hücreye dokunun.' });
     const box = h('div', { class: 'mp-box' });
     if (wb.sheets.length > 1) { wb.sheets.forEach((sh, k) => tabs.append(h('button', { class: 'seg', type: 'button', text: sh.name, 'data-k': k, onclick: () => { if (si === k) return; si = k; sel = null; mode = null; render(); } }))); wrap.append(tabs); }
     wrap.append(hint, box, info);
@@ -228,7 +231,37 @@ class Wizards {
       box.innerHTML = ''; box.append(h('table', { class: 'mp-t' }, h('thead', null, thead), tb)); paint();
       if (sel) { const td = box.querySelector(`td[data-r="${sel.r1}"][data-c="${sel.c1}"]`); if (td) setTimeout(() => td.scrollIntoView({ block: 'center', inline: 'center' }), 30); }
     };
+    let dragPointer = null, dragAnchor = null, dragged = false, skipClick = false;
+    box.addEventListener('pointerdown', e => {
+      const td = e.target.closest('td[data-r]');
+      if (!td || o.single || e.button !== 0) return;
+      const r = +td.dataset.r, c = +td.dataset.c;
+      dragPointer = e.pointerId; dragAnchor = { r, c }; dragged = false;
+      anchor = { r, c }; mode = 'cell'; sel = { r1: r, r2: r, c1: c, c2: c }; paint();
+      e.preventDefault();
+      if (box.setPointerCapture) box.setPointerCapture(e.pointerId);
+    });
+    box.addEventListener('pointermove', e => {
+      if (dragPointer !== e.pointerId || !dragAnchor) return;
+      const td = document.elementFromPoint(e.clientX, e.clientY);
+      const cell = td && td.closest && td.closest('td[data-r]');
+      if (!cell) return;
+      const r = +cell.dataset.r, c = +cell.dataset.c;
+      if (r === dragAnchor.r && c === dragAnchor.c) return;
+      dragged = true; mode = null;
+      sel = { r1: Math.min(dragAnchor.r, r), r2: Math.max(dragAnchor.r, r), c1: Math.min(dragAnchor.c, c), c2: Math.max(dragAnchor.c, c) };
+      paint();
+    });
+    const endDrag = e => {
+      if (dragPointer !== e.pointerId) return;
+      if (dragged) skipClick = true;
+      dragPointer = null; dragAnchor = null;
+      if (box.releasePointerCapture && box.hasPointerCapture && box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
+    };
+    box.addEventListener('pointerup', endDrag);
+    box.addEventListener('pointercancel', endDrag);
     box.addEventListener('click', e => {
+      if (skipClick) { skipClick = false; e.preventDefault(); return; }
       const th = e.target.closest('th[data-c]'), td = e.target.closest('td[data-r]');
       if (th) {
         const c = +th.dataset.c, sp = colSpan(c);
@@ -255,16 +288,25 @@ class Wizards {
     const app = this.app; app.grid && app.grid.editing && app.grid.commitEdit();
     const body = h('div', { class: 'recipes' });
     const groups = [...new Set(RECIPES.map(r => r.g))];
+    const search = h('input', { class: 'inp recipe-search', type: 'search', placeholder: 'Hazır hesap ara…', 'aria-label': 'Hazır hesap ara' });
     const chips = h('div', { class: 'chips' });
     let cur = groupFilter || 'Tümü';
+    let query = '';
     const list = h('div', { class: 'rgrid' });
     const fill = () => {
       list.innerHTML = '';
-      for (const r of RECIPES) if (cur === 'Tümü' || r.g === cur) list.append(h('button', { class: 'rcard', onclick: () => { d.close(); this.openRecipe(r); } }, h('span', { class: 'ric', html: icon(r.icon) }), h('span', { class: 'rtx' }, h('b', { text: r.t }), h('small', { text: r.d }))));
+      const q = query.trim().toLocaleLowerCase('tr-TR');
+      for (const r of RECIPES) {
+        if (cur !== 'Tümü' && r.g !== cur) continue;
+        if (q && !(r.t + ' ' + r.d + ' ' + r.g + ' ' + (r.hd || '')).toLocaleLowerCase('tr-TR').includes(q)) continue;
+        list.append(h('button', { class: 'rcard', onclick: () => { d.close(); this.openRecipe(r); } }, h('span', { class: 'ric', html: icon(r.icon) }), h('span', { class: 'rtx' }, h('b', { text: r.t }), h('small', { text: r.d }))));
+      }
+      if (!list.children.length) list.append(h('div', { class: 'm-empty', text: 'Aramaya uyan hazır hesap bulunamadı' }));
       U.$$('.chip', chips).forEach(c => c.classList.toggle('on', c.textContent === cur));
     };
+    search.addEventListener('input', () => { query = search.value; fill(); });
     ['Tümü', ...groups].forEach(g => chips.append(h('button', { class: 'chip', text: g, onclick: () => { cur = g; fill(); } })));
-    body.append(chips, list); fill();
+    body.append(search, chips, list); fill();
     const d = U.dialog({ title: icon('wand') + ' Hazır Hesaplar', body, wide: true });
     d.body.prepend(h('p', { class: 'hint', text: 'Formül yazmanıza gerek yok: bir hesap seçin, hücreleri tablodan dokunarak gösterin, sonuç otomatik yazılsın.' }));
   }

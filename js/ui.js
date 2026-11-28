@@ -24,6 +24,7 @@ const P = {
   pie: '<path d="M21.2 15.9A10 10 0 1 1 8 2.8"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
   line: '<path d="M3 3v18h18"/><path d="m7 15 4-5 4 3 5-7"/>',
   table: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
   filter: '<path d="M22 3H2l8 9.5V19l4 2v-8.5z"/>',
   sortA: '<path d="m3 8 4-4 4 4M7 4v16M11 12h4M11 16h7M11 20h10"/>',
   sortD: '<path d="m3 16 4 4 4-4M7 20V4M11 4h10M11 8h7M11 12h4"/>',
@@ -170,5 +171,127 @@ function colorPicker(anchor, onPick, noneText) {
   return popover(anchor, wrap);
 }
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE };
+function autocomplete(input, getItems) {
+  let items = [], active = 0;
+  const hide = () => { if (openPop && openPop.classList.contains('autocomplete-pop')) closePop(); items = []; };
+  const choose = item => {
+    const start = item.start == null ? 0 : item.start, end = item.end == null ? input.value.length : item.end;
+    input.setRangeText(item.insert, start, end, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  };
+  const render = () => {
+    hide();
+    items = getItems(input) || [];
+    if (!items.length) return;
+    active = 0;
+    const list = h('div', { class: 'formula-hints', role: 'listbox' });
+    items.forEach((item, i) => list.append(h('button', {
+      class: 'formula-hint' + (i === active ? ' active' : ''), type: 'button', role: 'option',
+      onmousedown: e => e.preventDefault(),
+      onclick: () => choose(item)
+    }, h('span', { class: 'formula-hint-name', text: item.label }), item.detail ? h('small', { text: item.detail }) : null)));
+    popover(input, list, { cls: 'autocomplete-pop' });
+  };
+  input.addEventListener('input', render);
+  input.addEventListener('keydown', e => {
+    if (!items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopImmediatePropagation();
+      active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+      $$('.formula-hint', openPop).forEach((el, i) => el.classList.toggle('active', i === active));
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault(); e.stopImmediatePropagation(); choose(items[active]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopImmediatePropagation(); hide();
+    }
+  });
+  input.addEventListener('blur', () => setTimeout(() => {
+    if (!openPop || !openPop.classList.contains('autocomplete-pop') || !openPop.contains(document.activeElement)) hide();
+  }, 120));
+  return { refresh: render, close: hide };
+}
+function formulaAutocomplete(input, wb, getTarget) {
+  const headerCache = new Map(), valueCache = new Map();
+  const headersFor = si => {
+    const key = wb.ver + ':' + si;
+    if (headerCache.has(key)) return headerCache.get(key);
+    const dim = wb.dims(si), limit = Math.min(dim.rows, 12), width = Math.min(dim.cols, 2048);
+    let header = 0, best = 0;
+    for (let r = 0; r < limit; r++) {
+      let filled = 0;
+      for (let c = 0; c < width; c++) if (wb.value(si, r, c) != null && wb.value(si, r, c) !== '') filled++;
+      if (filled > best) { best = filled; header = r; }
+    }
+    const result = Array.from({ length: width }, (_, c) => ({ c, name: wb.value(si, header, c) })).filter(x => typeof x.name === 'string' && x.name.trim());
+    headerCache.set(key, { row: header, columns: result });
+    if (headerCache.size > 8) headerCache.delete(headerCache.keys().next().value);
+    return { row: header, columns: result };
+  };
+  const valuesFor = target => {
+    const key = wb.ver + ':' + target.si + ':' + target.c;
+    if (valueCache.has(key)) return valueCache.get(key);
+    const { row } = headersFor(target.si), dim = wb.dims(target.si), values = new Map();
+    for (let r = Math.max(0, row + 1); r < Math.min(dim.rows, row + 10001); r++) {
+      if (r === target.r) continue;
+      const value = wb.value(target.si, r, target.c);
+      if (typeof value !== 'string' || !value.trim()) continue;
+      const k = value.toLocaleLowerCase('tr-TR');
+      if (!values.has(k)) values.set(k, value);
+      if (values.size >= 500) break;
+    }
+    const result = [...values.values()];
+    valueCache.set(key, result);
+    if (valueCache.size > 24) valueCache.delete(valueCache.keys().next().value);
+    return result;
+  };
+  return autocomplete(input, el => {
+    const text = el.value, cursor = el.selectionStart == null ? text.length : el.selectionStart;
+    const before = text.slice(0, cursor), target = getTarget && getTarget();
+    if (before.trimStart().startsWith('=')) {
+      const start = Math.max(before.lastIndexOf('='), ...['(', ';', ',', '+', '-', '*', '/', '^', '&', '=', '<', '>', ':'].map(ch => before.lastIndexOf(ch))) + 1;
+      const left = before.slice(start), leading = left.length - left.trimStart().length, query = left.trim();
+      const from = start + leading, out = [];
+      const functions = Object.values(G.XF.FN);
+      const popular = ['IF', 'SUM', 'COUNTIF', 'SUMIF', 'AVERAGE', 'IFERROR', 'XLOOKUP', 'VLOOKUP'];
+      const ordered = [...popular.map(name => G.XF.FN[name]).filter(Boolean), ...functions.filter(fn => !popular.includes(fn.en))];
+      for (const fn of ordered) {
+        if (query && !fn.tr.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR')) && !fn.en.toLowerCase().startsWith(query.toLowerCase())) continue;
+        const args = (fn.args || []).map(arg => arg.n + (arg.o ? ' (isteğe bağlı)' : '')).join('; ');
+        out.push({ label: fn.tr + ' (' + fn.en + ')', detail: fn.desc + (args ? ' · ' + args : ''), insert: fn.tr + '(', start: from, end: cursor });
+        if (out.length >= 6) break;
+      }
+      if (target && target.si >= 0) {
+        const headers = headersFor(target.si);
+        if (headers.columns.length > 1) for (const col of headers.columns) {
+          if (out.length >= 12) break;
+          if (query && !col.name.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR'))) continue;
+          out.push({ label: col.name, detail: 'Sütun ' + G.XF.colName(col.c) + ' · hücre başvurusu', insert: G.XF.addr(target.r, col.c), start: from, end: cursor });
+        }
+      }
+      return out;
+    }
+    if (!target || target.si < 0 || !text || cursor === 0) return [];
+    const query = text.slice(0, cursor);
+    if (!query.trim()) return [];
+    return valuesFor(target).filter(value => value.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR')))
+      .slice(0, 8).map(value => ({ label: value, detail: 'Bu sütunda kullanılmış', insert: value, start: 0, end: text.length }));
+  });
+}
+function seriesDialog(onPick) {
+  const mode = h('select', { class: 'inp' }, h('option', { value: 'add', text: 'Sabit artış (+ / −)' }), h('option', { value: 'multiply', text: 'Katlayarak artır (×)' }));
+  const amount = h('input', { class: 'inp', value: '1', inputmode: 'decimal' });
+  mode.onchange = () => { amount.value = mode.value === 'multiply' ? '2' : '1'; };
+  dialog({ title: 'Sayı serisi seçenekleri', body: h('div', { class: 'form' },
+    h('p', { class: 'hint', text: 'Örnek: başlangıç 5, artış 2 → 5, 7, 9; katlama ×2 → 5, 10, 20.' }),
+    h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'İşlem' }), mode),
+    h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'Artış / çarpan' }), amount)),
+  buttons: [{ text: 'Vazgeç', value: 0 }, { text: 'Uygula', kind: 'primary', onClick: () => {
+    const value = G.XF.parseNumLoose(amount.value);
+    if (value == null || mode.value === 'multiply' && value <= 0) { toast(mode.value === 'multiply' ? 'Çarpan sıfırdan büyük olmalı' : 'Geçerli bir sayı girin', 'warn'); return false; }
+    onPick(mode.value, value); return true;
+  } }] });
+}
+
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, seriesDialog };
 })(window);

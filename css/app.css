@@ -139,6 +139,12 @@ html.dark .chip.on { color: #04210f; }
 /* açılır menü */
 .pop { position: fixed; z-index: 200; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 6px; max-height: 70vh; overflow: auto; animation: pop .12s ease-out; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
+.autocomplete-pop { min-width: 240px; max-width: min(440px, calc(100vw - 16px)); padding: 5px; }
+.formula-hints { display: flex; flex-direction: column; max-height: min(360px, 60vh); overflow: auto; }
+.formula-hint { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; width: 100%; padding: 8px 10px; border-radius: 8px; text-align: left; }
+.formula-hint:hover, .formula-hint.active { background: var(--surface-2); }
+.formula-hint-name { font-weight: 600; }
+.formula-hint small { color: var(--muted); text-align: right; }
 .menu { display: flex; flex-direction: column; min-width: 210px; }
 .mi { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; text-align: left; }
 .mi:hover:not(:disabled) { background: var(--surface-2); }

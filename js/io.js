@@ -18,6 +18,7 @@ const FORMATS = {
   xlt: { ext: 'xlt', name: 'Excel 97-2003 Şablonu (.xlt)', mime: 'application/vnd.ms-excel' },
   ods: { ext: 'ods', name: 'OpenDocument (.ods)', mime: 'application/vnd.oasis.opendocument.spreadsheet' },
   csv: { ext: 'csv', name: 'CSV (noktalı virgül)', mime: 'text/csv' },
+  json: { ext: 'json', name: 'JSON (.json)', mime: 'application/json' },
 };
 const OPEN_ACCEPT = '.xlsx,.xlsm,.xltx,.xltm,.xls,.xlt,.xlsb,.ods,.fods,.csv,.tsv,.txt,.numbers,.excello,.json';
 
@@ -63,6 +64,16 @@ function styleToExcel(s) {
   if (s.bd) { o.border = {}; for (const [n, k] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']]) if (s.bd[n]) o.border[k] = { style: s.bd[n].s === 'dashed' ? 'dashed' : s.bd[n].s, color: argb(s.bd[n].c || '#000000') }; }
   return o;
 }
+function imageDataURL(media) {
+  const ext = media.extension === 'jpeg' ? 'jpeg' : media.extension;
+  const mime = ext === 'jpg' ? 'image/jpeg' : 'image/' + ext;
+  if (media.base64) return 'data:' + mime + ';base64,' + media.base64;
+  if (!media.buffer) return null;
+  const bytes = media.buffer instanceof Uint8Array ? media.buffer : new Uint8Array(media.buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return 'data:' + mime + ';base64,' + btoa(binary);
+}
 const isDateNF = nf => X.isDateFormat(nf);
 
 // ---------- Okuma ----------
@@ -71,7 +82,7 @@ async function open(file) {
   const ext = (name.split('.').pop() || '').toLowerCase();
   const buf = await file.arrayBuffer();
   let wb;
-  if (ext === 'excello' || ext === 'json') { wb = M.Workbook.fromJSON(JSON.parse(new TextDecoder().decode(buf))); }
+  if (ext === 'excello' || ext === 'json') wb = readJSON(buf, ext);
   else if (['xlsx', 'xlsm', 'xltx', 'xltm'].includes(ext)) {
     try { wb = await readExcelJS(buf); } catch (e) { console.warn('ExcelJS okuyamadı, SheetJS deneniyor', e); wb = await readSheetJS(buf, ext); }
   } else wb = await readSheetJS(buf, ext);
@@ -79,6 +90,58 @@ async function open(file) {
   wb.format = ['xlsx', 'xlsm', 'xltx', 'xls', 'xlt', 'ods', 'csv'].includes(ext) ? ext : (ext === 'xltm' ? 'xlsm' : 'xlsx');
   wb.trimEmpty(); wb.recalc(); wb.undoS = []; wb.redoS = []; wb.dirty = false;
   return wb;
+}
+
+// ---------- JSON ----------
+// Kabul edilenler: Excello kitap JSON'u ({sheets:[{name,cells:[[k,v,f,s]...]}]}), nesne dizisi ([{Ürün:..,Adet:..}] -> başlıklı tablo),
+// dizi dizisi ([[..],[..]]), sayfa adı -> dizi ({Ocak:[...], Şubat:[...]}), tek nesne ({a:1} -> anahtar/değer satırları)
+function isBookJSON(o) { return o && typeof o === 'object' && !Array.isArray(o) && Array.isArray(o.sheets) && o.sheets.every(s => s && typeof s === 'object' && Array.isArray(s.cells)); }
+function jsonCellValue(v) {
+  if (v == null || v === '') return { v: null };
+  if (typeof v === 'number' || typeof v === 'boolean') return { v };
+  if (typeof v === 'string') {
+    if (v.length > 1 && v[0] === '=') { try { const f = X.toStore(v.slice(1)); X.parse(f); return { f }; } catch (e) { } }
+    if (/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(v)) { const d = X.parseDateLoose(v.replace('T', ' ').replace(/(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/, '')); if (d) return { v: d.v, nf: d.time ? 'dd.mm.yyyy hh:mm' : 'dd.mm.yyyy' }; }
+    return { v };   // metin olduğu gibi (JSON'da sayı ayrı tiptedir; "00123" metin kalır)
+  }
+  return { v: JSON.stringify(v) };   // iç içe nesne/dizi: metin olarak
+}
+function sheetFromRows(name, rows) {
+  const s = new M.Sheet(name);
+  rows.forEach((row, r) => row.forEach((x, c) => { const p = jsonCellValue(x); if (p.v == null && p.f == null) return; s.cells.set(M.key(r, c), { v: p.v == null ? null : p.v, f: p.f || null, s: p.nf ? { nf: p.nf } : (r === 0 && row.__head ? { b: 1 } : null) }); }));
+  return s;
+}
+function rowsFromArray(a) {
+  if (!a.length) return [];
+  if (a.every(x => Array.isArray(x))) return a;
+  if (a.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+    const keys = []; for (const o of a) for (const k of Object.keys(o)) if (!keys.includes(k)) keys.push(k);
+    const head = keys.slice(); head.__head = true;
+    return [head].concat(a.map(o => keys.map(k => o[k] === undefined ? null : o[k])));
+  }
+  return a.map(x => Array.isArray(x) ? x : [x]);   // karışık / düz değer listesi: tek sütun
+}
+function bookFromData(o) {
+  const wb = new M.Workbook(); wb.sheets = [];
+  const used = new Set(); const nm = n => { let b = String(n || 'Sayfa').replace(/[\\\/?*\[\]:]/g, ' ').slice(0, 31).trim() || 'Sayfa', x = b, i = 2; while (used.has(x.toLocaleUpperCase('tr-TR'))) x = b.slice(0, 27) + ' (' + i++ + ')'; used.add(x.toLocaleUpperCase('tr-TR')); return x; };
+  if (Array.isArray(o)) wb.sheets.push(sheetFromRows(nm('Sayfa1'), rowsFromArray(o)));
+  else if (o && typeof o === 'object') {
+    const ks = Object.keys(o);
+    if (ks.length && ks.every(k => Array.isArray(o[k]))) for (const k of ks) wb.sheets.push(sheetFromRows(nm(k), rowsFromArray(o[k])));
+    else { const rows = [['Alan', 'Değer']]; rows[0].__head = true; for (const k of ks) rows.push([k, o[k]]); wb.sheets.push(sheetFromRows(nm('Sayfa1'), rows)); }
+  } else wb.sheets.push(sheetFromRows(nm('Sayfa1'), [[o]]));
+  if (!wb.sheets.length) wb.sheets.push(new M.Sheet('Sayfa1'));
+  wb.trimEmpty(); wb.recalc(); return wb;
+}
+function readJSON(buf, ext) {
+  let o;
+  try { o = JSON.parse(decodeText(buf)); }
+  catch (e) { throw new Error((ext === 'excello' ? 'Excello dosyası' : 'JSON dosyası') + ' okunamadı: biçim bozuk (' + (e.message || e) + ')'); }
+  if (isBookJSON(o)) {
+    try { return M.Workbook.fromJSON(o); } catch (e) { throw new Error('Çalışma kitabı JSON\'u okunamadı: ' + (e.message || e)); }
+  }
+  if (ext === 'excello') throw new Error('Excello dosyası okunamadı: çalışma kitabı bilgisi yok');
+  return bookFromData(o);
 }
 
 function refToRange(ref) {
@@ -93,7 +156,7 @@ async function readExcelJS(buf) {
   const wb = new M.Workbook(); wb.sheets = [];
   let meta = null;
   ewb.eachSheet(ws => {
-    if (ws.name === '_excello') { try { meta = JSON.parse(String(ws.getCell('A1').value || '') + String(ws.getCell('A2').value || '') + String(ws.getCell('A3').value || '')); } catch (e) { } return; }
+    if (ws.name === '_excello') { try { let j = ''; for (let i = 1; i <= 400; i++) { const v = ws.getCell('A' + i).value; if (v == null || v === '') break; j += String(v); } meta = JSON.parse(j); } catch (e) { } return; }
     const s = new M.Sheet(ws.name); wb.sheets.push(s);
     // sütunlar
     const cc = ws.columnCount || 0;
@@ -108,10 +171,10 @@ async function readExcelJS(buf) {
         let v = cell.value, f = null;
         if (v && typeof v === 'object' && !(v instanceof Date)) {
           if (v.formula != null || v.sharedFormula != null) {
-            f = v.formula;
+            f = v.formula != null ? X.fromFile(v.formula) : null;   // _xlfn./_xlws./_xlpm. önekleri atılır
             if (f != null) shared[cell.address] = { f, r, c };
             if (v.shareType === 'array' && v.ref) arrays.push({ r, c, ref: v.ref });
-            if (f == null && v.sharedFormula) { const m = shared[v.sharedFormula]; try { f = cell.formula || (m ? X.shiftFormula(m.f, r - m.r, c - m.c) : null); } catch (e) { f = m ? X.shiftFormula(m.f, r - m.r, c - m.c) : null; } }
+            if (f == null && v.sharedFormula) { const m = shared[v.sharedFormula]; try { f = cell.formula ? X.fromFile(cell.formula) : (m ? X.shiftFormula(m.f, r - m.r, c - m.c) : null); } catch (e) { f = m ? X.shiftFormula(m.f, r - m.r, c - m.c) : null; } }
             v = v.result; if (v && typeof v === 'object' && !(v instanceof Date)) v = v.error ? X.E(v.error) : null;
           }
           else if (v.richText) v = v.richText.map(t => t.text).join('');
@@ -133,6 +196,13 @@ async function readExcelJS(buf) {
     // birleştirmeler
     const merges = (ws.model && ws.model.merges) || [];
     for (const m of merges) { const g = refToRange(m); if (g) s.merges.push(g); }
+    for (const image of ws.getImages()) {
+      const media = ewb.getImage(image.imageId);
+      const data = media && imageDataURL(media);
+      const row = image.range && image.range.tl && Math.floor(image.range.tl.row);
+      const col = image.range && image.range.tl && Math.floor(image.range.tl.col);
+      if (data && Number.isInteger(row) && Number.isInteger(col) && row >= 0 && col >= 0) s.images.push({ row, col, data, ext: media.extension || 'png' });
+    }
     // dondurma
     const vw = ws.views && ws.views[0];
     if (vw && vw.state === 'frozen') { s.freezeR = vw.ySplit || 0; s.freezeC = vw.xSplit || 0; }
@@ -175,11 +245,13 @@ async function readExcelJS(buf) {
           else if (ru.type === 'top10') o = { type: ru.bottom ? 'bottom' : 'top', a: ru.rank || 10 };
           else if (ru.type === 'aboveAverage') o = { type: ru.aboveAverage === false ? 'below' : 'above' };
           else if (ru.type === 'iconSet') o = { type: 'icons' };
+          else if (ru.type === 'expression' && ru.formulae && ru.formulae[0]) o = { type: 'formula', formula: X.fromFile(String(ru.formulae[0])) };
           if (o) { o.range = { ...g }; o.style = st; s.cf.push(o); }
         }
       }
     } catch (e) { }
   });
+  if (meta && typeof meta.code === 'string') wb.code = meta.code;   // kullanıcının def metni (js/cmd.js)
   if (meta && meta.sheets) meta.sheets.forEach(ms => { const s = wb.sheets.find(x => x.name === ms.name); if (s) { s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf; } });
   if (!wb.sheets.length) wb.sheets.push(new M.Sheet('Sayfa1'));
   return wb;
@@ -189,17 +261,84 @@ function decodeText(buf) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, ''); }
   catch (e) { try { return new TextDecoder('windows-1254').decode(buf); } catch (e2) { return new TextDecoder('latin1').decode(buf); } }
 }
+// ---------- CSV / TSV / TXT ----------
+// Ayraç sezgisi: ilk satırlarda (tırnak dışında) her satırda aynı sayıda geçen aday kazanır; eşitlikte ; > , > sekme > |
+function sniffFS(txt, ext) {
+  if (ext === 'tsv') return '\t';
+  const cands = [';', ',', '\t', '|'], per = cands.map(() => []); let cnt = cands.map(() => 0), q = false, lines = 0, any = false;
+  for (let i = 0; i <= txt.length && lines < 30; i++) {
+    const ch = txt[i];
+    if (ch === '"') q = !q;
+    else if (!q && (ch === '\n' || ch === undefined)) { if (any) { cands.forEach((_, j) => per[j].push(cnt[j])); lines++; } cnt = cands.map(() => 0); any = false; }
+    else if (!q) { if (ch !== '\r' && !/\s/.test(ch)) any = true; const j = cands.indexOf(ch); if (j >= 0) { cnt[j]++; any = true; } }
+  }
+  let best = ext === 'csv' ? ';' : '\t', bs = 0;
+  cands.forEach((c, j) => {
+    const a = per[j]; if (!a.length || !a[0]) return;
+    const freq = {}; a.forEach(x => { if (x) freq[x] = (freq[x] || 0) + 1; });
+    const mode = +Object.keys(freq).sort((x, y) => freq[y] - freq[x] || y - x)[0];
+    const score = freq[mode] * 1000 + mode; if (score > bs) { bs = score; best = c; }
+  });
+  return best;
+}
+function parseDelimited(txt, FS) {
+  const rows = []; let row = [], f = '', q = false, i = 0; const n = txt.length; let quoted = false;
+  const endField = () => { row.push(quoted ? { q: f } : f); f = ''; quoted = false; };
+  while (i < n) {
+    const ch = txt[i];
+    if (q) { if (ch === '"') { if (txt[i + 1] === '"') { f += '"'; i += 2; continue; } q = false; i++; continue; } f += ch; i++; continue; }
+    if (ch === '"' && f === '' && !quoted) { q = true; quoted = true; i++; continue; }
+    if (ch === FS) { endField(); i++; continue; }
+    if (ch === '\r' || ch === '\n') { endField(); rows.push(row); row = []; if (ch === '\r' && txt[i + 1] === '\n') i++; i++; continue; }
+    f += ch; i++;
+  }
+  if (f !== '' || quoted || row.length) { endField(); rows.push(row); }
+  return rows;
+}
+// Ondalık sezgisi: "12,5" gibi değerler virgül, "12.5" gibi değerler nokta ondalık lehine oy verir (3 haneli kesirler binlik olabileceğinden sayılmaz)
+function sniffDecimal(rows, FS) {
+  let comma = 0, dot = 0;
+  for (const row of rows) for (const x of row) {
+    const t = (typeof x === 'string' ? x : x.q).trim(); if (t.length > 30) continue;
+    let m;
+    if ((m = /^[-+]?\d+,(\d+)$/.exec(t)) && m[1].length !== 3) comma++;
+    else if (/^[-+]?\d{1,3}(\.\d{3})+,\d+$/.test(t)) comma++;
+    else if ((m = /^[-+]?\d+\.(\d+)$/.exec(t)) && m[1].length !== 3) dot++;
+    else if (/^[-+]?\d{1,3}(,\d{3})+\.\d+$/.test(t)) dot++;
+  }
+  if (comma !== dot) return comma > dot ? ',' : '.';
+  return FS === ',' ? '.' : ',';
+}
+function textCellValue(t, dec) {
+  if (t === '') return { v: null };
+  if (t.length > 1 && t[0] === '=') { try { const f = X.toStore(t.slice(1)); X.parse(f); return { f }; } catch (e) { return { v: t }; } }
+  const tt = t.trim();
+  if (dec === '.' && !/^[-+]?0\d/.test(tt)) {
+    if (/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(tt)) return { v: parseFloat(tt.replace(/,/g, '')), nf: /\./.test(tt) ? '#,##0.00' : '#,##0' };
+    if (/^[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(tt)) return { v: parseFloat(tt) };
+  }
+  return parseInput(t);
+}
+function readText(buf, ext, name) {
+  const txt = decodeText(buf);
+  const FS = sniffFS(txt, ext); const rows = parseDelimited(txt, FS); const dec = sniffDecimal(rows, FS);
+  const wb = new M.Workbook(); const s = wb.sheets[0];
+  rows.forEach((row, r) => row.forEach((x, c) => {
+    const quoted = typeof x !== 'string'; const t = quoted ? x.q : x;
+    const p = textCellValue(t, dec);
+    if (p.v == null && p.f == null) return;
+    s.cells.set(M.key(r, c), { v: p.v == null ? null : p.v, f: p.f || null, s: p.nf ? { nf: p.nf } : null });
+  }));
+  return wb;
+}
+
 async function readSheetJS(buf, ext) {
+  const isText = ['csv', 'tsv', 'txt'].includes(ext);
+  if (isText) return readText(buf, ext);
   await needSheetJS();
   const XL = G.XLSX;
   let xwb;
-  const isText = ['csv', 'tsv', 'txt'].includes(ext);
-  if (isText) {
-    const txt = decodeText(buf);
-    const first = txt.split(/\r?\n/)[0] || '';
-    const FS = ext === 'tsv' || first.split('\t').length > first.split(';').length && first.split('\t').length > first.split(',').length ? '\t' : (first.split(';').length >= first.split(',').length ? ';' : ',');
-    xwb = XL.read(txt, { type: 'string', FS, raw: true, cellDates: false });
-  } else xwb = XL.read(new Uint8Array(buf), { type: 'array', cellFormula: true, cellNF: true, cellStyles: true, cellDates: false });
+  xwb = XL.read(new Uint8Array(buf), { type: 'array', cellFormula: true, cellNF: true, cellStyles: true, cellDates: false });
   const wb = new M.Workbook(); wb.sheets = [];
   for (const sn of xwb.SheetNames) {
     const ws = xwb.Sheets[sn]; const s = new M.Sheet(sn); wb.sheets.push(s);
@@ -207,7 +346,7 @@ async function readSheetJS(buf, ext) {
     for (const a in ws) {
       if (a[0] === '!') continue;
       const cell = ws[a]; const p = XL.utils.decode_cell(a);
-      let v = cell.v, f = cell.f || null, st = null;
+      let v = cell.v, f = cell.f ? X.fromFile(cell.f) : null, st = null;
       if (cell.t === 'e') v = f ? null : (cell.w || '#N/A');
       if (cell.t === 'd' && v instanceof Date) v = X.dateToSerial(v);
       if (isText && typeof v === 'string') { const pi = parseInput(v); v = pi.v; if (pi.nf) st = { nf: pi.nf }; }
@@ -259,6 +398,7 @@ async function writeExcelJS(wb, fmt) {
   await needExcelJS();
   const ewb = new G.ExcelJS.Workbook(); ewb.creator = 'Excello'; ewb.created = new Date();
   const meta = { v: 1, sheets: [] };
+  let dynArr = false; const valueOnly = [];
   for (const s of wb.sheets) {
     const si = wb.sheets.indexOf(s);
     const views = [{ state: s.freezeR || s.freezeC ? 'frozen' : 'normal', xSplit: s.freezeC || 0, ySplit: s.freezeR || 0, showGridLines: s.grid !== false }];
@@ -268,10 +408,14 @@ async function writeExcelJS(wb, fmt) {
     for (const [k, cell] of s.cells) {
       const r = M.kr(k), c = M.kc(k); const ec = ws.getCell(r + 1, c + 1);
       if (cell.f != null) {
-        const res = wb.value(si, r, c); const result = X.isErr(res) ? { error: /^#(DÖNGÜ|TAŞMA|HESAP)!$/.test(res.code) ? '#REF!' : res.code } : res;
-        if (cell._sp) { ec.value = { formula: cell.f, result, shareType: 'array', ref: X.addr(r, c) + ':' + X.addr(r + cell._sp.h - 1, c + cell._sp.w - 1) }; }
-        else ec.value = { formula: cell.f, result };
+        const res = wb.value(si, r, c); const result = X.isErr(res) ? { error: XL_ERR.has(res.code) ? res.code : '#N/A' } : res;
+        // Excel'e İngilizce ad + "," ayraç + "." ondalık + _xlfn. önekleriyle yazılır (Türkçe/İngilizce her Excel çevirerek gösterir)
+        const xf = X.excelFormula(cell.f);
+        if (xf.f == null) { ec.value = X.isErr(res) ? result : res; valueOnly.push({ sheet: s.name, cell: X.addr(r, c), why: xf.why }); }
+        else if (cell._sp || xf.arr) { ec.value = { formula: xf.f, result, shareType: 'array', ref: cell._sp ? X.addr(r, c) + ':' + X.addr(r + cell._sp.h - 1, c + cell._sp.w - 1) : X.addr(r, c) }; dynArr = true; }
+        else ec.value = { formula: xf.f, result };
       }
+      else if (typeof cell.v === 'string' && XL_ERR.has(cell.v)) ec.value = { error: cell.v };
       else if (cell.v != null) ec.value = cell.v;
       if (cell.s) ec.style = styleToExcel(cell.s);
     }
@@ -285,7 +429,7 @@ async function writeExcelJS(wb, fmt) {
     // doğrulama
     for (const d of s.dv) {
       const g = d.range; let n = 0; const o = { allowBlank: true, showErrorMessage: true, error: d.msg || 'Geçersiz değer', errorTitle: 'Excello' };
-      if (d.type === 'list') { o.type = 'list'; o.formulae = [d.items && d.items.length ? '"' + d.items.join(',') + '"' : (d.src || '').replace(/^=/, '')]; }
+      if (d.type === 'list') { o.type = 'list'; o.formulae = [d.items && d.items.length ? '"' + d.items.join(',') + '"' : (X.toFile((d.src || '').replace(/^=/, '')) || (d.src || '').replace(/^=/, ''))]; }
       else { o.type = d.type === 'textlen' ? 'textLength' : d.type; if (d.min != null && d.max != null) { o.operator = 'between'; o.formulae = [d.min, d.max]; } else if (d.min != null) { o.operator = 'greaterThanOrEqual'; o.formulae = [d.min]; } else if (d.max != null) { o.operator = 'lessThanOrEqual'; o.formulae = [d.max]; } else continue; }
       const r2 = Math.min(g.r2, g.r1 + 2000);
       for (let r = g.r1; r <= r2; r++) for (let c = g.c1; c <= g.c2; c++) { if (n++ > 5000) break; ws.getCell(r + 1, c + 1).dataValidation = o; }
@@ -310,6 +454,7 @@ async function writeExcelJS(wb, fmt) {
       else if (ru.type === 'notblank') rule = { type: 'expression', formulae: [`LEN(TRIM(${tl}))>0`], style: st };
       else if (ru.type === 'neg') rule = { type: 'cellIs', operator: 'lessThan', formulae: ['0'], style: st };
       else if (ru.type === 'icons') rule = { type: 'iconSet', iconSet: '3Arrows', cfvo: [{ type: 'percent', value: 0 }, { type: 'percent', value: 33 }, { type: 'percent', value: 67 }] };
+      else if (ru.type === 'formula') { const ff = X.toFile(ru.formula); if (ff) rule = { type: 'expression', formulae: [ff], style: st }; }
       if (rule) { rule.priority = 1; try { ws.addConditionalFormatting({ ref, rules: [rule] }); } catch (e) { } }
     }
     // grafikleri resim olarak göm
@@ -321,31 +466,62 @@ async function writeExcelJS(wb, fmt) {
         ws.addImage(id, { tl: { col: pos.c, row: pos.r }, ext: { width: ch.w || 480, height: ch.h || 300 } });
       } catch (e) { console.warn(e); }
     }
+    for (const image of s.images || []) {
+      if (!image.data || !Number.isInteger(image.row) || !Number.isInteger(image.col)) continue;
+      const match = /^data:image\/(?:png|jpe?g|gif);base64,(.+)$/i.exec(image.data);
+      if (!match) continue;
+      const extension = image.ext === 'jpeg' ? 'jpeg' : image.ext === 'jpg' ? 'jpeg' : image.ext || 'png';
+      const id = ewb.addImage({ base64: match[1], extension });
+      ws.addImage(id, { tl: { col: image.col, row: image.row }, ext: { width: s.colW[image.col] || 88, height: s.rowH[image.row] || 26 }, editAs: 'oneCell' });
+    }
     meta.sheets.push({ name: s.name, charts: s.charts });
   }
-  if (meta.sheets.some(m => m.charts && m.charts.length)) {
+  if (wb.code && String(wb.code).trim()) meta.code = String(wb.code);
+  if (meta.code || meta.sheets.some(m => m.charts && m.charts.length)) {
+    // gizli (veryHidden) sayfa: yalnız düz metin, formül yok; hücre başına en çok 32 000 karakter
     const ms = ewb.addWorksheet('_excello', { state: 'veryHidden' });
-    const j = JSON.stringify(meta); ms.getCell('A1').value = j.slice(0, 32000); ms.getCell('A2').value = j.slice(32000, 64000) || null; ms.getCell('A3').value = j.slice(64000, 96000) || null;
+    const j = JSON.stringify(meta); for (let i = 0, n = 1; i < j.length && n <= 400; i += 32000, n++) ms.getCell('A' + n).value = j.slice(i, i + 32000);
   }
   ewb.views = [{ activeTab: wb.active }];
   let out = new Uint8Array(await ewb.xlsx.writeBuffer());
-  if (fmt === 'xltx') out = await patchContentType(out, 'application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml');
+  if (fmt === 'xltx' || dynArr) out = await patchZip(out, fmt === 'xltx', dynArr);
+  out.valueOnly = valueOnly;
   return out;
 }
+const XL_ERR = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A']);
+// Excel 365'in dinamik dizi işareti (cm="1" + xl/metadata.xml): yoksa dizi formülleri eski {=...} gibi görünür
+const DA_META = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>';
 function chartAnchor(s, ch) {
   // grafik konumunu (px) hücre konumuna çevir
   let x = 0, c = 0; while (c < 500) { const w = s.hiddenC.has(c) ? 0 : (s.colW[c] || 88); if (x + w > ch.x) break; x += w; c++; }
   let y = 0, r = 0; while (r < 100000) { const hh = s.hiddenR.has(r) ? 0 : (s.rowH[r] || 26); if (y + hh > ch.y) break; y += hh; r++; }
   return { c: c + (ch.x - x) / (s.colW[c] || 88), r: r + (ch.y - y) / (s.rowH[r] || 26) };
 }
-async function patchContentType(u8, ct) {
+// ExcelJS çıktısını zip düzeyinde düzelt: şablon içerik türü (xltx) ve dinamik dizi işareti
+async function patchZip(u8, template, dynArr) {
   await needSheetJS();
   const CFB = G.XLSX.CFB;
   const z = CFB.read(u8, { type: 'array' });
-  const ent = CFB.find(z, '[Content_Types].xml');
-  let xml = new TextDecoder().decode(ent.content instanceof Uint8Array ? ent.content : new Uint8Array(ent.content));
-  xml = xml.replace('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', ct);
-  ent.content = new TextEncoder().encode(xml); ent.size = ent.content.length;
+  const rd = ent => new TextDecoder().decode(ent.content instanceof Uint8Array ? ent.content : new Uint8Array(ent.content));
+  const wr = (ent, xml) => { ent.content = new TextEncoder().encode(xml); ent.size = ent.content.length; };
+  const ct = CFB.find(z, '[Content_Types].xml'); let ctx = rd(ct);
+  if (template) ctx = ctx.replace('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml');
+  if (dynArr) {
+    let n = 0;
+    z.FullPaths.forEach((p, i) => {
+      if (!/xl\/worksheets\/sheet\d+\.xml$/.test(p)) return;
+      const ent = z.FileIndex[i]; const x = rd(ent);
+      const y = x.replace(/<c ([^>]*[^/>])>(<f [^>]*t="array")/g, (m, a, f) => { n++; return '<c ' + a.replace(/\s*cm="\d+"/, '') + ' cm="1">' + f; });
+      if (y !== x) wr(ent, y);
+    });
+    if (n && !CFB.find(z, '/xl/metadata.xml')) {
+      CFB.utils.cfb_add(z, '/xl/metadata.xml', new TextEncoder().encode(DA_META));
+      ctx = ctx.replace('</Types>', '<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/></Types>');
+      const rel = CFB.find(z, '/xl/_rels/workbook.xml.rels');
+      wr(rel, rd(rel).replace('</Relationships>', '<Relationship Id="rIdExcelloMeta" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/></Relationships>'));
+    }
+  }
+  wr(ct, ctx);
   const outp = CFB.write(z, { type: 'array', fileType: 'zip', compression: true });
   return outp instanceof Uint8Array ? outp : new Uint8Array(outp);
 }
@@ -397,9 +573,12 @@ async function save(wb, fmt) {
   if (fmt === 'xlsx' || fmt === 'xltx' || fmt === 'xlsm') data = await writeExcelJS(wb, fmt === 'xlsm' ? 'xlsx' : fmt);
   else if (fmt === 'csv') data = writeCSV(wb);
   else if (fmt === 'excello') data = new TextEncoder().encode(JSON.stringify(wb.toJSON()));
+  else if (fmt === 'json') data = new TextEncoder().encode(JSON.stringify(wb.toJSON(), null, 1));   // açık biçim: tam çalışma kitabı
   else data = await writeSheetJS(wb, fmt);
   const f = FORMATS[fmt] || { ext: fmt, mime: 'application/octet-stream' };
-  return { blob: new Blob([data], { type: f.mime }), name: (wb.name || 'Excello') + '.' + f.ext, mime: f.mime, ext: f.ext };
+  const res = { blob: new Blob([data], { type: f.mime }), name: (wb.name || 'Excello') + '.' + f.ext, mime: f.mime, ext: f.ext };
+  if (data.valueOnly && data.valueOnly.length) res.valueOnly = data.valueOnly;   // Excel'de karşılığı olmadığı için değer olarak yazılan formüller
+  return res;
 }
 
 // ---------- Yazdır / PDF ----------
@@ -438,5 +617,5 @@ function print(wb, sel) {
   setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { const w = open(); } setTimeout(() => fr.remove(), 60000); }, 300);
 }
 
-G.XIO = { open, save, print, parseInput, FORMATS, OPEN_ACCEPT, needExcelJS, needSheetJS, rangeRef, refToRange };
+G.XIO = { open, save, print, parseInput, FORMATS, OPEN_ACCEPT, needExcelJS, needSheetJS, rangeRef, refToRange, readJSON, readText };
 })(window);

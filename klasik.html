@@ -13,7 +13,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="css/klasik.css">
+<link rel="stylesheet" href="css/klasik.css?v=35">
+<link rel="stylesheet" href="css/panel.css?v=35">
 </head>
 <body>
 <div id="app">
@@ -25,6 +26,12 @@
       <span id="saveState">Kaydedildi</span>
     </div>
     <div class="spacer"></div>
+    <div class="xp-view" role="group" aria-label="Görünüm"><button id="vClassic" class="on" title="Klasik (Excel benzeri) görünüm">Klasik</button><button id="vModern" title="Modern görünüme geç">Modern</button></div>
+    <button id="btnTheme" class="xp-topbtn" title="Koyu / açık tema" aria-label="Koyu / açık tema" data-icon="moon"></button>
+    <button id="btnMulti" class="xp-topbtn" title="Çoklu seç: açıkken her tık / dokunma seçime ekler (Ctrl gibi). Kapatmak: Esc ya da yeniden tık" aria-label="Çoklu seç" aria-pressed="false" data-icon="grid"><span class="xp-tl">Çoklu seç</span></button>
+    <button id="btnFuncs" class="xp-topbtn" title="Fonksiyonlar (def)" data-icon="calc"><span class="xp-tl">Fonksiyonlar</span></button>
+    <button id="btnCards" class="xp-topbtn" title="Formül ve komut kartları" data-icon="list"><span class="xp-tl">Formüller</span></button>
+    <button id="btnPanel" class="xp-topbtn" title="Sağ paneli aç / kapat" aria-label="Sağ panel" data-icon="layers"><span class="xp-tl">Panel</span></button>
     <button id="btnUndo" class="ic" aria-label="Geri al" title="Geri al (Ctrl+Z)" data-icon="undo" disabled></button>
     <button id="btnRedo" class="ic" aria-label="Yinele" title="Yinele (Ctrl+Y)" data-icon="redo" disabled></button>
     <button id="btnSave" class="btn primary" title="Kaydet (Ctrl+S)" data-icon="save"><span class="hide-sm">Kaydet</span></button>
@@ -35,15 +42,17 @@
     <button id="nameBox" class="namebox" title="Hücreye git">A1</button>
     <button id="btnRecipes" class="fbtn wand" title="Hazır Hesaplar" data-icon="wand"><span class="hide-sm">Hazır Hesap</span></button>
     <button id="btnFx" class="fbtn" title="İşlev sihirbazı"><span class="fx">fx</span></button>
-    <input id="fInput" class="finput" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Değer yazın ya da Hazır Hesap kullanın">
+    <input id="fInput" class="finput" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Değer, =formül ya da komut yazın (ör. list if Adet > 5)">
     <button id="fCancel" class="ic sm fe" aria-label="Vazgeç" data-icon="x"></button>
     <button id="fOk" class="ic sm fe ok" aria-label="Onayla" data-icon="check"></button>
   </div>
+  <div id="mainRow" class="xp-row">
   <main id="gridWrap" class="gridwrap">
     <canvas id="cv"></canvas>
     <div id="scroller" class="scroller"><div id="spacer" class="spacer-el"></div></div>
     <textarea id="editor" class="editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
   </main>
+  </div>
   <div id="pickbar" class="pickbar">
     <div class="pk-txt"><small id="pickLabel">Hücreleri seçin</small><b id="pickRef">—</b></div>
     <button id="pickCancel" class="btn">Vazgeç</button>
@@ -56,14 +65,17 @@
     <div id="stats" class="stats"></div>
   </footer>
 </div>
-<script src="js/formula.js"></script>
-<script src="js/model.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/chart.js"></script>
-<script src="js/io.js"></script>
-<script src="js/grid.js"></script>
-<script src="js/wizard.js"></script>
-<script src="js/app.js"></script>
+<script src="js/formula.js?v=35"></script>
+<script src="js/model.js?v=35"></script>
+<script src="js/cmd.js?v=35"></script>
+<script src="js/ui.js?v=35"></script>
+<script src="js/chart.js?v=35"></script>
+<script src="js/io.js?v=35"></script>
+<script src="js/panel.js?v=35"></script>
+<script src="js/ai.js?v=35"></script>
+<script src="js/grid.js?v=35"></script>
+<script src="js/wizard.js?v=35"></script>
+<script src="js/app.js?v=35"></script>
 <script>document.querySelectorAll('[data-icon]').forEach(function (e) { e.insertAdjacentHTML('afterbegin', UI.icon(e.dataset.icon)); });</script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // Excello tablo görünümü: tuval çizimi, dokunma/fare/klavye, hücre düzenleyici
 (function (G) {
 'use strict';
-const X = G.XF, M = G.XM;
+const X = G.XF, M = G.XM, U = G.UI;
 const DEF_W = 88, DEF_H = 26, HW = 46, HH = 26;
 const isTouchDev = () => matchMedia('(pointer: coarse)').matches;
 
@@ -15,6 +15,7 @@ class Grid {
     this.editor = wrap.querySelector('#editor');
     this.extraR = 0; this.extraC = 0; this.geoKey = ''; this.colX = [0]; this.rowY = [0];
     this.editing = null; // {r,c,mode,src}
+    this.imageCache = new Map();
     this.readTheme();
     this.scroller.addEventListener('scroll', () => { this.growIfNeeded(); this.render(); this.app.positionCharts && this.app.positionCharts(); this.placeEditor(); }, { passive: true });
     new ResizeObserver(() => { this.resize(); }).observe(wrap);
@@ -151,6 +152,22 @@ class Grid {
       const o = info(m.r1, m.c1); ctx.fillStyle = (o.cf && o.cf.bg) || (o.st && o.st.bg) || col.bg; ctx.fillRect(x, y, w - 1, h - 1);
       if (sh.grid !== false) { ctx.strokeStyle = col.grid; ctx.strokeRect(Math.round(x) - 0.5, Math.round(y) - 0.5, Math.round(w), Math.round(h)); }
     }
+    for (const image of sh.images || []) {
+      if (image.row < r0 || image.row > r1 || image.col < c0 || image.col > c1) continue;
+      let img = this.imageCache.get(image.data);
+      if (!img) {
+        img = new Image(); this.imageCache.set(image.data, img);
+        img.onload = () => this.render();
+        img.src = image.data;
+      }
+      if (!img.complete || !img.naturalWidth) continue;
+      const x = this.xOf(image.col), y = this.yOf(image.row), w = this.cw(image.col), h = this.rh(image.row);
+      const scale = Math.min((w - 8) / img.naturalWidth, (h - 8) / img.naturalHeight);
+      if (scale <= 0) continue;
+      const iw = img.naturalWidth * scale, ih = img.naturalHeight * scale;
+      ctx.save(); ctx.beginPath(); ctx.rect(x + 2, y + 2, w - 4, h - 4); ctx.clip();
+      ctx.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih); ctx.restore();
+    }
     // 4) kenarlıklar
     for (let r = r0; r <= r1; r++) {
       const h = this.rh(r); if (!h) continue; const y = this.yOf(r);
@@ -278,8 +295,14 @@ class Grid {
     if (this.refMarks) for (const m of this.refMarks) { if (m.si !== this.si) continue; const q = this.rectOf(m); ctx.fillStyle = m.color + '22'; ctx.fillRect(q.x, q.y, q.w, q.h); ctx.strokeStyle = m.color; ctx.lineWidth = 2; ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); }
     // kopya çerçevesi
     if (app.clip && app.clip.si === this.si) { const q = this.rectOf(app.clip); ctx.setLineDash([5, 4]); ctx.strokeStyle = col.accent; ctx.lineWidth = 2; ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); ctx.setLineDash([]); }
+    if (app.clipExtra) { ctx.setLineDash([5, 4]); ctx.strokeStyle = col.accent; ctx.lineWidth = 2; for (const g of app.clipExtra) { if (g.si !== this.si) continue; const q = this.rectOf(g); ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); } ctx.setLineDash([]); }
+    if (app.sels && app.sels.length) for (const g of app.sels) {
+      const q = this.rectOf(g); ctx.fillStyle = col.selFill; ctx.fillRect(q.x, q.y, q.w, q.h);
+      ctx.strokeStyle = col.accent; ctx.lineWidth = 1.5; ctx.strokeRect(Math.round(q.x) + 1, Math.round(q.y) + 1, Math.round(q.w) - 2, Math.round(q.h) - 2); ctx.lineWidth = 1;
+    }
     const s = app.sel; if (!s) return;
     const q = this.rectOf(s);
+    if (app.sels && app.sels.length && s.r1 === s.r2 && s.c1 === s.c2) { ctx.fillStyle = col.selFill; ctx.fillRect(q.x, q.y, q.w, q.h); }
     const multi = s.r1 !== s.r2 || s.c1 !== s.c2;
     if (multi) { ctx.fillStyle = col.selFill; ctx.fillRect(q.x, q.y, q.w, q.h); const a = this.cellRect(s.r, s.c); ctx.fillStyle = col.bg; ctx.globalAlpha = 0.0; ctx.fillRect(a.x, a.y, a.w, a.h); ctx.globalAlpha = 1; }
     const pick = app.pick && app.pick.active;
@@ -297,13 +320,13 @@ class Grid {
     if (dv && dv.type === 'list' && !this.editing) { const a = this.cellRect(s.r, s.c); const bx = a.x + a.w - 22, by = a.y + 3, bh = a.h - 6; ctx.fillStyle = col.dark ? '#3f3f46' : '#f4f4f5'; rr(ctx, bx, by, 19, bh, 4); ctx.fill(); ctx.strokeStyle = col.headFg; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(bx + 5, by + bh / 2 - 2); ctx.lineTo(bx + 9.5, by + bh / 2 + 2.5); ctx.lineTo(bx + 14, by + bh / 2 - 2); ctx.stroke(); ctx.lineWidth = 1; }
   }
   drawHeaders(rowsS, colsS, rowsF, colsF) {
-    const ctx = this.ctx, col = this.col, W = this.W, H = this.H; const hw = this.hw(), hh = this.hh(); const s = this.app.sel;
+    const ctx = this.ctx, col = this.col, W = this.W, H = this.H; const hw = this.hw(), hh = this.hh(); const s = this.app.sel; const ex = this.app.sels || [];
     ctx.fillStyle = col.head; ctx.fillRect(0, 0, W, hh); ctx.fillRect(0, 0, hw, H);
     ctx.font = `500 ${(11.5 * Math.min(1.2, Math.max(0.85, this.z))).toFixed(1)}px -apple-system, "Segoe UI", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const fw = this.colX[this.fc], fh = this.rowY[this.fr];
     const doCols = (c0, c1, clipX, clipW) => {
       ctx.save(); ctx.beginPath(); ctx.rect(clipX, 0, clipW, hh); ctx.clip();
-      for (let c = c0; c <= c1; c++) { const w = this.cw(c); if (!w) continue; const x = this.xOf(c); const on = s && c >= s.c1 && c <= s.c2;
+      for (let c = c0; c <= c1; c++) { const w = this.cw(c); if (!w) continue; const x = this.xOf(c); const on = s && c >= s.c1 && c <= s.c2 || ex.some(g => c >= g.c1 && c <= g.c2);
         if (on) { ctx.fillStyle = col.headSel; ctx.fillRect(x, 0, w, hh); ctx.fillStyle = col.accent; ctx.fillRect(x, hh - 2, w, 2); }
         ctx.fillStyle = on ? col.accent : col.headFg; ctx.fillText(X.colName(c), x + w / 2, hh / 2 + 0.5);
         ctx.fillStyle = col.grid; ctx.fillRect(Math.round(x + w) - 1, 4, 1, hh - 8); }
@@ -311,7 +334,7 @@ class Grid {
     };
     const doRows = (r0, r1, clipY, clipH) => {
       ctx.save(); ctx.beginPath(); ctx.rect(0, clipY, hw, clipH); ctx.clip();
-      for (let r = r0; r <= r1; r++) { const h = this.rh(r); if (!h) continue; const y = this.yOf(r); const on = s && r >= s.r1 && r <= s.r2;
+      for (let r = r0; r <= r1; r++) { const h = this.rh(r); if (!h) continue; const y = this.yOf(r); const on = s && r >= s.r1 && r <= s.r2 || ex.some(g => r >= g.r1 && r <= g.r2);
         if (on) { ctx.fillStyle = col.headSel; ctx.fillRect(0, y, hw, h); ctx.fillStyle = col.accent; ctx.fillRect(hw - 2, y, 2, h); }
         ctx.fillStyle = on ? col.accent : col.headFg; if (h > 9) ctx.fillText(String(r + 1), hw / 2, y + h / 2 + 0.5);
         ctx.fillStyle = col.grid; ctx.fillRect(4, Math.round(y + h) - 1, hw - 8, 1); }
@@ -333,6 +356,34 @@ class Grid {
     if (h.t === 'row') { const a = extend ? s.r : h.r; app.setSel({ r: a, c: extend ? s.c : 0, c1: 0, c2: this.nC - 1, r1: Math.min(a, h.r), r2: Math.max(a, h.r) }); return; }
     if (extend) app.setSel(this.expandMerges({ r: s.r, c: s.c, r1: Math.min(s.r, h.r), c1: Math.min(s.c, h.c), r2: Math.max(s.r, h.r), c2: Math.max(s.c, h.c) }));
     else { const m = this.wb.mergeAt(this.si, h.r, h.c); app.setSel(m ? { r: m.r1, c: m.c1, r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 } : { r: h.r, c: h.c, r1: h.r, c1: h.c, r2: h.r, c2: h.c }); }
+  }
+  // Ctrl+tık: seçili parçaya tıklanırsa onu kaldırır (true döner); değilse eski seçimi parça olarak saklayıp yenisini başlatır
+  multiHit(h) {
+    const app = this.app; const nR = this.nR, nC = this.nC;
+    const all = [...app.sels, app.sel];
+    const eq = (g, q) => g.r1 === q.r1 && g.r2 === q.r2 && g.c1 === q.c1 && g.c2 === q.c2;
+    if (h.t === 'cell') return all.findIndex(g => h.r >= g.r1 && h.r <= g.r2 && h.c >= g.c1 && h.c <= g.c2);
+    if (h.t === 'col') return all.findIndex(g => eq(g, { r1: 0, r2: nR - 1, c1: h.c, c2: h.c }));
+    if (h.t === 'row') return all.findIndex(g => eq(g, { r1: h.r, r2: h.r, c1: 0, c2: nC - 1 }));
+    return -1;
+  }
+  ctrlToggle(h) {
+    const app = this.app;
+    const all = [...app.sels, app.sel];
+    const eq = (g, q) => g.r1 === q.r1 && g.r2 === q.r2 && g.c1 === q.c1 && g.c2 === q.c2;
+    const hitIdx = this.multiHit(h);
+    if (hitIdx >= 0 && all.length === 1) return true;
+    if (hitIdx >= 0) {
+      all.splice(hitIdx, 1);
+      const prim = all.pop(); app._multiOp = true; app.sels = all;
+      app.setSel(Object.assign({}, prim, { r: prim.r != null ? prim.r : prim.r1, c: prim.c != null ? prim.c : prim.c1 }));
+      app._multiOp = false; app.updateStats();
+      return true;
+    }
+    if (!app.sels.some(g => eq(g, app.sel))) app.sels.push(Object.assign({}, app.sel));
+    app._multiOp = true;
+    this.selectAt(h, false);
+    return false;
   }
   expandMerges(s) {
     let ch = true; const ms = this.sh.merges; let k = 0;
@@ -364,21 +415,30 @@ class Grid {
       if (e.button !== 0 || e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y); this.app.closePopups && this.app.closePopups();
       if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
+      const multi = e.ctrlKey || e.metaKey || this.app.multiMode;
+      if (h.t === 'col' && !this.app.pick?.active && !this.editing && !multi) { drag = { t: 'colMove', i: h.c, target: h.c, startX: p.x, moved: false }; e.preventDefault(); return; }
       if (h.t === 'filter') { e.preventDefault(); this.app.openFilter(h.c); return; }
       if (h.t === 'dv') { e.preventDefault(); this.app.openDvList(h.r, h.c); return; }
       if (this.app.pick && this.app.pick.active && h.t === 'cell') { e.preventDefault(); this.selectAt(h, e.shiftKey); drag = { t: 'sel' }; return; }
       if (this.editing && h.t === 'cell' && this.canInsertRef()) { e.preventDefault(); this._refAnchor = h; this.insertRef({ r1: h.r, c1: h.c, r2: h.r, c2: h.c }, !this._refIns || this._refIns.end !== this.activeInput().selectionStart); drag = { t: 'ref' }; return; }
       if (this.editing) this.commitEdit();
+      if (multi && !e.shiftKey && !(this.app.pick && this.app.pick.active) && (h.t === 'cell' || h.t === 'col' || h.t === 'row' || h.t === 'handle')) {
+        e.preventDefault(); this.app.focusGrid();
+        if (h.t === 'handle') h.t = 'cell';
+        if (this.ctrlToggle(h)) { drag = null; return; }
+        this.app._multiOp = true; drag = { t: h.t === 'cell' ? 'sel' : h.t, multi: true };
+        return;
+      }
       if (h.t === 'handle') { e.preventDefault(); drag = { t: 'fill', src: { ...this.app.sel } }; return; }
       this.selectAt(h, e.shiftKey); drag = { t: h.t === 'cell' ? 'sel' : h.t }; e.preventDefault();
       this.app.focusGrid();
     });
     addEventListener('mousemove', e => {
       const p = this.local(e);
-      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
+      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'col' ? 'grab' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
       this.dragMove(drag, p);
     });
-    addEventListener('mouseup', e => { if (drag) { this.dragEnd(drag); drag = null; } });
+    addEventListener('mouseup', e => { if (drag) { const d = drag; drag = null; this.dragEnd(d, e); if (d.multi) { this.app._multiOp = false; this.app.updateStats(); } } });
     sc.addEventListener('dblclick', e => {
       if (e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y);
@@ -388,12 +448,17 @@ class Grid {
     sc.addEventListener('contextmenu', e => {
       if (e.target.closest('.chart')) return;
       e.preventDefault(); const p = this.local(e); const h = this.hit(p.x, p.y);
-      if (h.t === 'cell') { const s = this.app.sel; if (!(h.r >= s.r1 && h.r <= s.r2 && h.c >= s.c1 && h.c <= s.c2)) this.selectAt(h); }
+      if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) this.selectAt(h); }
       this.app.contextMenu(e.clientX, e.clientY, h);
     });
     sc.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); this.app.setZoom(this.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
   }
   dragMove(d, p) {
+    if (d.t === 'colMove') {
+      if (!d.moved && Math.abs(p.x - d.startX) > 7) d.moved = true;
+      if (d.moved && p.y <= this.hh()) { d.target = this.colAt(Math.max(this.hw() + 1, Math.min(this.W - 1, p.x))); this.scroller.style.cursor = 'grabbing'; }
+      return;
+    }
     if (d.t === 'colB') { const nw = Math.max(16, d.orig + (p.x - d.start) / this.z); this.sh.colW[d.i] = Math.round(nw); d.changed = true; this.geoKey = ''; this.render(); this.app.positionCharts(); return; }
     if (d.t === 'rowB') { const nh = Math.max(10, d.orig + (p.y - d.start) / this.z); this.sh.rowH[d.i] = Math.round(nh); d.changed = true; this.geoKey = ''; this.render(); return; }
     this.autoScroll(p);
@@ -410,9 +475,16 @@ class Grid {
       d.dst = g; this.app.setSel(Object.assign({ r: s.r, c: s.c }, g));
     }
   }
-  dragEnd(d) {
+  dragEnd(d, e) {
+    if (d.t === 'colMove') {
+      this.scroller.style.cursor = '';
+      if (d.moved) this.app.moveColumn(d.i, d.target);
+      else this.selectAt({ t: 'col', c: d.i }, e && e.shiftKey);
+    }
     if ((d.t === 'colB' || d.t === 'rowB') && d.changed) { this.app.markGeo(); }
-    if (d.t === 'fill' && d.dst) this.app.autofill(d.src, d.dst);
+    if (d.t === 'fill' && d.dst) {
+      if (!(d.dst.r1 === d.src.r1 && d.dst.r2 === d.src.r2 && d.dst.c1 === d.src.c1 && d.dst.c2 === d.src.c2)) this.app.fillHandleMenu(d.src, d.dst, e);
+    }
     if (this._as) { clearInterval(this._as); this._as = null; }
   }
   autoScroll(p) {
@@ -435,6 +507,14 @@ class Grid {
       const pickMode = this.app.pick && this.app.pick.active;
       if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
       if (h.t === 'handle') { T.mode = 'drag'; T.d = { t: 'fill', src: { ...this.app.sel } }; e.preventDefault(); return; }
+      if (this.app.multiMode && !pickMode && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
+        // seçili parçaya dokunma: kısa → parçayı kaldır, uzun → menü (seçim bozulmaz); boş yere dokunma: yeni parça (+ sürükleyerek aralık)
+        e.preventDefault(); if (this.editing) this.commitEdit();
+        if (this.multiHit(h) >= 0) T.mode = 'mpending';
+        else { this.ctrlToggle(h); this.app._multiOp = true; T.mode = 'multi'; T.d = { t: h.t === 'cell' ? 'sel' : h.t, multi: true }; }
+        T.timer = setTimeout(() => { if (!T || T.moved) return; if (T.mode === 'multi') { this.app._multiOp = false; this.app.updateStats(); } T.mode = 'mlong'; navigator.vibrate && navigator.vibrate(15); }, 420);
+        return;
+      }
       if (h.t === 'cell' && (pickMode || this.app.selectMode || (this.editing && this.canInsertRef()))) {
         e.preventDefault();
         if (this.editing && !pickMode && this.canInsertRef()) { this._refAnchor = h; this.insertRef({ r1: h.r, c1: h.c, r2: h.r, c2: h.c }, !this._refIns || this._refIns.end !== this.activeInput().selectionStart); T.mode = 'drag'; T.d = { t: 'ref' }; return; }
@@ -442,12 +522,18 @@ class Grid {
         this.selectAt(h); T.mode = 'drag'; T.d = { t: 'sel' }; return;
       }
       if (h.t === 'col' || h.t === 'row') return; // dokunma ile başlıktan seçim (bırakınca)
-      T.timer = setTimeout(() => { if (!T || T.moved || T.mode) return; T.mode = 'long'; if (h.t === 'cell') { const s = this.app.sel; if (!(h.r >= s.r1 && h.r <= s.r2 && h.c >= s.c1 && h.c <= s.c2)) { if (this.editing) this.commitEdit(); this.selectAt(h); } } navigator.vibrate && navigator.vibrate(15); }, 420);
+      T.timer = setTimeout(() => { if (!T || T.moved || T.mode) return; T.mode = 'long'; if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) { if (this.editing) this.commitEdit(); this.selectAt(h); } } navigator.vibrate && navigator.vibrate(15); }, 420);
     }, { passive: false });
     sc.addEventListener('touchmove', e => {
       if (!T) return;
       if (T.mode === 'pinch' && e.touches.length === 2) { e.preventDefault(); const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); this.app.setZoom(T.z0 * d / T.d0); return; }
       const p = pt(e.touches[0]);
+      if (T.mode === 'multi' || T.mode === 'mpending' || T.mode === 'mlong') {
+        e.preventDefault();
+        if (!T.moved && Math.hypot(p.x - T.p0.x, p.y - T.p0.y) > 8) T.moved = true;
+        if (T.moved && T.mode === 'multi' && T.d) this.dragMove(T.d, p);
+        return;
+      }
       if (!T.moved && Math.hypot(p.x - T.p0.x, p.y - T.p0.y) > 8) { T.moved = true; if (!T.mode) { clearTimeout(T.timer); T.mode = 'scroll'; } else if (T.mode === 'long') { T.mode = 'drag'; T.d = { t: T.h.t === 'cell' ? 'sel' : 'sel' }; } }
       if (T.mode === 'drag' || T.mode === 'long') { e.preventDefault(); if (T.d) this.dragMove(T.d, p); }
     }, { passive: false });
@@ -455,6 +541,9 @@ class Grid {
       if (!T) return; clearTimeout(T.timer);
       const t = T; T = null;
       if (t.mode === 'pinch') { this.app.markGeo(true); return; }
+      if (t.mode === 'multi') { e.preventDefault(); if (t.d) this.dragEnd(t.d); this.app._multiOp = false; this.app.updateStats(); return; }
+      if (t.mode === 'mpending') { e.preventDefault(); if (!t.moved) this.ctrlToggle(t.h); return; }
+      if (t.mode === 'mlong') { e.preventDefault(); this.app._multiOp = false; const r = sc.getBoundingClientRect(); this.app.contextMenu(t.p0.x + r.left, t.p0.y + r.top, t.h); return; }
       if (t.mode === 'drag') { e.preventDefault(); if (t.d) this.dragEnd(t.d); return; }
       if (t.mode === 'long') { e.preventDefault(); const r = sc.getBoundingClientRect(); this.app.contextMenu(t.p0.x + r.left, t.p0.y + r.top, t.h); return; }
       if (t.mode === 'scroll') return;
@@ -474,7 +563,7 @@ class Grid {
       }
       this.selectAt(h); lastTap = { t: now, r: h.r, c: h.c };
     }, { passive: false });
-    sc.addEventListener('touchcancel', () => { if (T) clearTimeout(T.timer); T = null; });
+    sc.addEventListener('touchcancel', () => { if (T) clearTimeout(T.timer); T = null; this.app._multiOp = false; });
   }
 
   // ---------- düzenleyici ----------
@@ -482,6 +571,7 @@ class Grid {
   syncInputs(from) { const t = from.value; if (from !== this.editor) this.editor.value = t; if (from !== this.app.fInput) this.app.fInput.value = t; this.fitEditor(); }
   bindEditor() {
     const ed = this.editor;
+    U.formulaAutocomplete(ed, this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c });
     ed.addEventListener('input', () => { this._refIns = null; this.syncInputs(ed); this.updateRefMarks(); this.app.onEditInput && this.app.onEditInput(ed.value); });
     ed.addEventListener('keydown', e => this.editorKey(e, ed));
     ed.addEventListener('blur', () => { setTimeout(() => { if (!this.editing || this.editing.src !== 'cell') return; const ae = document.activeElement; if (ae === ed || ae === this.app.fInput) return; if (this.app.keepEdit) return; this.commitEdit(); }, 120); });
@@ -551,7 +641,8 @@ class Grid {
     }
     this.endEdit();
     if (this.si !== ed.si) { this.wb.active = ed.si; this.app.refreshSheet(); }
-    if (move) this.app.moveSel(move);
+    if (move && !this.app._skipMove) this.app.moveSel(move);
+    this.app._skipMove = false;
     return true;
   }
   cancelEdit() { const ed = this.editing; this.endEdit(); if (ed && ed.si !== this.si) { this.wb.active = ed.si; this.app.refreshSheet(); } }

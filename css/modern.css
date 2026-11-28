@@ -29,6 +29,13 @@ html.dark .m-tab.on { color: #bbf7d0; }
 .m-act:hover { background: var(--surface-2); }
 .m-act .i { width: 18px; height: 18px; color: var(--muted); }
 .m-foot { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.m-template-list { display: grid; gap: 10px; }
+.m-template-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.m-template-card p, .m-template-note { color: var(--muted); font-size: 13px; margin: 5px 0 0; line-height: 1.45; }
+.m-template-heading { margin: 10px 0 0; font-size: 14px; }
+.m-template-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.m-template-source { color: var(--accent-2); font-weight: 650; text-decoration: none; padding: 8px 0; }
+.m-template-source:hover { text-decoration: underline; }
 
 /* ana alan */
 .m-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -49,6 +56,7 @@ html.dark .m-view.on { color: #04210f; }
 .m-searchbox { display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 10px; height: 40px; flex: 1; min-width: 160px; max-width: 320px; }
 .m-searchbox .i { width: 17px; height: 17px; color: var(--muted); }
 .m-search { border: 0; outline: none; background: transparent; flex: 1; min-width: 0; height: 100%; }
+.recipe-search { width: 100%; margin-bottom: 8px; }
 .m-tools .btn { height: 40px; border-radius: 12px; background: var(--surface); }
 .m-tools .btn .i { width: 18px; height: 18px; }
 .m-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -278,3 +286,78 @@ html.dark .m-step b { color: #04210f; }
 @media (max-width: 600px) { #m-selbar .m-sb-x { display: none; } #m-selbar { gap: 10px; } }
 
 @media (pointer: coarse) { .m-handle { width: 18px; height: 18px; right: -2px; bottom: -2px; } .m-t tbody td { -webkit-touch-callout: none; } }
+
+/* ---- üst alan: görünüm anahtarı, tema, panel, içe/dışa aktar ---- */
+.m-head { flex-wrap: wrap; row-gap: 6px; }
+.m-uisw { display: inline-flex; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; padding: 2px; gap: 2px; flex: none; }
+.m-uisw-b { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border-radius: 8px; font-weight: 650; font-size: 13px; color: var(--muted); }
+.m-uisw-b .i { width: 15px; height: 15px; }
+.m-uisw-b:hover { color: var(--text); background: var(--surface-2); }
+.m-uisw-b.on { background: var(--accent); color: #fff; cursor: default; }
+html.dark .m-uisw-b.on { color: #04210f; }
+.m-panelgrp { display: inline-flex; align-items: center; flex: none; }
+.m-panelgrp .m-panelbtn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.m-panelgrp .m-panelmore { width: 30px; height: 40px; border: 1px solid var(--line); border-left: 0; border-radius: 0 12px 12px 0; background: var(--surface); }
+.m-panelgrp .m-panelmore .i { width: 14px; height: 14px; }
+.m-head .btn { height: 40px; border-radius: 12px; background: var(--surface); }
+.m-head .btn.primary { background: var(--accent); }
+.m-head .btn .i { width: 17px; height: 17px; }
+.m-panelbtn.on { background: var(--accent-soft) !important; color: var(--accent-2); border-color: transparent; }
+html.dark .m-panelbtn.on { color: #bbf7d0; }
+.m-tools .m-multi.on { background: var(--accent); color: #fff; border-color: transparent; }
+html.dark .m-tools .m-multi.on { color: #04210f; }
+
+/* ---- formül + komut çubuğu ---- */
+.m-cmd { padding: 0 22px 10px; }
+.m-cmd:empty { display: none; }
+.m-cmd .xp-cbar { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+
+/* ---- sağ panel yuvası ---- */
+.m-dock { display: flex; flex: none; min-height: 0; max-width: 70vw; }
+
+/* ---- tablo: sütun harfi, sayfa satır numarası, köşe kutusu, sütun / satır seçimi ---- */
+.m-colL { flex: none; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 6px; display: inline-grid; place-items: center; font: 700 11px/1 var(--font, system-ui); color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); cursor: pointer; letter-spacing: .02em; }
+.m-colL:hover { color: var(--accent); border-color: var(--accent); }
+.m-t thead th.csel { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--accent-2); }
+html.dark .m-t thead th.csel { color: #bbf7d0; }
+.m-t thead th.csel .m-colL { background: var(--accent); color: #fff; border-color: var(--accent); }
+html.dark .m-t thead th.csel .m-colL { color: #04210f; }
+.m-rno { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.m-t td.m-rn.rsel { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.m-t td.m-rn.rsel .m-rno { color: var(--accent-2); font-weight: 700; }
+.m-t th.m-corner { position: sticky; left: auto; cursor: pointer; text-align: center; vertical-align: bottom; padding: 0 6px 6px; }
+.m-corner-ic { position: absolute; right: 5px; bottom: 5px; width: 0; height: 0; border-left: 11px solid transparent; border-bottom: 11px solid color-mix(in srgb, var(--muted) 60%, transparent); }
+.m-t th.m-corner:hover .m-corner-ic, .m-t.m-allsel th.m-corner .m-corner-ic { border-bottom-color: var(--accent); }
+.m-t.m-allsel th.m-corner { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.m-t th.m-corner .m-rno { display: block; text-align: left; }
+
+/* ---- alt sayfa sekmeleri (Excel gibi) ---- */
+.m-stabs { flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 22px calc(4px + var(--safe-b)); border-top: 1px solid var(--line); background: var(--side); overflow-x: auto; scrollbar-width: thin; min-height: 40px; }
+.m-stab { flex: none; max-width: 220px; padding: 0 14px; height: 36px; border-radius: 0 0 9px 9px; color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid transparent; border-top: 0; }
+.m-stab:hover { color: var(--text); background: var(--surface-2); }
+.m-stab.on { color: var(--accent-2); background: var(--surface); border-color: var(--line); box-shadow: inset 0 3px 0 var(--accent); font-weight: 700; }
+html.dark .m-stab.on { color: #bbf7d0; }
+.m-stab.add { display: grid; place-items: center; width: 38px; padding: 0; }
+.m-stab.add .i { width: 17px; height: 17px; }
+body.modern #m-selbar { bottom: calc(52px + var(--safe-b)); }
+
+.m-head .m-titlebox { flex: 0 1 340px; min-width: 110px; }
+.m-head .m-title { width: 100%; }
+@media (max-width: 1560px) {
+  .m-import span, .m-export span, .m-save span { display: none; }
+  .m-save { width: 42px; padding: 0; justify-content: center; }
+  .m-import, .m-export { width: 42px; padding: 0; justify-content: center; }
+}
+@media (max-width: 860px) {
+  .m-uisw-b .i { display: none; }
+  .m-uisw-b { padding: 0 8px; }
+  .m-panelbtn span { display: none; }
+  .m-panelbtn { width: 42px; padding: 0; justify-content: center; }
+  .m-cmd { padding: 0 12px 8px; }
+  .m-stabs { padding-left: 12px; padding-right: 12px; }
+  .m-title { width: 40vw; }
+}
+@media (max-width: 900px) { .m-dock { max-width: none; } }
+/* bir pencere (ön izleme, choose kutusu…) açıkken çubuğun ipucu / tamamlama balonu pencerenin üstünde kalmasın */
+body.modern:has(.dlg-back) .xp-hint, body.modern:has(.dlg-back) .xp-ac,
+body.modern:has(.xp-cb-back) .xp-hint, body.modern:has(.xp-cb-back) .xp-ac { display: none !important; }
