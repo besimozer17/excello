@@ -443,6 +443,7 @@ class Grid {
       if (e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y);
       if (h.t === 'colB') { this.app.autoFit([h.c]); return; }
+      if (h.t === 'handle' && !this.editing) { this.app.fillHandleDouble(); return; }
       if (h.t === 'cell') this.startEdit(null, 'edit');
     });
     sc.addEventListener('contextmenu', e => {
@@ -544,6 +545,11 @@ class Grid {
       if (t.mode === 'multi') { e.preventDefault(); if (t.d) this.dragEnd(t.d); this.app._multiOp = false; this.app.updateStats(); return; }
       if (t.mode === 'mpending') { e.preventDefault(); if (!t.moved) this.ctrlToggle(t.h); return; }
       if (t.mode === 'mlong') { e.preventDefault(); this.app._multiOp = false; const r = sc.getBoundingClientRect(); this.app.contextMenu(t.p0.x + r.left, t.p0.y + r.top, t.h); return; }
+      if (t.mode === 'drag' && t.d && t.d.t === 'fill' && (!t.d.dst || (t.d.dst.r1 === t.d.src.r1 && t.d.dst.r2 === t.d.src.r2 && t.d.dst.c1 === t.d.src.c1 && t.d.dst.c2 === t.d.src.c2))) {   // tutamaca çift dokunma = çift tık doldurma
+        e.preventDefault(); const now = Date.now();
+        if (this._handleTap && now - this._handleTap < 450) { this._handleTap = 0; this.app.fillHandleDouble(); } else this._handleTap = now;
+        return;
+      }
       if (t.mode === 'drag') { e.preventDefault(); if (t.d) this.dragEnd(t.d); return; }
       if (t.mode === 'long') { e.preventDefault(); const r = sc.getBoundingClientRect(); this.app.contextMenu(t.p0.x + r.left, t.p0.y + r.top, t.h); return; }
       if (t.mode === 'scroll') return;
@@ -571,7 +577,7 @@ class Grid {
   syncInputs(from) { const t = from.value; if (from !== this.editor) this.editor.value = t; if (from !== this.app.fInput) this.app.fInput.value = t; this.fitEditor(); }
   bindEditor() {
     const ed = this.editor;
-    U.formulaAutocomplete(ed, this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c });
+    U.formulaAutocomplete(ed, () => this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c });
     ed.addEventListener('input', () => { this._refIns = null; this.syncInputs(ed); this.updateRefMarks(); this.app.onEditInput && this.app.onEditInput(ed.value); });
     ed.addEventListener('keydown', e => this.editorKey(e, ed));
     ed.addEventListener('blur', () => { setTimeout(() => { if (!this.editing || this.editing.src !== 'cell') return; const ae = document.activeElement; if (ae === ed || ae === this.app.fInput) return; if (this.app.keepEdit) return; this.commitEdit(); }, 120); });
@@ -579,6 +585,7 @@ class Grid {
   editorKey(e, el) {
     if (e.isComposing) return;
     const k = e.key;
+    if (k === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEditAll(); return; }
     if (k === 'Enter' && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEdit('down'); return; }
     if (k === 'Enter' && e.shiftKey) { e.preventDefault(); this.commitEdit('up'); return; }
     if (k === 'Enter' && e.altKey) { e.preventDefault(); const a = el.selectionStart; el.value = el.value.slice(0, a) + '\n' + el.value.slice(el.selectionEnd); el.setSelectionRange(a + 1, a + 1); this.syncInputs(el); return; }
@@ -642,6 +649,18 @@ class Grid {
     this.endEdit();
     if (this.si !== ed.si) { this.wb.active = ed.si; this.app.refreshSheet(); }
     if (move && !this.app._skipMove) this.app.moveSel(move);
+    this.app._skipMove = false;
+    return true;
+  }
+  // Ctrl+Enter: girdiyi seçili bütün hücrelere yazar; imleç yerinde kalır (tek hücrede normal kayıt)
+  commitEditAll() {
+    const ed = this.editing; if (!ed) return true;
+    const text = this.activeInput().value;
+    const res = this.app.commitToSelection ? this.app.commitToSelection(ed.si, ed.r, ed.c, text) : null;
+    if (res === null) return this.commitEdit(null);
+    if (!res) { this.activeInput().focus(); return false; }
+    this.endEdit();
+    if (this.si !== ed.si) { this.wb.active = ed.si; this.app.refreshSheet(); }
     this.app._skipMove = false;
     return true;
   }

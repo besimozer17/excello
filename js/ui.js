@@ -84,10 +84,25 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 
 // ---------- Bildirim ----------
 let toastT;
-function toast(msg, kind) {
+// toast(msg, kind?, opts?) · opts: { action: { text, onClick }, ms } — eylem düğmeli bildirim (düğmeye basınca kapanır;
+// fare üstündeyken kapanmaz). Eski çağrılar (msg, kind) aynen çalışır; ikinci değişken nesne ise opts sayılır.
+function toast(msg, kind, opts) {
+  if (kind && typeof kind === 'object') { opts = kind; kind = opts.kind; }
+  opts = opts || {};
   let t = $('#toast'); if (!t) { t = h('div', { id: 'toast' }); document.body.append(t); }
   t.className = 'show ' + (kind || ''); t.textContent = msg;
-  clearTimeout(toastT); toastT = setTimeout(() => t.className = '', 2600);
+  t.onmouseenter = t.onmouseleave = null; t.style.pointerEvents = '';
+  const hide = () => { clearTimeout(toastT); t.className = ''; t.style.pointerEvents = ''; };
+  const ms = opts.ms || (opts.action ? 9000 : 2600);
+  if (opts.action) {
+    const a = opts.action;
+    t.classList.add('has-act'); t.style.pointerEvents = 'auto';
+    t.append(h('button', { type: 'button', class: 'toast-act', text: a.text, style: { marginLeft: '12px', padding: '5px 12px', border: '0', borderRadius: '8px', font: 'inherit', fontWeight: '650', cursor: 'pointer', background: 'var(--accent, #2563eb)', color: '#fff' },
+      onclick: e => { e.stopPropagation(); hide(); a.onClick && a.onClick(); } }));
+    t.onmouseenter = () => clearTimeout(toastT);
+    t.onmouseleave = () => { clearTimeout(toastT); toastT = setTimeout(hide, 2500); };
+  }
+  clearTimeout(toastT); toastT = setTimeout(hide, ms);
 }
 
 // ---------- Diyalog ----------
@@ -200,8 +215,10 @@ function autocomplete(input, getItems) {
       e.preventDefault(); e.stopImmediatePropagation();
       active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
       $$('.formula-hint', openPop).forEach((el, i) => el.classList.toggle('active', i === active));
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
+    } else if ((e.key === 'Enter' && !e.ctrlKey && !e.metaKey) || e.key === 'Tab') {
       e.preventDefault(); e.stopImmediatePropagation(); choose(items[active]);
+    } else if (e.key === 'Enter') {
+      hide();   // Ctrl+Enter: öneri seçilmez, girdi seçili hücrelere yazılır
     } else if (e.key === 'Escape') {
       e.preventDefault(); e.stopImmediatePropagation(); hide();
     }
@@ -211,9 +228,12 @@ function autocomplete(input, getItems) {
   }, 120));
   return { refresh: render, close: hide };
 }
-function formulaAutocomplete(input, wb, getTarget) {
+// wb: çalışma kitabı ya da onu döndüren işlev (kitap sonradan değişiyorsa işlev verin; eski kitapla öneri yanlış / hatalı olur)
+function formulaAutocomplete(input, wbArg, getTarget) {
   const headerCache = new Map(), valueCache = new Map();
+  let wb = typeof wbArg === 'function' ? wbArg() : wbArg;
   const headersFor = si => {
+    if (!wb.sheets[si]) return { row: 0, columns: [] };
     const key = wb.ver + ':' + si;
     if (headerCache.has(key)) return headerCache.get(key);
     const dim = wb.dims(si), limit = Math.min(dim.rows, 12), width = Math.min(dim.cols, 2048);
@@ -229,6 +249,7 @@ function formulaAutocomplete(input, wb, getTarget) {
     return { row: header, columns: result };
   };
   const valuesFor = target => {
+    if (!wb.sheets[target.si]) return [];
     const key = wb.ver + ':' + target.si + ':' + target.c;
     if (valueCache.has(key)) return valueCache.get(key);
     const { row } = headersFor(target.si), dim = wb.dims(target.si), values = new Map();
@@ -246,6 +267,7 @@ function formulaAutocomplete(input, wb, getTarget) {
     return result;
   };
   return autocomplete(input, el => {
+    if (typeof wbArg === 'function') { const w = wbArg(); if (w !== wb) { wb = w; headerCache.clear(); valueCache.clear(); } }
     const text = el.value, cursor = el.selectionStart == null ? text.length : el.selectionStart;
     const before = text.slice(0, cursor), target = getTarget && getTarget();
     if (before.trimStart().startsWith('=')) {

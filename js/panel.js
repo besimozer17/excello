@@ -142,6 +142,14 @@ function help() {
   <p><b>Zincir:</b> <code>-&gt;</code> adımları sırayla çalıştırır; sonraki adım öncekinin bulduğu satırlarda devam eder: <code>list if Adet &gt; 10 -&gt; color green</code>.</p>
   <p><b>Fonksiyon (def):</b> panelde <i>Fonksiyonlar</i> sekmesinde yazılır. Ad = hedef sütun, parametreler = girdi sütunları: <code>def Tutar(Adet, Fiyat): return Adet * Fiyat</code>. Çalıştırmak için çubuğa <code>Tutar()</code> yazın.</p>
   <p><b>Seçimden:</b> Ctrl ile hücre / sütun seçip sağ tık → <i>Seçilenlerden Formül Oluştur</i>.</p>
+  <p><b>Formülü bütün sütuna uygula:</b></p>
+  <ul>
+    <li><b>Sütuna uygula</b>: tablo satırına <code>=D7*E7</code> yazıp Enter → çıkan bildirimde <i>Bütün sütuna uygula</i>; ya da Formüller kartında / şeritte <i>Doldur → Sütuna uygula</i> (etkin hücredeki formül tablonun tüm veri satırlarına, başlık ve özet satırı hariç).</li>
+    <li><b>to</b>: <code>=D2*E2 to F</code> formülü F sütununun tüm veri satırlarına yazar; <code>to Net</code> başlık adıyla, <code>to Yeni_Ad</code> tablonun sağına yeni sütun açar, <code>to Net rows 5:15</code> · <code>rows 2, 7, 12</code> · <code>rows first 10</code> yalnız o satırlara.</li>
+    <li><b>Ctrl+Enter</b>: yazdığınızı seçili bütün hücrelere (Ctrl ile seçilen parçalar dahil) yazar; formül her hücreye göre kayar.</li>
+    <li><b>Doldurma tutamacına çift tık</b>: seçimi tablonun son veri satırına kadar aşağı doldurur.</li>
+    <li><b>Formülü yaz → Ctrl ile seç</b>: formüllü hücreyi seçin, Ctrl ile diğer hücreleri / sütunu ekleyin, sağ tık → <i>İlk hücredeki formülü seçilenlere uygula</i>. Tek hücre kopyalayıp (Ctrl+C) çoklu seçime Ctrl+V de her parçaya yapıştırır.</li>
+  </ul>
   <p>Her komut tek adımda geri alınır (Ctrl+Z).</p>`;
   U.dialog({ title: icon('info') + ' Nasıl yazılır?', body, wide: true, cls: 'xp-helpdlg', buttons: [{ text: 'Tamam', kind: 'primary', value: true }] });
 }
@@ -766,6 +774,19 @@ function attachBar(input, host, opts) {
     if (!active) { hint.classList.remove('show'); const f = t.startsWith('=') && t.length > 1; badge.className = 'xp-badge' + (f ? ' show xp-b-f' : ''); badge.textContent = f ? 'Formül' : ''; return; }
     const k = classify(t, host.wb());
     if (!k) { badge.className = 'xp-badge'; badge.textContent = ''; } else { badge.className = 'xp-badge show xp-b-' + BADGE[k][1]; badge.textContent = BADGE[k][0]; }
+    // `=D2*E2 to F [rows …]`: formül sütuna yazılacak; ne olacağını önceden söyle
+    if (k === 'formula' && /\sto\s/i.test(t) && XC() && XC().formulaTo) {
+      const wb = host.wb(); let p = null; try { p = XC().formulaTo(t, wb, host.si ? host.si() : wb.active); } catch (e) { p = null; }
+      if (p) {
+        badge.textContent = 'Formül → sütun';
+        hint.innerHTML = '';
+        hint.append(h('div', { class: 'xp-hint-code', text: t }));
+        if (p.ok) hint.append(h('small', { class: 'xp-hint-ok', text: '↵ Enter: ' + p.letter + (p.header ? ' (' + p.header + ')' : '') + (p.newHeader ? ' yeni' : '') + ' sütununda ' + p.cells.length + ' satıra yazılır' + (p.overwrite ? ' · ' + p.overwrite + ' dolu hücrenin üzerine' : '') + (p.skipped ? ' · ' + p.skipped + ' satır atlanır' : '') }));
+        else hint.append(h('small', { class: 'xp-hint-bad', text: p.error }));
+        if (!blocked) { place(hint); hint.classList.add('show'); }
+        return;
+      }
+    }
     // komut ipucu şeridi
     if (k === 'command' || (k === 'value' && CMD_START.test(t.trim()) && /\s/.test(t.trim()))) {
       const r = hlCommand(t);
@@ -812,7 +833,8 @@ function attachBar(input, host, opts) {
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { clearTimeout(T); closeAc(); hint.classList.remove('show'); } }, 150));
   input.addEventListener('focus', () => { quiet = false; });
   addEventListener('resize', () => { if (ac.classList.contains('show')) place(ac); if (hint.classList.contains('show')) place(hint); });
-  return { update, refresh: sched, close() { closeAc(); hint.classList.remove('show'); }, badge, detach() { badge.remove(); hint.remove(); ac.remove(); } };
+  const blok = G.XBLOK && opts.blok !== false ? G.XBLOK.attach(input, host, {}) : null;
+  return { update, refresh: sched, close() { closeAc(); hint.classList.remove('show'); }, badge, blok, detach() { badge.remove(); hint.remove(); ac.remove(); if (blok) blok.detach(); } };
 }
 // çubuktan gelen metni işler: formül / değer → host.setCell, komut → runCommand
 function submit(host, text) {
@@ -887,6 +909,7 @@ function renderFuncs(el, host, panel) {
     h('p', { class: 'xp-muted xp-tip', html: 'Ad = hedef sütun, parametreler = girdi sütunları (başlık adı ya da harf). <code>def Tutar(Adet, Fiyat): return Adet * Fiyat</code>' }),
     code, errs,
     h('div', { class: 'xp-sub' }, 'Tanımlı fonksiyonlar'), list);
+  if (G.XBLOK) G.XBLOK.attach(ta, host, { mode: 'def' });
   const st = { wb: host.wb(), code: host.wb().code || '' };
   el._xp = st;
   ta.value = st.code;
@@ -992,6 +1015,17 @@ function updateFuncs(el, host) {
   st.renderList();
 }
 const safe = f => { try { return f(); } catch (e) { return null; } };
+// Formülde satırı göreli tek hücre / tek satırlık aralık başvurusu var mı (D2, $D2, Sayfa2!A2, D2:F2; D$2, D2:D15 sayılmaz)
+function rowRelative(text) {
+  let toks; try { toks = X.tokenize(X.toStore(String(text || '').replace(/^\s*=/, ''))); } catch (e) { return false; }
+  for (let i = 0; i < toks.length; i++) {
+    const a = toks[i]; if (a.t !== 'ref') continue;
+    const b = toks[i + 1] && toks[i + 1].t === ':' && toks[i + 2] && toks[i + 2].t === 'ref' ? toks[i + 2] : null;
+    if (b) { i += 2; if (!a.ar && !b.ar && a.r === b.r) return true; continue; }
+    if (!a.ar) return true;
+  }
+  return false;
+}
 
 // 2) Formül kartları
 function renderCards(el, host, panel) {
@@ -999,7 +1033,8 @@ function renderCards(el, host, panel) {
   const q = h('input', { class: 'xp-inp xp-search', placeholder: 'Ara: topla, eğer, choose, renk…', spellcheck: 'false', 'aria-label': 'Kart ara' });
   const chips = h('div', { class: 'xp-chips' });
   const listEl = h('div', { class: 'xp-cards' });
-  el.append(h('div', { class: 'xp-srow' }, h('span', { html: icon('search') }), q), chips, listEl);
+  el.append(h('div', { class: 'xp-srow' }, h('span', { html: icon('search') }), q), chips,
+    h('p', { class: 'xp-muted xp-tip', html: 'İpucu: <code>=D2*E2 to F</code> formülü F sütununun bütün satırlarına yazar (<code>to Net rows 5:15</code> yalnız o satırlara). Ctrl+Enter seçili hücrelerin hepsine yazar.' }), listEl);
   const cards = XC().CARDS || [];
   const cats = ['Tümü', ...new Set(cards.map(c => c.cat))];
   let cat = 'Tümü', openId = null;
@@ -1025,6 +1060,8 @@ function renderCards(el, host, panel) {
       } else {
         acts.append(h('button', { class: 'xp-btn sm primary', onclick: () => { touch(c.id); host.insertText(c.template); } }, h('span', { html: icon('plus') }), 'Ekle'));
         if (c.kind === 'formula') acts.append(h('button', { class: 'xp-btn sm', onclick: () => { touch(c.id); const a = host.activeCell(); if (!a || a.r == null) { U.toast('Önce bir hücre seçin', 'warn'); return; } host.setCell(a.r, a.c, c.template); U.toast('✓ ' + X.addr(a.r, a.c) + ' hücresine yazıldı'); } }, 'Hücreye yaz'));
+        // satıra göre değişen formül (ör. =EĞER(D2>50;…)): etkin hücrenin sütununda tablonun bütün veri satırlarına
+        if (c.kind === 'formula' && host.applyColumn && rowRelative(c.template)) acts.append(h('button', { class: 'xp-btn sm', 'data-act': 'column', title: 'Etkin hücrenin sütununda tablonun bütün veri satırlarına yazar (başlık ve özet satırı hariç)', onclick: () => { touch(c.id); const a = host.activeCell(); if (!a || a.r == null) { U.toast('Önce bir hücre seçin', 'warn'); return; } Promise.resolve(host.applyColumn(a.r, a.c, c.template)).catch(e => U.toast(String(e && e.message || e), 'warn')); } }, h('span', { html: icon('fillDown') }), 'Sütuna uygula'));
         else acts.append(h('button', { class: 'xp-btn sm', onclick: () => { touch(c.id); runCommand(host, c.template); } }, 'Örneği çalıştır'));
       }
       acts.append(h('button', { class: 'xp-btn sm', onclick: () => { touch(c.id); copyText(c.kind === 'formula' ? c.template : c.template); U.toast('✓ Kopyalandı'); } }, h('span', { html: icon('copy') }), 'Kopyala'));

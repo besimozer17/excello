@@ -361,3 +361,17 @@ body.modern #m-selbar { bottom: calc(52px + var(--safe-b)); }
 /* bir pencere (ön izleme, choose kutusu…) açıkken çubuğun ipucu / tamamlama balonu pencerenin üstünde kalmasın */
 body.modern:has(.dlg-back) .xp-hint, body.modern:has(.dlg-back) .xp-ac,
 body.modern:has(.xp-cb-back) .xp-hint, body.modern:has(.xp-cb-back) .xp-ac { display: none !important; }
+/* formül yazıldıktan sonra "Bütün sütuna uygula" teklifi (toast görünümünde, düğmeli) */
+.m-offer { position: fixed; left: 50%; bottom: calc(118px + var(--safe-b)); transform: translate(-50%, 16px); opacity: 0; z-index: 310; display: flex; align-items: center; gap: 10px; background: #18181b; color: #fff; padding: 7px 7px 7px 16px; border-radius: 12px; box-shadow: var(--shadow-lg); font-weight: 560; max-width: calc(100vw - 32px); transition: opacity .18s, transform .18s; }
+.m-offer.show { opacity: 1; transform: translate(-50%, 0); }
+.m-offer-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; font-size: 13px; }
+.m-offer-b { flex: none; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 9px; padding: 8px 12px; font: inherit; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.m-offer-b:hover { filter: brightness(1.08); }
+.m-offer-x { flex: none; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: transparent; color: inherit; border: 0; border-radius: 8px; cursor: pointer; opacity: .75; }
+.m-offer-x:hover { opacity: 1; background: rgba(255,255,255,.12); }
+.m-offer-x svg { width: 16px; height: 16px; }
+.m-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+html.dark .m-offer { background: #f4f4f5; color: #18181b; }
+html.dark .m-offer-x:hover { background: rgba(0,0,0,.08); }
+@media (max-width: 600px) { .m-offer-t { display: none; } }
+@media (prefers-reduced-motion: reduce) { .m-offer { transition: none; } }

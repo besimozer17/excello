@@ -11,6 +11,40 @@ const NF_MENU = [
   ['Muhasebe (eksi kırmızı)', '#,##0.00 ₺;[Red]-#,##0.00 ₺', '-1.234,50 ₺'], ['Yüzde', '0%', '%12'], ['Yüzde (2 hane)', '0.00%', '12,34%'], ['Kısa tarih', 'dd.mm.yyyy', '30.10.2026'], ['Uzun tarih', 'd mmmm yyyy dddd', '30 Ekim 2026 Cuma'],
   ['Ay ve yıl', 'mmmm yyyy', 'Ekim 2026'], ['Saat', 'hh:mm', '14:30'], ['Tarih ve saat', 'dd.mm.yyyy hh:mm', '30.10.2026 14:30'], ['Bilimsel', '0.00E+00', '1,23E+03'], ['Metin', '@', 'abc']];
 
+// ---------- formül kaydırma yardımcıları (sütuna uygula, Ctrl+Enter, çift tık) ----------
+const filledCell = x => !!x && (x.f != null || (x.v != null && x.v !== ''));
+const SUMRE = /^(SUM|AVERAGE|COUNTA|COUNT|MIN|MAX)\(\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)\)$/;
+// Formüldeki satırı göreli (satırında $ olmayan) tek hücre / tek satırlık aralık başvurularının satırları.
+// Çok satırlı aralık (D2:D15) ve satırı sabit başvuru ($D$7, D$7) sayılmaz; başka sayfa (Sayfa2!A7) sayılır.
+function rowRefRows(f) {
+  const rows = new Set(); let toks; try { toks = X.tokenize(f); } catch (e) { return rows; }
+  for (let i = 0; i < toks.length; i++) {
+    const a = toks[i];
+    if (a.t === 'rows') { if (!a.ar1 && !a.ar2 && a.r1 === a.r2) rows.add(a.r1); continue; }
+    if (a.t !== 'ref') continue;
+    const b = toks[i + 1] && toks[i + 1].t === ':' && toks[i + 2] && toks[i + 2].t === 'ref' ? toks[i + 2] : null;
+    if (b) { i += 2; if (!a.ar && !b.ar && a.r === b.r) rows.add(a.r); continue; }
+    if (!a.ar) rows.add(a.r);
+  }
+  return rows;
+}
+// X.shiftFormula ile aynı sonucu verir; formül bir kez çözümlenir (20 000 satırda hızlı). Başvuru sayfa dışına çıkarsa null.
+function makeShifter(f) {
+  let toks; try { toks = X.tokenize(f); } catch (e) { return (dr, dc) => { const g = X.shiftFormula(f, dr, dc || 0); return /#REF!/.test(g) && !/#REF!/.test(f) ? null : g; }; }
+  return (dr, dc) => {
+    dc = dc || 0; if (!dr && !dc) return f;
+    const out = new Array(toks.length);
+    for (let k = 0; k < toks.length; k++) {
+      const t = toks[k];
+      if (t.t === 'ref') { const r = t.ar ? t.r : t.r + dr, c = t.ac ? t.c : t.c + dc; if (r < 0 || c < 0 || r >= X.MAXR || c >= X.MAXC) return null; out[k] = Object.assign({}, t, { r, c }); }
+      else if (t.t === 'cols') { const c1 = t.ac1 ? t.c1 : t.c1 + dc, c2 = t.ac2 ? t.c2 : t.c2 + dc; if (c1 < 0 || c2 < 0) return null; out[k] = Object.assign({}, t, { c1, c2 }); }
+      else if (t.t === 'rows') { const r1 = t.ar1 ? t.r1 : t.r1 + dr, r2 = t.ar2 ? t.r2 : t.r2 + dr; if (r1 < 0 || r2 < 0) return null; out[k] = Object.assign({}, t, { r1, r2 }); }
+      else out[k] = t;
+    }
+    return X.serialize(out, 'en');
+  };
+}
+
 // ---------- IndexedDB ----------
 const DB = {
   db: null,
@@ -226,23 +260,37 @@ class App {
   closePopups() { U.closePop(); }
 
   // ---------- düzenleme ----------
-  commitInput(si, r, c, text) {
+  // opts: { raw: komut / def / "to" algılama yok (yapıştırma, Ctrl+Enter), noOffer: "sütuna uygula" teklifi gösterilmez }
+  commitInput(si, r, c, text, opts) {
+    opts = opts || {};
     const wb = this.wb; const cell = wb.cell(si, r, c); const st = cell && cell.s;
     // = ile başlamayan ve komut olan metin hücreye yazılmaz, komut olarak çalışır (hücreye yazmak için başına ')
-    if (G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && G.XCMD.isCommand(text, wb)) {
+    if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && G.XCMD.isCommand(text, wb)) {
       this._skipMove = true; const line = text;
       setTimeout(() => G.XP.runCommand(this.host, line), 0);
       return true;
     }
-    if (G.XCMD && G.XP && G.XCMD.isDef(text) && /:\s*\S/.test(text)) {
+    if (!opts.raw && G.XCMD && G.XP && G.XCMD.isDef(text) && /:\s*\S/.test(text)) {
       this._skipMove = true; wb.code = G.XP.upsertDef(wb.code || '', text.trim()); wb.dirty = true; wb.emit(); U.toast('✓ Fonksiyon eklendi (Fonksiyonlar sekmesi)'); if (this.panel) this.panel.open('funcs'); return true;
     }
     if (text.startsWith('=') && text.length > 1) {
+      // `=D2*E2 to F` · `=D2*E2 to Net rows 5:15`: hücreye yazılmaz, sütuna yazılır (motor: XCMD.formulaTo)
+      if (!opts.raw && G.XCMD && G.XCMD.formulaTo) {
+        let plan = null; try { plan = G.XCMD.formulaTo(text, wb, si); } catch (e) { plan = { ok: false, error: e.message || String(e) }; }
+        if (plan) {
+          if (!plan.ok) { U.toast(plan.error, 'warn'); return false; }
+          this._skipMove = true;
+          setTimeout(() => this.runFormulaTo(si, plan), 0);
+          return true;
+        }
+      }
       let f; try { f = X.toStore(text.slice(1)); X.parse(f); } catch (e) { U.toast('Formülde hata var: ' + e.message, 'warn'); return false; }
       wb.begin(); wb.patchCell(si, r, c, { f, v: null });
       const m = /^([A-Z][A-Z0-9.]*)\(/.exec(f); const fd = m && X.FN[m[1]];
       if (fd && fd.fmt && !(st && st.nf)) wb.setStyle(si, r, c, { nf: fd.fmt });
-      wb.end(); return true;
+      wb.end();
+      if (!opts.noOffer && !opts.raw) setTimeout(() => this.offerColumn(si, r, c), 0);
+      return true;
     }
     const pi = IO.parseInput(text);
     const dateColumn = st && X.isDateFormat(st.nf) || [...wb.sheet.cells].some(([k, cell]) => M.kc(k) === c && cell.s && X.isDateFormat(cell.s.nf));
@@ -252,6 +300,242 @@ class App {
     wb.begin(); wb.patchCell(si, r, c, { v: pi.v, f: null });
     if (pi.nf && !(st && st.nf && (X.isDateFormat(st.nf) === X.isDateFormat(pi.nf)))) wb.setStyle(si, r, c, { nf: pi.nf });
     wb.end(); return true;
+  }
+  // ---------- formülü sütuna / seçime uygulama ----------
+  // `=… to Sütun` planını yazar (XCMD.formulaTo planı; üzerine yazma varsa onay)
+  runFormulaTo(si, plan) {
+    const wb = this.wb;
+    const go = () => {
+      const n = G.XCMD.applyFormulaTo(wb, si, plan);
+      if (!n) return false;
+      const rs = plan.cells.map(x => x.r), r1 = Math.min(...rs), r2 = Math.max(...rs);
+      if (wb.active !== si) { wb.active = si; this.refreshSheet(); }
+      this.setSel({ r: r1, c: plan.col, r1, c1: plan.col, r2, c2: plan.col }, true);
+      U.toast('✓ ' + plan.letter + (plan.header ? ' (' + plan.header + ')' : '') + ' sütununda ' + n + ' satıra formül yazıldı' + (plan.skipped ? ' · ' + plan.skipped + ' satır atlandı (başvuru sayfanın dışına çıkıyordu)' : ''));
+      return true;
+    };
+    if (plan.overwrite > 0) return U.confirm(plan.overwrite + ' dolu hücrenin üzerine yazılacak. Devam edilsin mi?', 'Formülü sütuna yaz', 'Üzerine yaz').then(ok => ok ? go() : false);
+    return go();
+  }
+  // Hücrenin içinde bulunduğu tablo: { rows (veri satırları; başlık ve özet hariç), set, hr } ya da null
+  colTable(si, r, c) {
+    const wb = this.wb;
+    if (G.XCMD && G.XCMD.table) {
+      let T = null; try { T = G.XCMD.table(wb, si); } catch (e) { T = null; }
+      if (T && T.rows.length && c >= T.c0 - 1 && c <= T.c1 + 1 && r >= (T.hr >= 0 ? T.hr : T.start) && r <= T.last) return { rows: T.rows, set: T.rowSet, hr: T.hr };
+    }
+    return this.regionTable(si, r, c);
+  }
+  // Sayfanın ilk tablosu değilse: hücrenin çevresindeki bitişik dolu alan (aynı kurallarla başlık / özet satırı ayrılır)
+  regionTable(si, r, c) {
+    const wb = this.wb, sh = wb.sheets[si]; if (!sh) return null;
+    const has = (rr, cc) => rr >= 0 && cc >= 0 && filledCell(sh.cells.get(M.key(rr, cc)));
+    let c0 = c, c1 = c; while (c0 > 0 && has(r, c0 - 1)) c0--; while (c1 < X.MAXC - 1 && has(r, c1 + 1)) c1++;
+    if (c0 === c1) return null;
+    const rowHas = rr => { for (let cc = c0; cc <= c1; cc++) if (has(rr, cc)) return true; return false; };
+    let top = r, bot = r; while (top > 0 && rowHas(top - 1)) top--; while (bot < X.MAXR - 1 && rowHas(bot + 1)) bot++;
+    let hr = -1;
+    if (top < r) { const cs = []; for (let cc = c0; cc <= c1; cc++) if (has(top, cc)) cs.push(cc); if (cs.length && cs.every(cc => { const v = wb.value(si, top, cc); return typeof v === 'string' && v.trim() !== ''; })) hr = top; }
+    const rows = [], set = new Set();
+    for (let rr = hr >= 0 ? hr + 1 : top; rr <= bot; rr++) {
+      let sum = false;
+      for (let cc = c0; cc <= c1 && !sum; cc++) { const x = sh.cells.get(M.key(rr, cc)); if (x && x.f != null && x.f.length < 40) { const m = SUMRE.exec(x.f); if (m && m[2] === m[4] && X.colIndex(m[2]) === cc && +m[5] <= rr) sum = true; } }
+      if (!sum) { rows.push(rr); set.add(rr); }
+    }
+    return { rows, set, hr };
+  }
+  // Bütün sütun seçiminde yazılacak satırlar: sütun ilk tablodaysa onun veri satırları, değilse null (kullanılan alan)
+  tableRowsForCol(si, c, cache) {
+    if (!cache.T && G.XCMD && G.XCMD.table) { try { cache.T = G.XCMD.table(this.wb, si); } catch (e) { cache.T = null; } }
+    const T = cache.T; return T && T.rows.length && c >= T.c0 - 1 && c <= T.c1 + 1 ? T.rows : null;
+  }
+  // Seçimdeki hücreler (tekrarsız; birleşik alanın yalnız sol üstü; bütün sütun → tablonun veri satırları)
+  targetCells(ranges, si) {
+    const wb = this.wb, nR = this.grid.nR || 200, nC = this.grid.nC || 30, merged = wb.sheets[si].merges.length > 0;
+    const seen = new Set(), out = [], cache = {};
+    const add = (r, c) => { const k = r * 20000 + c; if (seen.has(k)) return; seen.add(k); if (merged) { const m = wb.mergeAt(si, r, c); if (m && (m.r1 !== r || m.c1 !== c)) return; } out.push([r, c]); };
+    for (const g of ranges) {
+      const wholeCol = g.r1 === 0 && g.r2 >= nR - 1, wholeRow = g.c1 === 0 && g.c2 >= nC - 1, b = this.boundRange(g);
+      for (let c = b.c1; c <= b.c2; c++) {
+        const rows = wholeCol && !wholeRow ? this.tableRowsForCol(si, c, cache) : null;
+        if (rows) { for (const r of rows) add(r, c); continue; }
+        for (let r = b.r1; r <= b.r2; r++) add(r, c);
+      }
+    }
+    return out;
+  }
+  // f (r0, c0 hücresine göre) hedef hücrelere kaydırılarak yazılırsa ne olur: { writes:[[r,c,g]], overwrite, bad, same }
+  planShifted(si, r0, c0, f, cells) {
+    const sh = this.wb.sheets[si], shift = makeShifter(f), writes = []; let overwrite = 0, bad = 0, same = 0;
+    for (const [rr, cc] of cells) {
+      if (rr === r0 && cc === c0) continue;
+      const g = shift(rr - r0, cc - c0); if (g == null) { bad++; continue; }
+      const ex = sh.cells.get(M.key(rr, cc));
+      if (ex && ex.f === g) { same++; continue; }
+      if (filledCell(ex)) overwrite++;
+      writes.push([rr, cc, g]);
+    }
+    return { si, r0, c0, f, writes, overwrite, bad, same };
+  }
+  // Planı tek geri alma adımıyla yazar; kaynağın sayı biçimi (nf) biçimsiz hedeflere taşınır, diğer stil korunur
+  runShifted(plan, label) {
+    const wb = this.wb, si = plan.si;
+    wb.begin();
+    if (plan.source) {
+      const st = (wb.cell(si, plan.r0, plan.c0) || {}).s;
+      wb.patchCell(si, plan.r0, plan.c0, { f: plan.f, v: null });
+      const m = /^([A-Z][A-Z0-9.]*)\(/.exec(plan.f); const fd = m && X.FN[m[1]];
+      if (fd && fd.fmt && !(st && st.nf)) wb.setStyle(si, plan.r0, plan.c0, { nf: fd.fmt });
+    }
+    const src = wb.cell(si, plan.r0, plan.c0), nf = src && src.s && src.s.nf;
+    for (const [rr, cc, g] of plan.writes) {
+      wb.patchCell(si, rr, cc, { f: g, v: null });
+      if (nf) { const x = wb.cell(si, rr, cc); if (!(x.s && x.s.nf)) wb.setStyle(si, rr, cc, { nf }); }
+    }
+    wb.end();
+    const n = plan.writes.length + (plan.source ? 1 : 0);
+    U.toast('✓ ' + (label ? label + ': ' : '') + n + ' hücreye formül yazıldı' + (plan.bad ? ' · ' + plan.bad + ' satır atlandı (başvuru sayfanın dışına çıkıyordu)' : '') + (plan.mergedSkip ? ' · ' + plan.mergedSkip + ' birleşik hücre atlandı' : '') + ' · Ctrl+Z geri alır');
+    return true;
+  }
+  confirmShifted(plan, label) {
+    if (plan.overwrite > 0) return U.confirm(plan.overwrite + ' dolu hücrenin üzerine yazılır. Devam edilsin mi?', label || 'Formülü uygula', 'Üzerine yaz').then(ok => ok ? this.runShifted(plan, label) : false);
+    return this.runShifted(plan, label);
+  }
+  colLabel(si, T, c) { const v = T && T.hr >= 0 ? this.wb.value(si, T.hr, c) : null; return X.colName(c) + (typeof v === 'string' && v.trim() ? ' (' + v.trim() + ')' : ''); }
+  // Sütun planı: tablonun bütün veri satırları (özet hariç), birleşik hücrenin iç kısmı atlanır
+  columnPlan(si, r, c, f, includeSource, T) {
+    const wb = this.wb, merged = wb.sheets[si].merges.length > 0; let mergedSkip = 0;
+    const cells = [];
+    for (const rr of T.rows) { if (merged && rr !== r) { const m = wb.mergeAt(si, rr, c); if (m && (m.r1 !== rr || m.c1 !== c)) { mergedSkip++; continue; } } cells.push([rr, c]); }
+    const plan = this.planShifted(si, r, c, f, cells);
+    plan.mergedSkip = mergedSkip; plan.T = T; plan.source = false;
+    if (includeSource) { const ex = wb.cell(si, r, c); plan.source = !(ex && ex.f === f); if (plan.source && filledCell(ex)) plan.overwrite++; }
+    plan.count = plan.writes.length + plan.same + 1;
+    return plan;
+  }
+  // Enter sonrası teklif: tablo veri satırına kendi satırına göreli başvurulu formül yazıldıysa
+  offerColumn(si, r, c) {
+    const wb = this.wb; if (!wb.sheets[si]) return;
+    const cell = wb.cell(si, r, c); if (!cell || cell.f == null) return;
+    if (!rowRefRows(cell.f).has(r)) return;
+    const T = this.colTable(si, r, c); if (!T || !T.set.has(r) || T.rows.length < 2) return;
+    const plan = this.columnPlan(si, r, c, cell.f, false, T); if (!plan.writes.length) return;
+    this._offer = plan;
+    U.toast(this.colLabel(si, T, c) + ' sütunu: formül tablonun diğer satırlarına da yazılsın mı?' + (plan.overwrite ? ' (' + plan.overwrite + ' dolu hücrenin üzerine yazılır)' : ''), null,
+      { action: { text: 'Bütün sütuna uygula (' + plan.count + ' satır)' + (plan.overwrite ? ' · ' + plan.overwrite + ' dolu' : ''), onClick: () => this.acceptOffer(plan) } });
+  }
+  acceptOffer(plan) {
+    const wb = this.wb, cell = wb.sheets[plan.si] && wb.cell(plan.si, plan.r0, plan.c0);
+    if (!cell || cell.f !== plan.f) { U.toast('Hücre değişmiş; sütuna uygulanmadı', 'warn'); return false; }
+    const T = this.colTable(plan.si, plan.r0, plan.c0);
+    if (!T || !T.set.has(plan.r0)) { U.toast('Hücre artık bir tablonun veri satırında değil', 'warn'); return false; }
+    const p = this.columnPlan(plan.si, plan.r0, plan.c0, plan.f, false, T);
+    if (!p.writes.length) { U.toast('Sütun zaten bu formülü içeriyor'); return false; }
+    return this.confirmShifted(p, this.colLabel(plan.si, T, plan.c0) + ' sütunu');
+  }
+  // Panel "Sütuna uygula" / Doldur menüsü: formülü (r, c)'ye yazıp tablonun bütün veri satırlarına uygular.
+  // Dönen: true/false ya da (üzerine yazma onayı gerekiyorsa) Promise<boolean>
+  applyColumn(si, r, c, text, opts) {
+    opts = opts || {};
+    text = String(text == null ? '' : text).trim();
+    if (!text.startsWith('=') || text.length < 2) { U.toast('Sütuna uygulamak için = ile başlayan formül gerekir', 'warn'); return false; }
+    let f; try { f = X.toStore(text.slice(1)); X.parse(f); } catch (e) { U.toast('Formülde hata var: ' + e.message, 'warn'); return false; }
+    return this.applyColumnF(si, r, c, f, Object.assign({ includeSource: true }, opts));
+  }
+  applyColumnF(si, r, c, f, opts) {
+    const T = this.colTable(si, r, c);
+    if (!T || !T.set.has(r)) { U.toast('Etkin hücre bir tablonun veri satırında değil (başlık, özet satırı ya da tablo dışı)', 'warn'); return false; }
+    if (T.rows.length < 2) { U.toast('Tabloda tek veri satırı var; uygulanacak başka satır yok', 'warn'); return false; }
+    let rows = rowRefRows(f);
+    // kart örnekleri bir örnek satıra göre yazılır (ör. =EĞER(D2>50;…)): etkin satıra taşınır
+    if (!rows.has(r) && opts.reanchor && rows.size === 1) { const rt = [...rows][0]; if (T.set.has(rt)) { const g = makeShifter(f)(r - rt, 0); if (g) { f = g; rows = new Set([r]); } } }
+    if (!rows.size) { U.toast('Bu formül satıra göre değişmiyor (ör. TOPLA(D2:D15)); her satıra aynısını yazmak anlamsız. Tek hücre için "Hücreye yaz".', 'warn'); return false; }
+    const plan = this.columnPlan(si, r, c, f, opts.includeSource, T);
+    if (!plan.writes.length && !plan.source) { U.toast('Sütun zaten bu formülü içeriyor'); return true; }
+    return this.confirmShifted(plan, this.colLabel(si, T, c) + ' sütunu');
+  }
+  applyColumnFromActive() {
+    const wb = this.wb, si = wb.active, r = this.sel.r, c = this.sel.c, cell = wb.cell(si, r, c);
+    if (!cell || cell.f == null) { U.toast('Etkin hücrede formül yok: önce formülü yazın, sonra Sütuna uygula', 'warn'); return false; }
+    return this.applyColumnF(si, r, c, cell.f, { includeSource: false });
+  }
+  // Ctrl+Enter: girdiyi seçili bütün hücrelere yazar (formül etkin hücreye göre kaydırılır). null: bu yol uygulanmaz
+  // raw: yapıştırılan metin (komut / def / "to" diye yorumlanmaz)
+  commitToSelection(si, r, c, text, raw) {
+    const wb = this.wb;
+    if (si !== wb.active || !text) return null;
+    if (!raw && G.XCMD && text[0] !== '=' && text[0] !== "'" && (G.XCMD.isDef(text) || G.XCMD.isCommand(text, wb))) return null;
+    if (!raw && text[0] === '=' && G.XCMD && G.XCMD.formulaTo) { try { if (G.XCMD.formulaTo(text, wb, si)) return null; } catch (e) { return null; } }
+    const cells = this.targetCells(this.allRanges(), si);
+    if (cells.length <= 1) return null;
+    // etkin hücre hedeflerde değilse (ör. bütün sütun seçiminde başlık satırı) ona yazılmaz, yalnız kaydırma tabanıdır
+    const inTargets = cells.some(([rr, cc]) => rr === r && cc === c);
+    let src, n = 0, bad = 0, ruleBad = 0;
+    if (inTargets) {
+      wb.begin();
+      if (!this.commitInput(si, r, c, text, { raw: true })) { wb.end(); return false; }
+      src = wb.cell(si, r, c) || {}; n = 1;
+    } else if (text.startsWith('=') && text.length > 1) {
+      let f; try { f = X.toStore(text.slice(1)); X.parse(f); } catch (e) { U.toast('Formülde hata var: ' + e.message, 'warn'); return false; }
+      const m = /^([A-Z][A-Z0-9.]*)\(/.exec(f), fd = m && X.FN[m[1]];
+      src = { f, s: fd && fd.fmt ? { nf: fd.fmt } : null }; wb.begin();
+    } else { src = { f: null }; wb.begin(); }
+    if (src.f != null) {
+      const shift = makeShifter(src.f), nf = src.s && src.s.nf;
+      for (const [rr, cc] of cells) {
+        if (rr === r && cc === c) continue;
+        const g = shift(rr - r, cc - c); if (g == null) { bad++; continue; }
+        wb.patchCell(si, rr, cc, { f: g, v: null }); n++;
+        if (nf) { const x = wb.cell(si, rr, cc); if (!(x.s && x.s.nf)) wb.setStyle(si, rr, cc, { nf }); }
+      }
+    } else {
+      const pi = IO.parseInput(text);
+      for (const [rr, cc] of cells) {
+        if (rr === r && cc === c) continue;
+        if (wb.dvCheck(si, rr, cc, pi.v)) { ruleBad++; continue; }
+        const st = (wb.cell(si, rr, cc) || {}).s;
+        wb.patchCell(si, rr, cc, { v: pi.v, f: null }); n++;
+        if (pi.nf && !(st && st.nf && (X.isDateFormat(st.nf) === X.isDateFormat(pi.nf)))) wb.setStyle(si, rr, cc, { nf: pi.nf });
+      }
+    }
+    wb.end();
+    U.toast('✓ ' + n + ' hücreye yazıldı' + (bad ? ' · ' + bad + ' hücre atlandı (başvuru sayfanın dışına çıkıyordu)' : '') + (ruleBad ? ' · ' + ruleBad + ' hücre kurala uymadığı için atlandı' : ''));
+    return true;
+  }
+  // Ctrl ile çoklu seçim: ilk parça formüllü tek hücreyse, formülü diğer parçalara (kaydırarak) uygula
+  firstFormulaSource() {
+    if (!this.sels || !this.sels.length) return null;
+    const g = this.sels[0], wb = this.wb, si = wb.active;
+    const m = wb.mergeAt(si, g.r1, g.c1);
+    const single = (g.r1 === g.r2 && g.c1 === g.c2) || (m && m.r1 === g.r1 && m.c1 === g.c1 && m.r2 === g.r2 && m.c2 === g.c2);
+    if (!single) return null;
+    const cell = wb.cell(si, g.r1, g.c1);
+    return cell && cell.f != null ? { r: g.r1, c: g.c1, f: cell.f } : null;
+  }
+  applyFirstToSelected() {
+    const src = this.firstFormulaSource(); if (!src) { U.toast('İlk seçilen parça formüllü tek bir hücre olmalı', 'warn'); return false; }
+    const si = this.wb.active;
+    const cells = this.targetCells([...this.sels.slice(1), this.sel], si).filter(([r, c]) => !(r === src.r && c === src.c));
+    if (!cells.length) { U.toast('Formülün uygulanacağı başka hücre seçilmedi'); return false; }
+    const plan = this.planShifted(si, src.r, src.c, src.f, cells);
+    if (!plan.writes.length) { U.toast(plan.bad ? 'Formül seçilen hücrelere kaydırılamıyor (başvuru sayfanın dışına çıkıyor)' : 'Seçilen hücreler zaten bu formülü içeriyor'); return false; }
+    return this.confirmShifted(plan, X.addr(src.r, src.c) + ' formülü');
+  }
+  // Doldurma tutamacına çift tık: tablonun son veri satırına (tablo dışında: yan sütunun dolu olduğu yere) kadar
+  fillHandleDouble() {
+    const wb = this.wb, si = wb.active;
+    if (this.sels && this.sels.length) { U.toast('Çoklu seçimde çift tıkla doldurma yapılmaz'); return; }
+    const s = this.selBounds(); let last = -1;
+    const T = this.colTable(si, s.r2, s.c1);
+    if (T && T.set.has(s.r2)) { let rr = s.r2; while (T.set.has(rr + 1)) rr++; last = rr; }
+    else {
+      const sh = wb.sheets[si], has = (rr, cc) => cc >= 0 && filledCell(sh.cells.get(M.key(rr, cc)));
+      for (const cc of [s.c1 - 1, s.c2 + 1]) if (has(s.r2 + 1, cc)) { let rr = s.r2 + 1; while (rr < X.MAXR - 1 && has(rr + 1, cc)) rr++; last = rr; break; }
+    }
+    if (last <= s.r2) { U.toast('Aşağıda doldurulacak satır yok (tablo ya da yan sütun burada bitiyor)'); return; }
+    const src = { r1: s.r1, c1: s.c1, r2: s.r2, c2: s.c2 }, dst = { r1: s.r1, c1: s.c1, r2: last, c2: s.c2 };
+    this.copyFillHandle(src, dst, '✓ ' + (last - s.r2) + ' satır dolduruldu (' + X.addr(s.r2 + 1, s.c1) + ':' + X.addr(last, s.c2) + ') · Ctrl+Z geri alır');
+    this.setSel(Object.assign({ r: this.sel.r, c: this.sel.c }, dst));
   }
   evalFormula(f, t) {
     try { const ast = X.parse(f); let v = X.evaluate(ast, { model: this.wb, si: t.si, r: t.r, c: t.c }); if (X.isRng(v)) v = v.h && v.w ? v.get(0, 0) : X.E('#VALUE!'); return v == null ? 0 : v; }
@@ -453,6 +737,7 @@ class App {
     const tr = mode === 'transpose';
     if (tr) { rows = W; cols = H; }
     const sb = this.selBounds();
+    if (H === 1 && W === 1 && !tr && !cd.cut && this.sels && this.sels.length) return this.pasteOneToAll(cd, mode);
     if (H === 1 && W === 1 && (sb.r2 > sb.r1 || sb.c2 > sb.c1)) { rows = sb.r2 - sb.r1 + 1; cols = sb.c2 - sb.c1 + 1; }
     wb.begin();
     if (cd.cut) { if (cd.si !== si || true) wb.snapSheet(cd.si); for (let r = cd.g.r1; r <= cd.g.r2; r++) for (let c = cd.g.c1; c <= cd.g.c2; c++) wb.setCell(cd.si, r, c, null); }
@@ -471,9 +756,28 @@ class App {
     if (cd.cut) { this.clipData = null; this.clip = null; }
     this.setSel({ r: sb.r1, c: sb.c1, r1: sb.r1, c1: sb.c1, r2: sb.r1 + rows - 1, c2: sb.c1 + cols - 1 });
   }
+  // Kopyalanan TEK hücre + Ctrl ile çoklu seçim: seçili bütün parçalara yapışır (formül her hedefe göre kaydırılır)
+  pasteOneToAll(cd, mode) {
+    const wb = this.wb, si = wb.active, src = cd.cells[0][0];
+    const r0 = src && src.r0 != null ? src.r0 : cd.g.r1, c0 = src && src.c0 != null ? src.c0 : cd.g.c1;
+    const cells = this.targetCells(this.allRanges(), si), shift = src && src.f != null ? makeShifter(src.f) : null;
+    let n = 0, bad = 0;
+    wb.begin();
+    for (const [r, c] of cells) {
+      if (mode === 'formats') { wb.patchCell(si, r, c, { s: src && src.s }); n++; continue; }
+      if (mode === 'values') { wb.patchCell(si, r, c, { v: src ? (X.isErr(src.cv) ? src.cv.code : src.cv) : null, f: null }); n++; continue; }
+      if (!src) { wb.setCell(si, r, c, null); n++; continue; }
+      let f = null; if (shift) { f = shift(r - r0, c - c0); if (f == null) { bad++; continue; } }
+      wb.setCell(si, r, c, { v: src.v, f, s: src.s }); n++;
+    }
+    wb.end();
+    U.toast('✓ ' + n + ' hücreye yapıştırıldı' + (bad ? ' · ' + bad + ' hücre atlandı (başvuru sayfanın dışına çıkıyordu)' : ''));
+  }
   pasteText(txt) {
     const rows = parseTSV(txt); if (!rows.length) return;
-    const wb = this.wb, si = wb.active, s = this.sel; wb.begin();
+    const wb = this.wb, si = wb.active, s = this.sel;
+    if (rows.length === 1 && rows[0].length === 1 && this.sels && this.sels.length) { const t = rows[0][0]; if (this.commitToSelection(si, s.r, s.c, t, true) !== null) return; }
+    wb.begin();
     rows.forEach((row, i) => row.forEach((t, j) => { const r = s.r1 + i, c = s.c1 + j; if (t.startsWith('=')) { try { const f = X.toStore(t.slice(1)); X.parse(f); wb.patchCell(si, r, c, { f, v: null }); return; } catch (e) { } } const pi = IO.parseInput(t); wb.patchCell(si, r, c, { v: pi.v, f: null }); if (pi.nf) wb.setStyle(si, r, c, { nf: pi.nf }); }));
     wb.end();
     this.setSel({ r: s.r1, c: s.c1, r1: s.r1, c1: s.c1, r2: s.r1 + rows.length - 1, c2: s.c1 + Math.max(...rows.map(r => r.length)) - 1 });
@@ -519,7 +823,7 @@ class App {
       } }
     ]);
   }
-  copyFillHandle(src, dst) {
+  copyFillHandle(src, dst, msg) {
     const wb = this.wb, si = wb.active;
     const vertical = dst.r1 !== src.r1 || dst.r2 !== src.r2;
     wb.begin();
@@ -542,7 +846,7 @@ class App {
         wb.setCell(si, r, c, cell ? { v: cell.v, f: cell.f != null ? X.shiftFormula(cell.f, 0, c - sc) : null, s: cell.s } : null);
       }
     }
-    wb.end(); U.toast('✓ Hücreler kopyalandı');
+    wb.end(); U.toast(msg || '✓ Hücreler kopyalandı');
   }
   seriesFillHandle(src, dst) {
     const wb = this.wb, si = wb.active;
@@ -989,6 +1293,8 @@ class App {
   // ---------- bağlam menüsü ----------
   extraMenu() {
     const it = [{ sep: 1 }];
+    const fs = this.firstFormulaSource();
+    if (fs) it.push({ text: 'İlk hücredeki formülü seçilenlere uygula', icon: 'fillDown', onClick: () => this.applyFirstToSelected() });
     if (G.XP) it.push(...G.XP.selectionMenu(this.host));
     it.push({ text: 'Sayfayı Kopyala', icon: 'copy', onClick: () => this.copySheet() }, { text: 'Sayfayı Yapıştır', icon: 'paste', disabled: !this.sheetClip, onClick: () => this.pasteSheet() });
     return it;
@@ -1117,7 +1423,7 @@ class App {
       case 'sortA': return this.quickSort(true); case 'sortD': return this.quickSort(false); case 'sortX': return this.sortDialog();
       case 'filter': return this.toggleFilter(); case 'filterClear': return this.clearFilters();
       case 'dedupe': return this.removeDuplicates(); case 'find': return this.findReplace();
-      case 'fillMenu': return U.menu(el, [{ text: 'Aşağı doldur', icon: 'fillDown', kbd: 'Ctrl+D', onClick: () => this.fill('down') }, { text: 'Sağa doldur', icon: 'right', kbd: 'Ctrl+R', onClick: () => this.fill('right') }, { text: 'Seri doldur (1, 2, 3…)', icon: 'hash', onClick: () => this.fill('series') }]);
+      case 'fillMenu': return U.menu(el, [{ text: 'Aşağı doldur', icon: 'fillDown', kbd: 'Ctrl+D', onClick: () => this.fill('down') }, { text: 'Sağa doldur', icon: 'right', kbd: 'Ctrl+R', onClick: () => this.fill('right') }, { text: 'Seri doldur (1, 2, 3…)', icon: 'hash', onClick: () => this.fill('series') }, { sep: 1 }, { text: 'Sütuna uygula (etkin hücredeki formülü tablonun tüm satırlarına)', icon: 'table', onClick: () => this.applyColumnFromActive() }, { text: 'Seçili hücrelere yaz: Ctrl+Enter · tutamaca çift tık: tablonun sonuna kadar', icon: 'info', disabled: true }]);
       case 'zoomIn': return this.setZoom(this.zoom + 0.1); case 'zoomOut': return this.setZoom(this.zoom - 0.1); case 'zoom100': return this.setZoom(1);
       case 'freeze': return U.menu(el, [{ text: 'Üst satırı dondur', onClick: () => this.freeze('row') }, { text: 'İlk sütunu dondur', onClick: () => this.freeze('col') }, { text: 'Seçili hücreye göre dondur', onClick: () => this.freeze('sel') }, { text: 'Dondurmayı kaldır', onClick: () => this.freeze('none') }]);
       case 'gridlines': wb.begin(); wb.snapSheet(wb.active); wb.sheet.grid = wb.sheet.grid === false; wb.end(); return;
@@ -1302,7 +1608,7 @@ class App {
   }
   bindFbar() {
     const fi = this.fInput, g = this.grid;
-    U.formulaAutocomplete(fi, this.wb, () => g.editing ? { si: g.editing.si, r: g.editing.r, c: g.editing.c } : { si: this.wb.active, r: this.sel.r, c: this.sel.c });
+    U.formulaAutocomplete(fi, () => this.wb, () => g.editing ? { si: g.editing.si, r: g.editing.r, c: g.editing.c } : { si: this.wb.active, r: this.sel.r, c: this.sel.c });
     fi.addEventListener('focus', () => { if (this.pick && this.pick.active) { fi.blur(); return; } if (!g.editing) { g.startEdit(null, 'edit', 'fbar'); } else g.editing.src = 'fbar'; });
     fi.addEventListener('input', () => { g._refIns = null; g.syncInputs(fi); g.updateRefMarks(); });
     fi.addEventListener('keydown', e => g.editorKey(e, fi));
@@ -1458,6 +1764,8 @@ class App {
       select: g => { const r1 = Math.min(g.r1, g.r2 == null ? g.r1 : g.r2), r2 = Math.max(g.r1, g.r2 == null ? g.r1 : g.r2), c1 = Math.min(g.c1, g.c2 == null ? g.c1 : g.c2), c2 = Math.max(g.c1, g.c2 == null ? g.c1 : g.c2); app.setSel({ r: r1, c: c1, r1, c1, r2, c2 }, true); },
       insertText: text => app.insertToBar(text),
       setCell: (r, c, text) => { const ok = app.commitInput(app.wb.active, r, c, String(text)); app._skipMove = false; app.grid.render(); app.onSelChange(); return ok; },
+      // formülü (r, c)'ye yazıp tablonun bütün veri satırlarına uygular; true/false ya da Promise<boolean> (üzerine yazma onayı)
+      applyColumn: (r, c, text) => app.applyColumn(app.wb.active, r, c, text, { reanchor: true }),
       refresh: () => { app.grid.geoKey = ''; app.grid.render(); app.renderTabs(); app.renderCharts(); app.onSelChange(); },
       save: () => app.scheduleSave(),
       dock: $('#mainRow'),

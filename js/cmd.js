@@ -2067,8 +2067,92 @@ function sample() {
   return wb;
 }
 
+// ================= Klasik formülü sütuna yönlendirme: `=D2*E2 to F` · `=D2*E2 to Tutar rows 5:15` =================
+// Yazmaz, yalnız planlar. null: metin bu biçimde değil. { ok:false, error }: biçim bu ama hatalı.
+// { ok:true, f, col, letter, header, newHeader, rows, cells:[{r,f}], skipped, overwrite, base }
+function formulaTo(text, wb, si) {
+  if (typeof text !== 'string' || text[0] !== '=') return null;
+  if (si == null) si = wb.active;
+  let cut = -1, len = 0, q = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === q) q = null; continue; }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (/\s/.test(ch)) { const m = /^\s+to\s+/i.exec(text.slice(i)); if (m) { cut = i; len = m[0].length; i += len - 1; } }
+  }
+  if (cut < 1) return null;
+  const tail = text.slice(cut + len).trim();
+  const tm = /^(.+?)(?:\s+(?:rows|satır|satir|satirlar|satırlar)\s+(.+))?$/i.exec(tail);
+  if (!tm) return null;
+  const bad = error => ({ ok: false, error });
+  let f; try { f = X.toStore(text.slice(1, cut)); X.parse(f); } catch (e) { return bad('Formülde hata var: ' + (e && e.message || e)); }
+  const T = table(wb, si);
+  const name = tm[1].trim().replace(/^"(.*)"$/, '$1');
+  let col = resolveIn(wb, T, name), newHeader = null;
+  if (col < 0) {
+    if (/^[A-Za-z]{1,2}$/.test(name)) col = X.colIndex(name.toUpperCase());
+    else if (T.hr >= 0 && /^[\p{L}_][\p{L}\p{N}_ ]*$/u.test(name)) { col = T.c1 + 1; newHeader = name.replace(/_/g, ' '); }
+    else return bad(`\`to ${name}\`: sütun bulunamadı (sütun harfi ya da başlık adı yazın)`);
+  }
+  if (!T.rows.length) return bad('Bu sayfada formülün uygulanacağı veri satırı yok');
+  let rows = T.rows;
+  if (tm[2]) {
+    const items = [];
+    for (const part of tm[2].split(/\s*(?:,|\s+and\s+|\s+ve\s+)\s*/i)) {
+      const p = part.trim(); let m;
+      if ((m = /^(first|ilk|last|son)\s+(\d+)$/i.exec(p))) items.push({ type: /^(first|ilk)$/i.test(m[1]) ? 'first' : 'last', n: +m[2] });
+      else if ((m = /^(\d+)\s*:\s*(\d+)$/.exec(p))) items.push({ type: 'range', a: +m[1], b: +m[2] });
+      else if ((m = /^(\d+)\s*:$/.exec(p))) items.push({ type: 'range', a: +m[1], b: Infinity });
+      else if ((m = /^:\s*(\d+)$/.exec(p))) items.push({ type: 'range', a: 1, b: +m[1] });
+      else if ((m = /^(\d+)$/.exec(p))) items.push({ type: 'range', a: +m[1], b: +m[1] });
+      else return bad('`rows` biçimi: rows 1: · rows 5:15 · rows :15 · rows 2, 7, 12 · rows first 10 · rows last 5');
+    }
+    if (items.some(it => it.type === 'range' && (it.a < 1 || it.b < it.a))) return bad('`rows`: geçersiz aralık');
+    rows = applyRows(T, items);
+    if (!rows.length) return bad('`rows`: bu aralıkta veri satırı yok (başlık ve özet satırı sayılmaz)');
+  }
+  // formüldeki ilk göreli hücre başvurusunun satırı "örnek satır"dır; yoksa formül her satıra aynen yazılır
+  // (çok satırlı aralık, ör. D2:D15, örnek satır sayılmaz: yalnız böyle aralık varsa formül kaydırılmaz)
+  let base = null;
+  try {
+    const tk = X.tokenize(f);
+    for (let k = 0; k < tk.length && base == null; k++) {
+      const t = tk[k]; if (t.t !== 'ref' || t.ar) continue;
+      const nx = tk[k + 1] && tk[k + 1].t === ':' ? tk[k + 2] : null, pv = tk[k - 1] && tk[k - 1].t === ':' ? tk[k - 2] : null;
+      const other = nx && nx.t === 'ref' ? nx : pv && pv.t === 'ref' ? pv : null;
+      if (other && other.r !== t.r) continue;
+      base = t.r;
+    }
+  } catch (e) { }
+  const cells = []; let skipped = 0, overwrite = 0;
+  for (const r of rows) {
+    const g = base == null || r === base ? f : X.shiftFormula(f, r - base, 0);
+    if (/#REF!/i.test(g) && !/#REF!/i.test(f)) { skipped++; continue; }
+    const old = wb.cell(si, r, col);
+    if (filled(old) && old.f !== g) overwrite++;
+    cells.push({ r, f: g });
+  }
+  if (!cells.length) return bad('Formül hiçbir satıra uygulanamadı (başvurular sayfanın dışına çıkıyor)');
+  const x = T.cols.find(o => o.index === col);
+  return { ok: true, f, col, letter: X.colName(col), header: newHeader || (x ? x.header : ''), newHeader, hr: T.hr, rows, cells, skipped, overwrite, base };
+}
+// Planı yazar (tek geri alma adımı). Dönen: yazılan hücre sayısı.
+function applyFormulaTo(wb, si, plan) {
+  if (!plan || !plan.ok) return 0;
+  if (si == null) si = wb.active;
+  wb.begin();
+  if (plan.newHeader && plan.hr >= 0) {
+    const left = wb.cell(si, plan.hr, plan.col - 1);
+    wb.patchCell(si, plan.hr, plan.col, { v: plan.newHeader, f: null });
+    if (left && left.s) wb.setStyle(si, plan.hr, plan.col, Object.assign({}, left.s, { nf: null }));
+  }
+  for (const x of plan.cells) wb.patchCell(si, x.r, plan.col, { f: x.f, v: null });
+  wb.end();
+  return plan.cells.length;
+}
+
 G.XCMD = {
-  parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample,
+  parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo,
   // yardımcılar (arayüz ve testler için)
   table, norm, fold, COLORS, KEYWORDS: KW, BUILTINS: Object.keys(BUILTINS), METHODS: Object.keys(METHODS), isDef: t => typeof t === 'string' && /^\s*def\s/i.test(cleanText(t))
 };

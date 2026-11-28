@@ -1,7 +1,7 @@
 // Excello çevrimdışı önbellek: internet varsa en yeni sürüm, yoksa cihazdaki kopya
-const V = 'excello-v35';
+const V = 'excello-v36';
 const FILES = ['./', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/formula.js', './js/model.js', './js/cmd.js', './js/panel.js', './js/ai.js', './css/panel.css', './js/ui.js', './js/chart.js', './js/io.js', './js/wizard.js', './css/modern.css', './js/modern.js',
+  './js/formula.js', './js/model.js', './js/cmd.js', './js/panel.js', './js/blok.js', './css/blok.css', './js/ai.js', './css/panel.css', './js/ui.js', './js/chart.js', './js/io.js', './js/wizard.js', './css/modern.css', './js/modern.js',
   './klasik.html', './css/klasik.css', './js/grid.js', './js/app.js',
   './vendor/exceljs.min.js', './vendor/xlsx.full.min.js', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
