@@ -2083,6 +2083,20 @@ def t_kesif_phone_topbar(a):
         n.close()
 
 
+@test('Satır numarasına sağ tık: tıklanan satır seçilir, Üste / Alta satır ekle ve Satırı sil o satırda çalışır')
+def t_row_header_menu(a):
+    a.cell(6, 2)                                   # seçim başka yerde
+    v2, v3 = a.val(2, 0), a.val(3, 0)
+    a.click(a.row_xy(2), button='right'); a.menu_click('Üste satır ekle')
+    eq((a.val(2, 0), a.val(3, 0), a.val(4, 0)), (None, v2, v3), 'üste ekle (tıklanan satırda):')
+    a.click(a.row_xy(2), button='right'); a.menu_click('Satırı sil')
+    eq((a.val(2, 0), a.val(3, 0)), (v2, v3), 'sil:')
+    a.cell(6, 2); a.click(a.row_xy(2), button='right'); a.menu_click('Alta satır ekle')
+    eq((a.val(2, 0), a.val(3, 0), a.val(4, 0)), (v2, None, v3), 'alta ekle:')
+    a.click(a.row_xy(3), button='right'); a.menu_click('Satırı sil')
+    eq((a.val(2, 0), a.val(3, 0)), (v2, v3), 'eski hâl:')
+
+
 @test('Görünüm anahtarı moderne geçirir')
 def t_switch(a):
     a.collect = False          # modern sayfanın kendi iletileri bu testin konusu değil

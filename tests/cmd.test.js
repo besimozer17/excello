@@ -1610,7 +1610,9 @@ test('it / bunu: önceki adımın yazdığı hücreler; ilk adımda / hücresiz 
   wb = hd(); await mustOk(wb, 'list Ad to K sonra bunu kırmızı boya'); ok(bg(wb, 'K2') != null, 'Türkçe bunu … boya');
   wb = hd(); await mustOk(wb, 'get C2:C4 to K1 then rule it > 10 color red'); eq(wb.sheets[0].cf.length, 1, 'it ile kural');
   let r = await run(hd(), 'it color red'); ok(!r.ok && /it|önceki/.test(r.error), 'ilk adım: ' + r.error);
-  r = await run(hd(), 'list Ad then it color red'); ok(!r.ok && r.error, 'hücre yazmayan adım: açık hata');
+  wb = hd(); await mustOk(wb, 'list Ad then it color red'); ok(bg(wb, 'A2') != null && bg(wb, 'B2') == null, 'hücre yazmayan adım: it = o adımın kaynak sütunu');
+  r = await mustOk(hd(), 'list Ad if Adet > 99999 then it color red'); ok(/uyan satır yok/.test(r.messages.join(' ')), 'uyan satır yoksa adım atlanır');
+  wb = base(); await mustOk(wb, 'list Ad if Adet > 5 to K and sum Adet to M1'); eq([val(wb, 'K2'), val(wb, 'M1')], ['Ali', 197], 'and + komut + ikinci to = yeni adım');
   ok(XCMD.isCommand('get C2:C4 to K1 then it color yellow', hd()), 'isCommand');
 });
 
@@ -1886,6 +1888,73 @@ test('kutu: formül bağımsız değişkenleri (DÜŞEYARA, TOPLA çok, iç içe
   // yazılan formül hesaplanır
   const wb = mk({ Sayfa1: [['A', 'B'], [1, 2], [3, 4], [null, null, '=TOPLA(A2:A3;B2)'], [null, null, '=EĞER(A2>0;"E";"H")']] });
   eq([val(wb, 'C4'), val(wb, 'C5')], [6, 'E']);
+});
+
+test('öznesiz koşul + and … them: alt işlem zinciri taşınır', async () => {
+  let wb = base();
+  await mustOk(wb, 'list B if < 30 color green and copy them to K name Az');
+  eq(['K1', 'K2', 'K3', 'K4', 'K5'].map(a => val(wb, a)), ['Az', 10, 0, 7, null]);
+  ok(bg(wb, 'B2') && bg(wb, 'B5') && bg(wb, 'B7') && !bg(wb, 'B3'), 'uyan satırlar boyandı');
+  wb = base(); await mustOk(wb, 'list Adet if >= 10 and < 100 to K name Orta'); eq(['K1', 'K2', 'K3', 'K4', 'K5'].map(a => val(wb, a)), ['Orta', 10, 30, 50, null]);
+  wb = base(); await mustOk(wb, 'list B to K if < 10 or == 100'); eq(['K2', 'K3', 'K4', 'K5'].map(a => val(wb, a)), [0, 100, 7, null]);
+  wb = base(); await mustOk(wb, 'color B green when < 30 and sum them to K1'); eq(val(wb, 'K1'), 17, 'aralıklı hücreler tek toplam');
+  ok(bg(wb, 'B2') && !bg(wb, 'B3') && !bg(wb, 'A2'));
+  wb = base(); await mustOk(wb, 'sum B if > 40 to K1'); eq(val(wb, 'K1'), 150);
+  // them adım adım taşınır: süz → süz → kopyala → boya → topla
+  wb = base(); await mustOk(wb, 'list B if < 60 then list them if > 5 to K and copy them to M name X and color them yellow and sum them to O1');
+  eq(['K2', 'K3', 'K4', 'K5', 'K6'].map(a => val(wb, a)), [10, 30, 50, 7, null]);
+  eq(['M1', 'M2', 'M5', 'M6'].map(a => val(wb, a)), ['X', 10, 7, null]); ok(bg(wb, 'M2') && bg(wb, 'M5') && !bg(wb, 'K2')); eq(val(wb, 'O1'), 97);
+  // kaynak yazılmadıysa them = o satırların bütün sütunları
+  wb = base(); await mustOk(wb, 'if Durum == "Bitti" color red and copy them to K'); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], ['Durum', 'Bitti', 'Bitti', null], 'kaynak yoksa them = koşuldaki sütun');
+  // eski davranış sürer: boyama / silme hücre adresleriyle
+  wb = base(); await mustOk(wb, 'color B green when < 30 then them color yellow'); eq([bg(wb, 'B2'), bg(wb, 'B3'), bg(wb, 'A2')], ['#fff2a8', null, null]);
+  wb = base(); const r = await mustOk(wb, 'list B if < 0 color green and copy them to K'); eq(val(wb, 'K2'), null); has(r.messages.join(' '), 'uyan satır yok');
+  // koşul içindeki and adım bölmez
+  wb = base(); await mustOk(wb, 'list Ad if Adet > 5 and Durum == "Aktif" to K'); eq(['K2', 'K3', 'K4', 'K5'].map(a => val(wb, a)), ['Ali', 'Ayşe', 'Can', null]);
+});
+
+test('konuşma dili (İngilizce): cümle motor diline çevrilir, them her adımda taşınır', async () => {
+  const go = async (cmd, o) => { const wb = base(); ok(XCMD.isCommand(cmd, wb), 'isCommand: ' + cmd); const r = await mustOk(wb, cmd, o); return { wb, r }; };
+  let { wb, r } = await go('if B < 10 move them to K make color green');
+  eq(['K1', 'K2', 'K3', 'K4'].map(a => val(wb, a)), ['Adet', 0, 7, null]); eq([val(wb, 'B5'), val(wb, 'B7'), val(wb, 'B2')], [null, null, 10], 'kaynak boşaldı'); ok(bg(wb, 'K2') && bg(wb, 'K3'));
+  has(r.understood, 'then move them to K color green');
+  ({ wb } = await go('list b and make them green if B<10 and get them to K')); ok(bg(wb, 'B5') && bg(wb, 'B7') && !bg(wb, 'B2')); eq([val(wb, 'K2'), val(wb, 'K3')], [0, 7]);
+  ({ wb } = await go('make B green')); ok(bg(wb, 'B2') && !bg(wb, 'A2'));
+  // else / else if: her dal öncekilere uymayan satırlarda
+  ({ wb } = await go('if B < 10 make them green else blue')); eq([bg(wb, 'B5'), bg(wb, 'B7'), bg(wb, 'B2'), bg(wb, 'B6'), bg(wb, 'A2')], ['#c6efce', '#c6efce', '#cfe2ff', '#cfe2ff', null]);
+  ({ wb } = await go('if B < 10 make them green else if B < 50 make them yellow else blue')); eq([bg(wb, 'B5'), bg(wb, 'B2'), bg(wb, 'B3'), bg(wb, 'B4'), bg(wb, 'B6')], ['#c6efce', '#fff2a8', '#fff2a8', '#cfe2ff', '#cfe2ff']);
+  ({ wb } = await go('if B < 10 make them green else if B < 50 yellow else red')); eq([bg(wb, 'B5'), bg(wb, 'B2'), bg(wb, 'B4')], ['#c6efce', '#fff2a8', '#ffc7ce']);
+  ({ wb } = await go('if B < 10 copy them to K else to M')); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4'), val(wb, 'M2'), val(wb, 'M5'), val(wb, 'M6')], [0, 7, null, 10, 100, null]);
+  ({ wb } = await go('if B > 5000 make them green else if B > 4000 make them red else send them to Arsiv')); eq([bg(wb, 'B2'), val(wb, 'A2', 'Arsiv'), val(wb, 'A7', 'Arsiv')], [null, 10, 7], 'boş dallar atlanır');
+  ({ wb } = await go('list b and make them green if B < 10 else blue')); eq([bg(wb, 'B5'), bg(wb, 'B2')], ['#c6efce', '#cfe2ff']);
+  ({ wb } = await go('if B < 10 make them green otherwise make them red and send them to Arsiv')); eq([bg(wb, 'B5'), bg(wb, 'B2'), val(wb, 'A2', 'Arsiv'), val(wb, 'A5', 'Arsiv'), val(wb, 'A6', 'Arsiv')], ['#c6efce', '#ffc7ce', 10, 100, null]);
+  // make = «yap» (emir): ardından komut gelirse o komut
+  ({ wb } = await go('if B < 10 make copy them to K')); eq([val(wb, 'K2'), val(wb, 'K3')], [0, 7]);
+  ({ wb } = await go('if B < 10 make them move to K and make them yellow')); eq([val(wb, 'K2'), val(wb, 'B5'), bg(wb, 'K2')], [0, null, '#fff2a8']);
+  ({ wb } = await go('make a list of B where above 40 into K')); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], [50, 100, null]);
+  ({ wb } = await go('make sum of B to K1')); eq(val(wb, 'K1'), 197);
+  ({ wb } = await go('list b and make them color green if b >40')); eq([bg(wb, 'B4') != null, bg(wb, 'B6') != null, bg(wb, 'B2'), bg(wb, 'A4')], [true, true, null, null]);
+  ({ wb } = await go('list b and make them color green if b >5000')); eq(bg(wb, 'B4'), null, 'uyan yoksa hiçbir şey boyanmaz');
+  ({ wb } = await go('make 2 row green')); ok(bg(wb, 'A2') && bg(wb, 'F2') && !bg(wb, 'A3'));
+  ({ wb } = await go('make row 2 to 3 yellow')); ok(bg(wb, 'A3') && !bg(wb, 'A4'));
+  ({ wb } = await go('list B if < 30 then send them Arsiv')); eq(['A1', 'A2', 'A3', 'A4', 'A5'].map(a => val(wb, a, 'Arsiv')), ['Adet', 10, 0, 7, null]);
+  ({ wb } = await go('if B < 30 send them to Arsiv')); eq(['A2', 'A4'].map(a => val(wb, a, 'Arsiv')), [10, 7]);
+  ({ wb } = await go('show B where less than 30 and put them into K')); eq(['K2', 'K3', 'K4', 'K5'].map(a => val(wb, a)), [10, 0, 7, null]);
+  ({ wb } = await go('list B greater than 40 to K then add A too')); eq([val(wb, 'K2'), val(wb, 'L1'), val(wb, 'L2'), val(wb, 'L3'), val(wb, 'L4')], [50, 'Ad', 'Ayşe', 'Can', null]);
+  ({ wb } = await go('list B if < 30 to K then move the smallest of them to M1')); eq(val(wb, 'M1'), 0);
+  ({ wb } = await go('list B if < 30 to K then copy the smallest to M1 and then from the first column add them too')); eq([val(wb, 'M1'), val(wb, 'L2'), val(wb, 'L4'), val(wb, 'L5')], [0, 'Ali', 'Ece', null], 'özet adımından sonra da ilk süzgecin satırları');
+  ({ wb } = await go('find B that are at least 50 and highlight them in yellow')); eq([bg(wb, 'B4'), bg(wb, 'B6'), bg(wb, 'B2')], ['#fff2a8', '#fff2a8', null]);
+  ({ wb } = await go('take the second column where it is below 10 and send it to Arsiv')); eq(['A2', 'A3', 'A4'].map(a => val(wb, a, 'Arsiv')), [0, 7, null]);
+  ({ wb } = await go('list B if < 30 to K called Low and make them red')); eq(val(wb, 'K1'), 'Low'); ok(bg(wb, 'K2'));
+  ({ wb } = await go('give me the average of B into K1')); eq(Math.round(val(wb, 'K1')), 33);
+  ({ wb } = await go('if Durum equals "Bitti" copy them to K and make them green then add Ad')); eq([val(wb, 'K2'), val(wb, 'L2'), val(wb, 'L3')], ['Bitti', 'Veli', 'Fatma']);
+  ({ wb } = await go('list B if < 30 to K and add them to M')); eq([val(wb, 'M2'), val(wb, 'M3'), val(wb, 'M4')], [10, 0, 7], 'add them: değerler eklenir');
+  ({ wb } = await go('list B if < 30 to K then move them to M1 color green')); eq([val(wb, 'M1'), val(wb, 'M3'), val(wb, 'K2')], [10, 7, null]); ok(bg(wb, 'M1'));
+  // tablonun sütununa taşıma: aynı satır (üzerine yazma onayı ister)
+  wb = base(); r = await run(wb, 'if B < 10 move them to D'); ok(r.ok, r.error); eq([val(wb, 'D5'), val(wb, 'D7'), val(wb, 'D2'), val(wb, 'B5')], [0, 7, null, null]);
+  // düz metin komut sayılmaz; asıl yazımı çalışan komuta dokunulmaz
+  for (const t of ['Total over budget', 'make sure to call Ali', 'Send report to Ali', 'Ali', 'over 5']) ok(!XCMD.isCommand(t, base()), 'komut değil: ' + t);
+  r = await mustOk(base(), 'list Ad if Adet > 5 to K'); ok(!r.understood);
 });
 
 // ---------- çalıştır ----------

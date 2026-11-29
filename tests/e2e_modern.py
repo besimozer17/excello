@@ -1425,6 +1425,26 @@ def t_kesif_yapistir_sil(B, base):
         P.close()
 
 
+@test
+def t_satir_no_sag_tik(B, base):
+    P = Page(B, base, name='satır no sağ tık')
+    try:
+        a3, a4 = P.val('A3'), P.val('A4')
+        rn = P.pg.locator('.m-t tbody td.m-rn').nth(1)          # sayfa satırı 3
+        rn.click(button='right'); P.menu('Üste satır ekle'); P.pg.wait_for_timeout(250)
+        eq('satır no sağ tık → Üste satır ekle: 3. satır boş, eskisi 4.te', (P.val('A3'), P.val('A4'), P.val('A5')), (None, a3, a4))
+        P.pg.locator('.m-t tbody td.m-rn').nth(1).click(button='right'); P.menu('Satırı sil'); P.pg.wait_for_timeout(200)
+        P.pg.locator('.dlg .dlg-foot .btn', has_text='Sil').first.click(); P.pg.wait_for_timeout(300)
+        eq('satır no sağ tık → Satırı sil: eski hâl', (P.val('A3'), P.val('A4')), (a3, a4))
+        P.pg.locator('.m-t tbody td.m-rn').nth(1).click(button='right'); P.menu('Alta satır ekle'); P.pg.wait_for_timeout(250)
+        eq('Alta satır ekle: 4. satır boş', (P.val('A3'), P.val('A4'), P.val('A5')), (a3, None, a4))
+        P.pg.keyboard.press('Control+z'); P.pg.wait_for_timeout(250)
+        eq('geri al', (P.val('A3'), P.val('A4')), (a3, a4))
+        ok('konsolda hata yok (satır no sağ tık)', not P.errors, P.errors)
+    finally:
+        P.close()
+
+
 def main():
     srv = start_server()
     base = f'http://127.0.0.1:{srv.server_address[1]}'

@@ -448,7 +448,7 @@ class Modern {
       const to = Math.min(rows.length, done + n); const frag = document.createDocumentFragment();
       for (let i = done; i < to; i++) {
         const r = rows[i];
-        const tr = h('tr', null, h('td', { class: 'm-rn', 'data-rn': i, title: 'Sayfa satırı ' + (r + 1) + ' · dokunun: kaydı aç · Ctrl+tık: satırı seçime ekle', onclick: e => { if (e.ctrlKey || e.metaKey || this.multiMode) { this.selectRow(i, true); return; } this.rowForm(T, r); }, oncontextmenu: e => { e.preventDefault(); if (!this.rowInSel(i)) this.selectRow(i, false); this.selMenu(e); } }, h('small', { class: 'm-rno', text: String(r + 1) })));
+        const tr = h('tr', null, h('td', { class: 'm-rn', 'data-rn': i, title: 'Sayfa satırı ' + (r + 1) + ' · dokunun: kaydı aç · Ctrl+tık: satırı seçime ekle', onclick: e => { if (e.ctrlKey || e.metaKey || this.multiMode) { this.selectRow(i, true); return; } this.rowForm(T, r); }, oncontextmenu: e => { e.preventDefault(); if (!this.rowInSel(i)) this.selectRow(i, false); this.rowMenu(e); } }, h('small', { class: 'm-rno', text: String(r + 1) })));
         for (let ci = 0; ci < T.cols.length; ci++) {
           const col = T.cols[ci];
           const merge = wb.mergeAt(si, r, col.c);
@@ -1053,6 +1053,21 @@ class Modern {
     const cells = this.selCells().filter(c => !c.col.computed); if (!cells.length) { U.toast('Hesaplanan hücreler silinmez'); return; }
     if (cells.length > 20 && !await U.confirm(cells.length + ' hücrenin içi temizlensin mi?', 'Temizle', 'Temizle')) return;
     const wb = this.wb, si = wb.active; wb.begin(); cells.forEach(c => wb.patchCell(si, c.r, c.col.c, { v: null, f: null })); wb.end();
+  }
+  // satır numarasına sağ tık: satır ekle / sil (seçili satırlar kadar); öbür işlemler seçim menüsünde
+  rowMenu(e) {
+    const cells = this.selCells(); if (!cells.length) return; const wb = this.wb, si = wb.active;
+    const anchor = { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+    const rows = [...new Set(cells.map(c => c.r))].sort((a, b) => a - b), n = rows.length, lo = rows[0], hi = rows[n - 1];
+    const add = at => { wb.begin(); wb.shift(si, 'r', at, n); wb.end(); this.msel = null; this.render(); U.toast('✓ ' + (n > 1 ? n + ' satır' : 'Satır') + ' eklendi'); };
+    U.menu(anchor, [
+      { head: n > 1 ? n + ' satır seçili' : (lo + 1) + '. satır' },
+      { text: n > 1 ? 'Üste ' + n + ' satır ekle' : 'Üste satır ekle', icon: 'rowAdd', onClick: () => add(lo) },
+      { text: n > 1 ? 'Alta ' + n + ' satır ekle' : 'Alta satır ekle', icon: 'rowAdd', onClick: () => add(hi + 1) },
+      { text: n > 1 ? n + ' satırı sil' : 'Satırı sil', icon: 'trash', danger: 1, onClick: async () => { if (!await U.confirm(n + ' kayıt (satır) silinsin mi? Geri al ile geri getirebilirsiniz.', 'Satır sil', 'Sil')) return; wb.begin(); rows.slice().sort((a, b) => b - a).forEach(r => wb.shift(si, 'r', r, -1)); wb.end(); this.msel = null; this.render(); } },
+      { sep: 1 },
+      { text: 'Diğer işlemler…', icon: 'rules', onClick: () => setTimeout(() => this.selMenu(e), 10) }
+    ]);
   }
   selMenu(at) {
     const cells = this.selCells(); if (!cells.length) return; const wb = this.wb, si = wb.active, T = this._vT, vs = this.vsCur;

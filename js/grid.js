@@ -565,6 +565,8 @@ class Grid {
       if (h.t === 'pic' || h.t === 'picH') { if (this.editing) this.commitEdit(); this.app.selectPic(h.img); this.app.picMenu(e.clientX, e.clientY, h.img); return; }
       if (this.app.picSel) this.app.selectPic(null);
       if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) this.selectAt(h); }
+      // satır / sütun başlığına sağ tık: tıklanan başlık seçimin dışındaysa önce o seçilir (ekle / sil yanlış satıra gitmesin)
+      else if (h.t === 'row' || h.t === 'col') { if (this.editing) this.commitEdit(); const A = this.app, inSel = h.t === 'row' ? (A.inAnySel(h.r, 0) && A.inAnySel(h.r, this.nC - 1)) : (A.inAnySel(0, h.c) && A.inAnySel(this.nR - 1, h.c)); if (!inSel) this.selectAt(h); }
       this.app.contextMenu(e.clientX, e.clientY, h);
     });
     sc.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); this.app.setZoom(this.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
