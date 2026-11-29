@@ -217,7 +217,14 @@ class Workbook {
       inv.cells.set(mk, { sheet: ch.sheet, k: ch.k, before: c ? { v: c.v, f: c.f, s: c.s } : null });
       if (ch.before) ch.sheet.cells.set(ch.k, { ...ch.before }); else ch.sheet.cells.delete(ch.k);
     }
+    // görünüm durumu (modern süzgeç / sıralama sütun numaraları; bkz. _colHook): geri al / yinele ile birlikte döner
+    if (t.view && this.viewState) { inv.view = this.viewState.get(); this.viewState.set(t.view); }
     return inv;
+  }
+  // sütun numaraları değişti (taşıma / ekleme / silme): görünüm durumunu işleme kaydet (geri alınabilsin), sonra kancayı çağır
+  _colHook(si, fn) {
+    if (this.tx && this.viewState && !this.tx.view) { try { this.tx.view = this.viewState.get(); } catch (e) { } }
+    if (this.onCols) { try { this.onCols(si, fn); } catch (e) { } }
   }
   undo() { const t = this.undoS.pop(); if (!t) return false; this.redoS.push(this._swap(t)); this.dirty = true; this.recalc(); this.emit(); return true; }
   redo() { const t = this.redoS.pop(); if (!t) return false; this.undoS.push(this._swap(t)); this.dirty = true; this.recalc(); this.emit(); return true; }
@@ -369,6 +376,7 @@ class Workbook {
       Object.keys(sh.filter.crit || {}).forEach(c => { crit[mapCol(+c)] = sh.filter.crit[c]; });
       sh.filter = Object.assign({}, sh.filter, { c1, c2, crit });
     }
+    this._colHook(si, mapCol);   // görünüm durumu (modern süzgeç / sıralama)
     this.end();
     return true;
   }
@@ -425,7 +433,10 @@ class Workbook {
       if (axis === 'r') image.row = p; else image.col = p;
       return true;
     });
+    // süzgeç ölçütleri sütun numarasıyla saklanır: sütun eklenince / silinince kaydır (silinen sütunun ölçütü kalkar)
+    if (axis === 'c' && sh.filter && sh.filter.crit) { const crit = {}; for (const k in sh.filter.crit) { const c = mvIdx(+k); if (c != null) crit[c] = sh.filter.crit[k]; } sh.filter.crit = crit; }
     if (sh.filter && !adjR(sh.filter, a1, a2)) sh.filter = null;
+    if (axis === 'c') this._colHook(si, mvIdx);   // görünüm durumu (modern süzgeç / sıralama)
     this.end();
   }
 

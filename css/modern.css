@@ -413,3 +413,15 @@ html.dark .m-pic-cell { color: #bbf7d0; }
 .fxtip-more:hover, .fxtip-x:hover { color: var(--text); background: var(--surface-2); }
 .fxtip-d { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
 .fxtip-d b { color: var(--text); font-weight: 600; }
+/* süzgeç kipi (Ctrl+Shift+L / Filtre): başlıkta ▾ düğmesi, uygulanmış sütunda huni */
+.m-tools .m-filterbtn.on { background: var(--accent); color: #fff; border-color: transparent; }
+html.dark .m-tools .m-filterbtn.on { color: #04210f; }
+.m-fbtn { margin-left: auto; margin-right: -8px; flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer; padding: 0; }
+.m-fbtn:hover { border-color: var(--line-2); color: var(--text); background: var(--surface-2); }
+.m-fbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.m-fbtn .i { width: 15px; height: 15px; }
+.m-fbtn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+html.dark .m-fbtn.on { color: #04210f; }
+.m-t.m-fmode thead th { padding-right: 12px; }
+.m-chip-t { cursor: pointer; }
+.m-chip-t:hover { text-decoration: underline; text-underline-offset: 2px; }

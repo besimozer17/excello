@@ -213,6 +213,149 @@ function menu(anchor, items) {
   return popover(anchor, m);
 }
 
+// ---------- Otomatik süzgeç kutusu (Excel AutoFilter, Ctrl+Shift+L → ▾) ----------
+// İki görünüm de kullanır (modern: başlıktaki ▾ düğmesi, klasik: tuvaldeki ▾). Sütunun ALTINA hizalı açılır; sağa / aşağı sığmazsa
+// sola / yukarı kayar; dar ekranda (≤ 480 px) alttan açılan tam genişlik sayfa olur. İçerik: eylemler (sırala, süzgeci kaldır,
+// koşulla süz) · arama (Türkçe harf duyarsız) · üç durumlu "(Tümünü seç)" · değer listesi (adetli, "(Boş)" en sonda) · arama varken
+// "Geçerli seçimi süzgece ekle" · Tamam / Vazgeç. Tuşlar: Enter = Tamam, Esc = kapat, ↑ ↓ listede gez, Boşluk işaretle; dışarı tık kapatır.
+// anchor: öğe | {left, top, bottom, right} | bunları veren işlev (kaydırınca yeniden konumlanır; çapa ekrandan çıkarsa kutu kapanır).
+// o: { key (aynı kutuya ikinci basış kapatır), title, items: [{ k, t?, n }], sel: Set | null (null = hepsi işaretli),
+//      actions: [{ text, icon, onClick, disabled, on }], onApply(vals | null)  (null = hepsi işaretli → süzgeç yok), onClose }
+const AF_LIMIT = 500;
+let afOpen = null, afGone = null;   // afGone: dışarı tıkla az önce kapanan kutu (aynı ▾'ye basış yeniden açmasın, kapatsın)
+function closeAutoFilter() { if (afOpen) afOpen.close(); }
+// değer listesi sırası (Excel): sayılar / tarihler (sayı sırası) · metin (Türkçe abc) · DOĞRU/YANLIŞ · hatalar · (Boş)
+function afSort(items) {
+  const rank = it => it.k === '' ? 4 : typeof it.v === 'number' ? 0 : typeof it.v === 'boolean' ? 2 : it.v && typeof it.v === 'object' ? 3 : 1;
+  return items.sort((a, b) => { const ra = rank(a), rb = rank(b); if (ra !== rb) return ra - rb; if (ra === 0) return a.v - b.v || a.k.localeCompare(b.k, 'tr'); return a.k.localeCompare(b.k, 'tr', { numeric: true }); });
+}
+function autoFilter(anchor, o) {
+  if (afOpen && o.key != null && afOpen.key === o.key) { afOpen.close(); return null; }
+  // dışarı tıkla az önce kapanan kutunun kendi ▾'sine basıldıysa (klasik tuval: tık çapanın içinde) yeniden açma: ikinci basış kapatır
+  if (afGone && o.key != null && afGone.key === o.key && Date.now() - afGone.t < 450) {
+    const a0 = typeof anchor === 'function' ? anchor() : anchor, r0 = a0 && (a0.getBoundingClientRect ? a0.getBoundingClientRect() : a0);
+    const g = afGone; afGone = null;
+    if (r0 && g.x >= r0.left && g.x <= (r0.right != null ? r0.right : r0.left + 1e4) && g.y >= r0.top && g.y <= r0.bottom) return null;
+  }
+  closeAutoFilter(); closePop();
+  const lcT = s => String(s).toLocaleLowerCase('tr-TR');
+  const items = o.items.map(it => Object.assign({}, it, { t: it.t != null ? it.t : it.k === '' ? '(Boş)' : String(it.k) }));
+  items.forEach(it => { it.lt = lcT(it.t); });
+  const keys = items.map(it => it.k);
+  const base = new Set(o.sel ? keys.filter(k => o.sel.has(k)) : keys);
+  const base0 = new Set(base);
+  let q = '', sres = new Set(), addSel = false, matches = items;
+  const sheet = innerWidth <= 480;
+  const prevFocus = document.activeElement;
+  const box = h('div', { class: 'af' + (sheet ? ' af-sheet' : ''), role: 'dialog', 'aria-label': (o.title || 'Süzgeç') + ' süzgeci', tabindex: '-1' });
+  const scrim = sheet ? h('div', { class: 'af-scrim' }) : null;
+  const head = h('div', { class: 'af-head' }, h('span', { class: 'af-ic', html: icon('filter') }), h('b', { class: 'af-title', text: o.title || '', title: o.title || '' }),
+    sheet ? h('button', { type: 'button', class: 'af-x', 'aria-label': 'Kapat', html: icon('x'), onclick: () => close() }) : null);
+  const acts = h('div', { class: 'af-acts' });
+  for (const a of o.actions || []) acts.append(h('button', { type: 'button', class: 'af-act' + (a.on ? ' on' : ''), disabled: a.disabled, onclick: () => { close(); a.onClick && a.onClick(); } },
+    h('span', { class: 'af-aic', html: a.icon ? icon(a.icon) : '' }), h('span', { text: a.text })));
+  const qi = h('input', { class: 'af-q', type: 'search', placeholder: 'Ara', 'aria-label': 'Değerlerde ara', autocomplete: 'off', spellcheck: 'false' });
+  const search = h('label', { class: 'af-search' }, h('span', { html: icon('search') }), qi);
+  const allCb = h('input', { type: 'checkbox' }); const allTx = h('span', { class: 'af-t' });
+  const allRow = h('label', { class: 'af-row af-all' }, allCb, allTx);
+  const addCb = h('input', { type: 'checkbox' });
+  const addRow = h('label', { class: 'af-row af-add', title: 'İşaretlerseniz arama sonuçları var olan süzgece eklenir (önceki seçim korunur)' }, addCb, h('span', { class: 'af-t', text: 'Geçerli seçimi süzgece ekle' }));
+  const rowsEl = h('div', { class: 'af-rows' });
+  const note = h('div', { class: 'af-note' });
+  const list = h('div', { class: 'af-list', role: 'group', 'aria-label': 'Değerler' }, allRow, addRow, rowsEl, note);
+  const okB = h('button', { type: 'button', class: 'btn primary af-ok', text: 'Tamam', onclick: () => apply() });
+  const foot = h('div', { class: 'af-foot' }, h('button', { type: 'button', class: 'btn af-cancel', text: 'Vazgeç', onclick: () => close() }), okB);
+  box.append(head, acts, search, list, foot);
+  const cur = () => q ? sres : base;
+  const result = () => { if (!q) return base; if (!addSel) return sres; const u = new Set(base); sres.forEach(k => u.add(k)); return u; };
+  const sync = () => {
+    const c = cur(); let on = 0; for (const it of matches) if (c.has(it.k)) on++;
+    allCb.checked = matches.length > 0 && on === matches.length; allCb.indeterminate = on > 0 && on < matches.length;
+    allCb.disabled = !matches.length;
+    okB.disabled = result().size === 0;
+  };
+  const draw = () => {
+    matches = q ? items.filter(it => it.lt.includes(lcT(q))) : items;
+    allTx.textContent = q ? '(Arama sonuçlarının tümünü seç)' : '(Tümünü seç)';
+    addRow.style.display = q ? '' : 'none';
+    const c = cur(); const frag = document.createDocumentFragment();
+    for (const it of matches.slice(0, AF_LIMIT)) {
+      const cb = h('input', { type: 'checkbox', checked: c.has(it.k) });
+      cb.addEventListener('change', () => { const s = cur(); if (cb.checked) s.add(it.k); else s.delete(it.k); sync(); });
+      frag.append(h('label', { class: 'af-row' + (it.k === '' ? ' af-blank' : ''), title: it.t }, cb, h('span', { class: 'af-t', text: it.t }), h('small', { class: 'af-n', text: String(it.n) })));
+    }
+    rowsEl.innerHTML = ''; rowsEl.append(frag);
+    const more = matches.length - AF_LIMIT;
+    note.textContent = !items.length ? 'Bu sütunda değer yok' : !matches.length ? 'Eşleşen değer yok' : more > 0 ? more + ' değer daha: aramayı daraltın' : '';
+    note.style.display = note.textContent ? '' : 'none';
+    sync();
+  };
+  allCb.addEventListener('change', () => { const s = cur(); for (const it of matches) { if (allCb.checked) s.add(it.k); else s.delete(it.k); } draw(); });
+  addCb.addEventListener('change', () => { addSel = addCb.checked; sync(); });
+  qi.addEventListener('input', () => { q = qi.value.trim(); sres = new Set(); if (q) for (const it of items) if (it.lt.includes(lcT(q))) sres.add(it.k); list.scrollTop = 0; draw(); });
+  function apply() {
+    const r = result(); if (!r.size) return;
+    const same = !q && r.size === base0.size && [...r].every(k => base0.has(k));
+    close();
+    if (same) return;   // değişiklik yok: var olan süzgece (koşullu olabilir) dokunma
+    o.onApply && o.onApply(r.size === keys.length ? null : keys.filter(k => r.has(k)));
+  }
+  // --- tuşlar: kutunun içindeki her tuş burada kalır (tablo / sayfa kısayolları çalışmasın)
+  box.addEventListener('keydown', e => {
+    e.stopPropagation(); if (e.isComposing) return;
+    const t = e.target;
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key === 'Enter') { if (t.tagName === 'BUTTON') return; e.preventDefault(); apply(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const cbs = [...list.querySelectorAll('input[type=checkbox]')].filter(x => x.offsetParent && !x.disabled);
+      const i = cbs.indexOf(t);
+      if (t === qi || t === box) { if (e.key === 'ArrowDown' && cbs[0]) { e.preventDefault(); cbs[0].focus(); } return; }
+      if (i < 0) return;
+      e.preventDefault();
+      const n = e.key === 'ArrowDown' ? cbs[i + 1] : cbs[i - 1];
+      if (n) { n.focus(); n.closest('label').scrollIntoView({ block: 'nearest' }); } else if (e.key === 'ArrowUp') qi.focus();
+    }
+  });
+  box.addEventListener('keyup', e => e.stopPropagation());
+  // --- konum
+  const rectOf = () => { const a = typeof anchor === 'function' ? anchor() : anchor; if (!a) return null; return a.getBoundingClientRect ? (a.isConnected === false ? null : a.getBoundingClientRect()) : a; };
+  const place = () => {
+    const vw = innerWidth, vh = innerHeight, M = 6;
+    if (box.classList.contains('af-sheet')) { box.style.maxHeight = Math.round(vh * 0.86) + 'px'; return true; }
+    const r = rectOf(); if (!r) return false;
+    if (r.bottom < 0 || r.top > vh) return false;
+    const w = Math.min(box.offsetWidth || 300, vw - 2 * M);
+    box.style.left = Math.max(M, Math.min(r.left, vw - w - M)) + 'px';
+    const below = vh - r.bottom - M - 2, above = r.top - M - 2, need = Math.min(box.scrollHeight || 420, 420);
+    if (below >= need || below >= above) { box.style.top = (r.bottom + 2) + 'px'; box.style.bottom = 'auto'; box.style.maxHeight = Math.max(160, below) + 'px'; box.classList.remove('up'); }
+    else { box.style.top = 'auto'; box.style.bottom = (vh - r.top + 2) + 'px'; box.style.maxHeight = Math.max(160, above) + 'px'; box.classList.add('up'); }
+    return true;
+  };
+  const onScroll = e => { if (e.target && e.target.nodeType === 1 && box.contains(e.target)) return; if (!place()) close(); };
+  const onResize = () => { if (!place()) close(); };
+  const onDown = e => { if (box.contains(e.target)) return; if (o.toggleEl && o.toggleEl.contains && o.toggleEl.contains(e.target)) return; afGone = { key: o.key, t: Date.now(), x: e.clientX, y: e.clientY }; close(); };
+  function close() {
+    if (!box.isConnected) return;
+    box.remove(); scrim && scrim.remove();
+    document.removeEventListener('pointerdown', onDown, true); document.removeEventListener('scroll', onScroll, true); removeEventListener('resize', onResize);
+    if (afOpen === api) afOpen = null;
+    if (prevFocus && prevFocus.isConnected && prevFocus !== document.body && box.contains(document.activeElement) === false) { try { prevFocus.focus({ preventScroll: true }); } catch (e) { } }
+    o.onClose && o.onClose();
+  }
+  draw();
+  if (scrim) document.body.append(scrim);
+  document.body.append(box);
+  if (!place()) { box.remove(); scrim && scrim.remove(); return null; }
+  setTimeout(() => { if (!box.isConnected) return; document.addEventListener('pointerdown', onDown, true); }, 0);
+  document.addEventListener('scroll', onScroll, true); addEventListener('resize', onResize);
+  // dokunmatikte klavye kendiliğinden açılmasın: odak kutunun kendisinde (Enter / Esc yine çalışır)
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  try { (coarse ? box : qi).focus({ preventScroll: true }); } catch (e) { }
+  const api = { el: box, key: o.key, close, apply };
+  afOpen = api;
+  return api;
+}
+
 const PALETTE = ['#000000', '#3f3f46', '#71717a', '#a1a1aa', '#d4d4d8', '#f4f4f5', '#ffffff',
   '#dc2626', '#ea580c', '#d97706', '#ca8a04', '#16a34a', '#0d9488', '#0284c7', '#2563eb', '#7c3aed', '#c026d3', '#db2777',
   '#fecaca', '#fed7aa', '#fde68a', '#fef08a', '#bbf7d0', '#99f6e4', '#bae6fd', '#bfdbfe', '#ddd6fe', '#f5d0fe', '#fbcfe8',
@@ -675,5 +818,5 @@ function fxInfo(wb, si, f) {
 const fxTipOn = () => { try { return localStorage.getItem('excello-fxtip') !== '0'; } catch (e) { return true; } };
 const fxTipSet = on => { try { localStorage.setItem('excello-fxtip', on ? '1' : '0'); } catch (e) { /* yok */ } };
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
 })(window);

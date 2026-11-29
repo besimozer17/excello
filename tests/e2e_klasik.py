@@ -647,6 +647,115 @@ def t_dark(a):
     ok(not a.ev("document.documentElement.classList.contains('dark')"), 'açık temaya dönmedi')
 
 
+AF_ITEMS = "[...document.querySelectorAll('.af .af-rows .af-row')].map(r => [r.querySelector('.af-t').textContent, +r.querySelector('.af-n').textContent, r.querySelector('input').checked])"
+
+
+def _kf_btn(a, c):
+    """Süzgeç başlığındaki ▾ düğmesinin ekran konumu (tuvalde çizilen, hücrenin sağ kenarı)."""
+    return a.ev('''c => { const g = app.grid, f = app.wb.sheet.filter; g.scrollTo(f.r1, c); g.geo(); const q = g.cellRect(f.r1, c); const b = g.wrap.getBoundingClientRect();
+                  return [b.left + q.x + q.w - 12, b.top + q.y + q.h / 2]; }''', c)
+
+
+def _kf_open(a, c):
+    a.click(_kf_btn(a, c))
+    a.pg.wait_for_selector('.af', state='visible', timeout=3000)
+    a.pg.wait_for_timeout(250)
+
+
+def _kf_hidden(a):
+    return a.ev('app.wb.sheet.filterR.size')
+
+
+@test('Süzgeç kutusu: Ctrl+Shift+L → ▾ sütunun ALTINDA açılır; arama, üç durumlu Tümünü seç, Geçerli seçimi ekle, çok sütun, sıralama, kaldırma, Alt+↓, koyu tema, 375 px')
+def t_suzgec(a):
+    pg = a.pg
+    a.cell(2, 1); pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(150)
+    f = a.ev('app.wb.sheet.filter')
+    ok(f and f['r1'] == 0 and f['c1'] == 0 and f['c2'] >= 8, f'süzgeç alanı: {f}')
+    _kf_open(a, 8)
+    g = a.ev('''(() => { const A = document.querySelector('.af').getBoundingClientRect(), f = app.wb.sheet.filter, q = app.grid.cellRect(f.r1, 8), b = app.grid.wrap.getBoundingClientRect();
+                return { at: A.top, cb: b.top + q.y + q.h, al: A.left, cl: b.left + q.x, ar: A.right, vw: innerWidth, dlg: !!document.querySelector('.dlg-back') }; })()''')
+    ok(abs(g['at'] - g['cb'] - 2) <= 2, f'kutu başlık hücresinin altında değil: {g}')
+    ok(abs(g['al'] - g['cl']) <= 1 or (g['ar'] <= g['vw'] - 5 and g['al'] < g['cl']), f'kutu sütunla hizalı değil: {g}')
+    ok(not g['dlg'], 'ekran ortasında pencere açılmamalı')
+    ok(a.ev("document.activeElement === document.querySelector('.af .af-q')"), 'odak arama kutusunda değil')
+    eq(a.ev(AF_ITEMS), [['Aktif', 6, True], ['Bekliyor', 1, True], ['Bitti', 3, True], ['Ödendi', 4, True]], 'değer listesi:')
+    a.shot('klasik_suzgec.png')
+    pg.keyboard.type('akt'); pg.wait_for_timeout(80)
+    eq([x[0] for x in a.ev(AF_ITEMS)], ['Aktif'], 'arama:')
+    pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+    ok(a.ev("!document.querySelector('.af')"), 'Enter kutuyu kapatmadı')
+    eq(a.ev('app.wb.sheet.filter.crit'), {'8': ['Aktif']}, 'ölçüt:')
+    eq(_kf_hidden(a), 8, 'gizli satır (Aktif dışı):')
+    # öteki sütunun listesi yalnız görünen satırlardan; çok sütun VE
+    _kf_open(a, 1)
+    eq(a.ev(AF_ITEMS), [['Ahmet Yılmaz', 2, True], ['Elif Çelik', 1, True], ['İsmail Öztürk', 1, True], ['Zeynep Şahin', 2, True]], 'Müşteri listesi (yalnız Aktif satırlar):')
+    pg.locator('.af .af-rows .af-row', has_text='Ahmet Yılmaz').click()
+    ok(a.ev("document.querySelector('.af .af-all input').indeterminate"), 'Tümünü seç karışık olmalı')
+    pg.click('.af .af-ok'); pg.wait_for_timeout(200)
+    eq(_kf_hidden(a), 10, 'iki süzgeç VE:')
+    # Esc değişiklik yapmaz
+    _kf_open(a, 1); pg.keyboard.type('İSMAİL'); pg.wait_for_timeout(60)
+    eq([x[0] for x in a.ev(AF_ITEMS)], ['İsmail Öztürk'], 'Türkçe büyük harf araması:')
+    pg.keyboard.press('Escape'); pg.wait_for_timeout(150)
+    ok(a.ev("!document.querySelector('.af')") and _kf_hidden(a) == 10, 'Esc kapatmalı, süzgeç değişmemeli')
+    # Geçerli seçimi süzgece ekle → hepsi seçili → sütun ölçütü kalkar
+    _kf_open(a, 1); pg.keyboard.type('ahmet'); pg.wait_for_timeout(60)
+    pg.click('.af .af-add'); pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+    eq((a.ev('Object.keys(app.wb.sheet.filter.crit)'), _kf_hidden(a)), (['8'], 8), 'Geçerli seçimi ekle:')
+    # hiçbiri işaretli değilken Tamam pasif; dışarı tık kapatır
+    _kf_open(a, 8)
+    pg.click('.af .af-all'); pg.click('.af .af-all'); pg.wait_for_timeout(50)
+    ok(a.ev("document.querySelector('.af .af-ok').disabled"), 'hiçbiri seçiliyken Tamam pasif olmalı')
+    a.click(a.xy(6, 2)); pg.wait_for_timeout(150)
+    ok(a.ev("!document.querySelector('.af')") and _kf_hidden(a) == 8, 'dışarı tık kapatmalı, değiştirmemeli')
+    # aynı ▾'ye ikinci basış kapatır
+    _kf_open(a, 8); a.click(_kf_btn(a, 8)); pg.wait_for_timeout(200)
+    ok(a.ev("!document.querySelector('.af')"), 'aynı ▾ ikinci basışta kapanmalı')
+    # Alt+↓ başlık hücresinde
+    a.cell(0, 8); pg.keyboard.press('Alt+ArrowDown'); pg.wait_for_timeout(250)
+    ok(a.ev("!!document.querySelector('.af') && document.querySelector('.af .af-title').textContent === 'Durum'"), 'Alt+↓ kutuyu açmadı')
+    pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+    # sıralama kutudan: süzgeçli satırlar sıralandıktan sonra da doğru satırlar gizli
+    _kf_open(a, 3)
+    pg.locator('.af .af-act', has_text='Z → A').click(); pg.wait_for_timeout(250)
+    vis = a.ev("(() => { const sh = app.wb.sheet, out = []; for (let r = 1; r <= 14; r++) if (!sh.filterR.has(r)) out.push([app.wb.value(0, r, 3), app.wb.display(0, r, 8)]); return out; })()")
+    eq([x[0] for x in vis], [200, 120, 25, 8, 6, 1], 'Z→A sonrası görünen Adet:')
+    ok(all(x[1] == 'Aktif' for x in vis), f'sıralama sonrası yanlış satırlar gizli: {vis}')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    eq(_kf_hidden(a), 8, 'sıralamayı geri al:')
+    # sütun silinince ölçüt kayar, geri al döndürür
+    a.ev("app.wb.shift(app.wb.active, 'c', 0, -1)"); pg.wait_for_timeout(150)
+    eq(a.ev('app.wb.sheet.filter.crit'), {'7': ['Aktif']}, 'A silindi, ölçüt bir sola:')
+    a.ev("app.wb.undo()"); pg.wait_for_timeout(150)
+    eq(a.ev('app.wb.sheet.filter.crit'), {'8': ['Aktif']}, 'geri al:')
+    # süzgeci kaldır
+    _kf_open(a, 8)
+    pg.locator('.af .af-act', has_text='süzgecini kaldır').click(); pg.wait_for_timeout(200)
+    eq((a.ev('app.wb.sheet.filter.crit'), _kf_hidden(a)), ({}, 0), 'süzgecini kaldır:')
+    # koyu tema
+    pg.click('#btnTheme'); pg.wait_for_timeout(200)
+    _kf_open(a, 1)
+    bg = a.ev("getComputedStyle(document.querySelector('.af')).backgroundColor")
+    ok(bg != 'rgb(255, 255, 255)', f'koyu temada kutu açık renk: {bg}')
+    a.shot('klasik_suzgec_koyu.png')
+    pg.keyboard.press('Escape'); pg.click('#btnTheme'); pg.wait_for_timeout(150)
+    pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(150)
+    ok(a.ev('!app.wb.sheet.filter'), 'Ctrl+Shift+L süzgeci kapatmadı')
+    # 375 px: alttan açılan sayfa
+    n = App(a.ctx.browser, a.pg.url.rsplit('/', 1)[0], width=375, height=740)
+    try:
+        n.cell(2, 1); n.pg.keyboard.press('Control+Shift+L'); n.pg.wait_for_timeout(150)
+        _kf_open(n, 1)
+        g = n.ev("(() => { const A = document.querySelector('.af').getBoundingClientRect(); return [Math.round(A.left), Math.round(A.right), Math.round(A.bottom), innerWidth, innerHeight, document.querySelector('.af').classList.contains('af-sheet')]; })()")
+        ok(g[5] and g[0] == 0 and g[1] == g[3] and abs(g[2] - g[4]) <= 1, f'375 px alttan sayfa değil: {g}')
+        n.shot('klasik_suzgec_375.png')
+        n.pg.locator('.af .af-rows .af-row', has_text='Ayşe Demir').click(); n.pg.click('.af .af-ok'); n.pg.wait_for_timeout(200)
+        eq(n.ev('app.wb.sheet.filterR.size'), 2, '375 px süzgeç:')
+    finally:
+        n.close()
+
+
 @test('Dar ekranda panel çekmece olur')
 def t_narrow(a):
     pass  # ayrı pencere boyutuyla run() içinde açılır

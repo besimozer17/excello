@@ -84,6 +84,9 @@ function clearTemplateInputs(source) {
 }
 const isTotalText = v => typeof v === 'string' && /^(genel\s+)?(toplam|total|ara toplam)/i.test(v.trim());
 const lc = s => String(s == null ? '' : s).toLocaleLowerCase('tr-TR');
+// değer listesi süzgecinin ({c, op: 'in', vals}) hızlı arama kümesi (vals değişince yenilenir)
+const IN_SETS = new WeakMap();
+const inSet = f => { let s = IN_SETS.get(f); if (!s || s.src !== f.vals) { s = new Set(f.vals || []); s.src = f.vals; IN_SETS.set(f, s); } return s; };
 // kaydırılmış formülde yeni #REF! çıktı mı (başvuru sayfanın üstüne / soluna taştı)
 const nRef = s => (String(s == null ? '' : s).match(/#REF!/g) || []).length;
 // formül kendi satırına göreli başvuru içeriyor mu: =D7*E7, =$D7, =Sayfa2!A7, =F6+D7, =SUM($D$2:D7) evet;
@@ -151,6 +154,9 @@ class Modern {
     // çizim bitmeden uygulama kapanırsa bir sonraki açılış bunu bilsin (bkz. boot)
     if (this.docId) { LS.set('booting', this.docId); clearTimeout(this._bootT); this._bootT = setTimeout(() => LS.set('booting', null), 1500); }
     this.wb = wb; this.savedViews = this.docId ? LS.get('m.views.' + this.docId, {}) : {}; wb.listeners = []; wb.on(() => this.onChange());
+    wb.onCols = (si, fn) => this.remapCols(si, fn);
+    wb.viewState = { get: () => JSON.parse(JSON.stringify(this.vs)), set: v => { this.vs = v || {}; U.closeAutoFilter(); } };
+    U.closeAutoFilter();
     if (wb.active >= wb.sheets.length) wb.active = 0;
     this.render();
   }
@@ -174,12 +180,15 @@ class Modern {
     addEventListener('keydown', e => {
       if (e.target.closest && e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && this.view === 'list' && !U.topDialog() && this._vr) { e.preventDefault(); this.selectAll(); return; }
-      // Ctrl+Shift+L (Excel'deki filtre kısayolu): filtre varsa kaldırır, yoksa seçili sütun için filtre penceresini açar
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l' && this.view === 'list' && !U.topDialog() && this._vT) {
-        e.preventDefault(); const vs = this.vsCur;
-        if (vs.filters.length) { vs.filters = []; this.render(); U.toast('Filtreler kaldırıldı'); }
-        else { const m = this.msel; this.filterDialog(this._vT, m && m.a && this._vc ? this._vc[m.a.ci] : null); }
-        return;
+      // Ctrl+Shift+L (Excel'deki süzgeç kısayolu): süzgeç kipini açar (her başlıkta ▾) / kapatır (bütün süzgeçler kalkar)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l' && !U.topDialog() && this.T && this.T.cols.length) {
+        e.preventDefault(); this.toggleFilterMode(); return;
+      }
+      // Alt+↓ (Excel): seçili sütunun süzgeç kutusunu açar (süzgeç kipi kapalıysa açar)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown' && this.view === 'list' && !U.topDialog() && this._vT && this.msel && this.msel.a && this._vc && this._vc[this.msel.a.ci]) {
+        e.preventDefault(); const c = this._vc[this.msel.a.ci].c;
+        if (!this.fOn()) { this.vsCur.fmode = true; this.renderNow(); }
+        this.openColFilterC(c); return;
       }
       const g = this.view === 'list' && !U.topDialog() ? this.selRect() : null;
       if (g) {
@@ -275,6 +284,8 @@ class Modern {
     return rows;
   }
   test(si, r, f) {
+    // değer listesi süzgeci (▾ kutusu): hücrenin ekranda görünen metni seçilen değerlerden biri mi ('' = (Boş))
+    if (f.op === 'in') return inSet(f).has(this.wb.display(si, r, f.c));
     const v = this.wb.value(si, r, f.c), d = this.wb.display(si, r, f.c);
     if (f.op === 'empty') return v == null || v === ''; if (f.op === 'filled') return !(v == null || v === '');
     const n = X.parseNumLoose(String(f.val)); const dt = X.parseDateLoose(String(f.val));
@@ -303,6 +314,7 @@ class Modern {
     if (this._rq) return; this._rq = requestAnimationFrame(() => { this._rq = 0; this.renderNow(); });
   }
   renderNow() {
+    if (this._afSi != null && this.wb && this._afSi !== this.wb.active) { this._afSi = null; U.closeAutoFilter(); }   // sayfa değişti: açık süzgeç kutusu kapanır
     const T = this.T = this.table();
     if (this.msel && (this.msel.si !== this.wb.active || this.view !== 'list')) this.msel = null;
     if (this._offer && (this._offer.si !== this.wb.active || this._offer.wb !== this.wb || this.view !== 'list')) this.closeOffer();
@@ -401,7 +413,12 @@ class Modern {
     t.append(h('div', { class: 'm-views' }, ...views.map(([k, tx, ic]) => h('button', { class: 'm-view' + (this.view === k ? ' on' : ''), onclick: () => { this.view = k; LS.set('m.view', k); this.render(); } }, h('span', { html: icon(ic) }), h('span', { text: tx })))));
     const q = h('input', { class: 'm-search', placeholder: 'Ara…', value: vs.q, oninput: () => { vs.q = q.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this.render(); setTimeout(() => { const el = $('.m-search'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 20); }, 250); } });
     const chips = h('div', { class: 'm-chips' });
-    vs.filters.forEach((f, i) => { const col = T.cols.find(c => c.c === f.c); chips.append(h('span', { class: 'm-chip' }, h('span', { text: (col ? col.name : '?') + ' ' + OPS.find(o => o[0] === f.op)[1] + (f.op === 'empty' || f.op === 'filled' ? '' : ' ' + f.val) }), h('button', { html: icon('x'), 'aria-label': 'Kaldır', onclick: () => { vs.filters.splice(i, 1); this.render(); } }))); });
+    vs.filters.forEach((f, i) => {
+      const isIn = f.op === 'in', vt = isIn ? f.vals.slice(0, 12).map(v => v === '' ? '(Boş)' : v).join(', ') + (f.vals.length > 12 ? ' …' : '') : '';
+      chips.append(h('span', { class: 'm-chip' + (isIn ? ' m-chip-in' : ''), title: isIn ? vt : null },
+        h('span', { text: this.filterLabel(f, T), class: isIn ? 'm-chip-t' : null, role: isIn ? 'button' : null, onclick: isIn && this.view === 'list' ? () => this.openColFilterC(f.c) : null }),
+        h('button', { html: icon('x'), 'aria-label': 'Kaldır', onclick: () => { vs.filters.splice(i, 1); this.render(); } })));
+    });
     if (vs.sort) { const col = T.cols.find(c => c.c === vs.sort.c); chips.append(h('span', { class: 'm-chip sort' }, h('span', { text: (col ? col.name : '?') + (vs.sort.dir > 0 ? ' ↑' : ' ↓') }), h('button', { html: icon('x'), onclick: () => { vs.sort = null; this.render(); } }))); }
     t.append(h('div', { class: 'm-searchbox' }, h('span', { html: icon('search') }), q),
       h('div', { class: 'm-actions' },
@@ -412,7 +429,7 @@ class Modern {
         h('button', { class: 'btn m-fillbtn', html: icon('fillDown') + '<span>Doldur</span>', onclick: () => this.pickFillCol(T) }),
         h('button', { class: 'btn', html: icon('merge') + '<span>Birleştir</span>', onclick: () => this.mergeSelected() }),
         h('button', { class: 'btn', html: icon('fill') + '<span>Biçim boyası</span>', onclick: e => this.formatPainterFromToolbar(e.currentTarget) }),
-        h('button', { class: 'btn', html: icon('filter') + '<span>Filtre</span>', onclick: e => this.filterDialog(T) }),
+        h('button', { class: 'btn m-filterbtn' + (this.fOn(vs) ? ' on' : ''), 'aria-pressed': this.fOn(vs) ? 'true' : 'false', html: icon('filter') + '<span>Filtre</span>', title: 'Süzgeç aç / kapat (Ctrl+Shift+L): her sütun başlığında ▾ ile değer seç, ara, sırala', onclick: () => this.toggleFilterMode() }),
         h('button', { class: 'btn', html: icon('table') + '<span>Sonuç sayfası</span>', title: 'Geçerli görünümü formülle yeni sayfaya bağla', onclick: () => this.createLiveView(T) }),
         h('button', { class: 'btn', html: icon('layers') + '<span>Görünümler</span>', onclick: e => this.viewMenu(T, e.currentTarget) }),
         h('button', { class: 'btn', html: icon('check') + '<span>Veri kontrolü</span>', onclick: () => this.qualityScan(T) }),
@@ -430,15 +447,15 @@ class Modern {
 
   // ---------- Liste ----------
   viewList(T) {
-    const wb = this.wb, si = T.si, vs = this.vsCur; const rows = this.rowsOf(T);
-    const tbl = h('table', { class: 'm-t' });
+    const wb = this.wb, si = T.si, vs = this.vsCur; const rows = this.rowsOf(T); const fon = this.fOn(vs);
+    const tbl = h('table', { class: 'm-t' + (fon ? ' m-fmode' : '') });
     // sol üst köşe: tüm sayfayı seç (Ctrl+A); başlık satırının sayfa numarası küçük etiketle
     const hr = h('tr', null, h('th', { class: 'm-rn m-corner', title: 'Tüm sayfayı seç (Ctrl+A)', 'aria-label': 'Tüm sayfayı seç', onclick: e => { e.stopPropagation(); this.selectAll(); } }, h('span', { class: 'm-corner-ic' }), T.hr >= 0 ? h('small', { class: 'm-rno', text: String(T.hr + 1) }) : null));
     T.cols.forEach((col, ci) => hr.append(h('th', { class: 'k-' + col.kind + (col.computed ? ' m-fx' : ''), 'data-col': col.c, 'data-ci': ci, title: 'Sürükleyerek sütunu taşıyın · harfe dokunun: sütunu seç · Ctrl+tık: seçime ekle',
       onclick: e => { if (Date.now() < (this._suppressColMenuUntil || 0)) return; if (e.ctrlKey || e.metaKey || this.multiMode) { this.selectColumn(ci, true); return; } this.selectColumn(ci, false); this.colMenu(e.currentTarget, T, col); },
       onpointerdown: e => this.startColumnDrag(e, T, col),
       oncontextmenu: e => { e.preventDefault(); if (!this.colInSel(ci)) this.selectColumn(ci, false); this.colMenu(e.currentTarget, T, col); } },
-      h('div', { class: 'm-th' }, h('span', { class: 'm-colL', text: X.colName(col.c), title: 'Sütun ' + X.colName(col.c) + ': seçmek için dokunun (Ctrl ile seçime ekler)', onclick: e => { e.stopPropagation(); this.selectColumn(ci, e.ctrlKey || e.metaKey || this.multiMode); } }), this.badge(col), h('span', { class: 'm-th-t', text: col.name }), vs.sort && vs.sort.c === col.c ? h('span', { class: 'm-sortm', text: vs.sort.dir > 0 ? '↑' : '↓' }) : null, h('span', { class: 'm-th-dd', html: icon('down') })))));
+      h('div', { class: 'm-th' }, h('span', { class: 'm-colL', text: X.colName(col.c), title: 'Sütun ' + X.colName(col.c) + ': seçmek için dokunun (Ctrl ile seçime ekler)', onclick: e => { e.stopPropagation(); this.selectColumn(ci, e.ctrlKey || e.metaKey || this.multiMode); } }), this.badge(col), h('span', { class: 'm-th-t', text: col.name }), vs.sort && vs.sort.c === col.c ? h('span', { class: 'm-sortm', text: vs.sort.dir > 0 ? '↑' : '↓' }) : null, fon ? this.filterBtn(T, col, vs) : h('span', { class: 'm-th-dd', html: icon('down') })))));
     const tb = h('tbody');
     this._vr = rows; this._vc = T.cols; this._vT = T;
     // çok satırlı tabloda hepsini birden çizme: kaydırdıkça parça parça ekle
@@ -526,16 +543,17 @@ class Modern {
   }
   moveColumn(T, from, to) {
     if (from === to) return;
+    // süzgeç / sıralama / özet sütunları model kancasıyla (remapCols) taşınır
     if (!this.wb.moveColumn(T.si, from, to)) { U.toast('Sütun taşınamadı; birleştirilmiş alanı veya formülleri kontrol edin.', 'warn'); return; }
-    const mapCol = c => from < to ? c === from ? to : c > from && c <= to ? c - 1 : c : c === from ? to : c >= to && c < from ? c + 1 : c;
-    const vs = this.vs[T.si];
-    if (vs) {
-      (vs.filters || []).forEach(f => { f.c = mapCol(f.c); });
-      if (vs.sort) vs.sort.c = mapCol(vs.sort.c);
-      if (vs.sumG != null) vs.sumG = mapCol(vs.sumG);
-      if (vs.agg) { const agg = {}; Object.keys(vs.agg).forEach(c => { agg[mapCol(+c)] = vs.agg[c]; }); vs.agg = agg; }
-    }
     this.msel = null; this._shown = null; this.render(); U.toast('✓ Sütun taşındı');
+  }
+  // sütun taşınınca / eklenince / silinince (komutla da) sayfa görünüm durumundaki sütun numaraları: fn(c) → yeni numara | null (silindi)
+  remapCols(si, fn) {
+    const vs = this.vs[si]; if (!vs) return;
+    vs.filters = (vs.filters || []).filter(f => { const c = fn(f.c); if (c == null) return false; f.c = c; return true; });
+    if (vs.sort) { const c = fn(vs.sort.c); vs.sort = c == null ? null : { ...vs.sort, c }; }
+    if (vs.sumG != null) { const c = fn(vs.sumG); vs.sumG = c == null ? null : c; }
+    if (vs.agg) { const agg = {}; Object.keys(vs.agg).forEach(k => { const c = fn(+k); if (c != null) agg[c] = vs.agg[k]; }); vs.agg = agg; }
   }
   // hücre rengi: önce hücrenin kendi biçimi, sonra renk kuralları
   paintCell(el, si, r, c, st) {
@@ -1714,8 +1732,9 @@ class Modern {
     if (!isNew) btns.push({ text: 'Sil', kind: 'danger', onClick: async () => { if (await U.confirm('Bu kayıt silinsin mi?', 'Kaydı sil', 'Sil')) { wb.shift(si, 'r', r, -1); d.close(); } return false; } });
     btns.push({ text: 'Vazgeç', value: null }, { text: isNew ? 'Ekle' : 'Kaydet', kind: 'primary', onClick: async () => {
       const vals = ins.map(({ col, inp }) => [col, inp.value]); const tone = rowTone;
+      let added = null;
       const apply = () => {
-        const w = this.wb; const rr = isNew ? this.insertRow(this.table(si)) : r;
+        const w = this.wb; const rr = isNew ? this.insertRow(this.table(si)) : r; added = rr;
         for (const [col, v] of vals) { const old = w.editText(si, rr, col.c); if (v !== old) this.commitInput(si, rr, col.c, v); }
         if (tone !== undefined) for (const col of T.cols) w.setStyle(si, rr, col.c, tone ? { bg: tone[1], fc: tone[2] } : { bg: null, fc: null });
         return true;
@@ -1723,7 +1742,9 @@ class Modern {
       // yeni kayıt = ekleme: önce klasik ön izleme; düzenleme doğrudan
       if (isNew) { if (!await this.previewed('Yeni kayıt eklensin mi?', apply)) return false; }
       else this.runOn(this.wb, apply);
-      U.toast(isNew ? '✓ Kayıt eklendi' : '✓ Kaydedildi'); return true;
+      // süzgeç / arama açıkken eklenen ya da değiştirilen kayıt ona uymuyorsa listede görünmez: söyle (kayıt kaybolmuş sanılmasın)
+      const vsx = this.vs[si], hidden = added != null && vsx && ((vsx.filters || []).length || (vsx.q || '').trim()) && !this.rowsOf(this.table(si)).includes(added);
+      U.toast((isNew ? '✓ Kayıt eklendi' : '✓ Kaydedildi') + (hidden ? ': süzgece / aramaya uymadığı için listede görünmüyor' : '')); return true;
     }, value: 1 });
     const d = U.dialog({ title: icon(isNew ? 'plus' : 'file') + (isNew ? ' Yeni kayıt' : ' Kayıt'), body, buttons: btns });
     // alanda Enter = Ekle / Kaydet (öneri listesi açıksa Enter'ı o alır)
@@ -1880,7 +1901,8 @@ class Modern {
       { head: col.name },
       { text: 'Küçükten büyüğe sırala', icon: 'sortA', onClick: () => { vs.sort = { c: col.c, dir: 1 }; this.render(); } },
       { text: 'Büyükten küçüğe sırala', icon: 'sortD', onClick: () => { vs.sort = { c: col.c, dir: -1 }; this.render(); } },
-      { text: 'Bu sütuna göre filtrele…', icon: 'filter', onClick: () => this.filterDialog(T, col) },
+      { text: 'Bu sütunu süz (değer seç, ara)…', icon: 'filter', onClick: () => { if (this.view === 'list') { if (!this.fOn()) this.vsCur.fmode = true; this.renderNow(); this.openColFilterC(col.c); } else this.filterDialog(T, col); } },
+      { text: 'Koşulla süz…', icon: 'filter', onClick: () => this.filterDialog(T, col) },
       ...(col.computed ? [] : [{ text: 'Doldur (sıra no, tarih, rastgele)…', icon: 'fillDown', onClick: () => this.fillDialog(T, col) }]),
       ...(() => { const s = this.colFormulaSrc(T, col); return s ? [{ text: 'Formülü bütün sütuna uygula', icon: 'fillDown', title: X.addr(s.r, col.c) + ': =' + X.toDisplay(s.f), onClick: () => this.applyColumnFormula(si, s.r, col.c, s.f) }] : []; })(),
       { sep: 1 },
@@ -2104,6 +2126,75 @@ class Modern {
     this._colDlg = dl;
     setTimeout(() => !isMobile() && name.focus(), 60);
   }
+  // ---------- süzgeç (Excel Otomatik Süzgeç: Ctrl+Shift+L → başlıklarda ▾) ----------
+  // süzgeç kipi açık mı: Ctrl+Shift+L / Filtre düğmesiyle açıldıysa ya da herhangi bir süzgeç uygulanmışsa
+  fOn(vs) { vs = vs || this.vsCur; return !!(vs.fmode || (vs.filters && vs.filters.length)); }
+  toggleFilterMode() {
+    const vs = this.vsCur; U.closeAutoFilter();
+    if (this.fOn(vs)) {
+      const n = vs.filters.length; vs.fmode = false; vs.filters = []; this.msel = null; this.render();
+      U.toast(n ? 'Süzgeç kapatıldı: ' + n + ' süzgeç kaldırıldı' : 'Süzgeç kapatıldı');
+    } else {
+      vs.fmode = true; if (this.view !== 'list') { this.view = 'list'; LS.set('m.view', 'list'); }
+      this.render(); U.toast('Süzgeç açık: sütun başlıklarındaki ▾ düğmesine dokunun');
+    }
+  }
+  filterLabel(f, T) {
+    const col = T.cols.find(c => c.c === f.c), nm = col ? col.name : '?';
+    if (f.op === 'in') { const v = f.vals || []; return nm + ': ' + (v.length === 1 ? (v[0] === '' ? '(Boş)' : v[0]) : v.length + ' değer'); }
+    const o = OPS.find(x => x[0] === f.op);
+    return nm + ' ' + (o ? o[1] : f.op) + (f.op === 'empty' || f.op === 'filled' ? '' : ' ' + f.val);
+  }
+  filterBtn(T, col, vs) {
+    const act = vs.filters.some(f => f.c === col.c);
+    return h('button', { type: 'button', class: 'm-fbtn' + (act ? ' on' : ''), 'data-fc': col.c, 'aria-haspopup': 'dialog',
+      'aria-label': col.name + ' süzgeci' + (act ? ' (uygulanmış)' : ''), title: act ? 'Süzgeç uygulanmış: değiştirmek için dokunun (Alt+↓)' : 'Süzgeç: değer seç, ara, sırala (Alt+↓)', html: icon(act ? 'filter' : 'down'),
+      onpointerdown: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); this.openColFilter(T, col); } });
+  }
+  // bir sütunun ▾ listesi: yalnız arama + ÖTEKİ sütunların süzgeçlerinden geçen satırların değerleri (Excel gibi); işaretliler = bu
+  // sütunun süzgeç(ler)inden geçenler (süzgeç yoksa hepsi)
+  filterValues(T, col) {
+    const wb = this.wb, si = T.si, vs = this.vs[si] || { q: '', filters: [] };
+    const q = lc(vs.q).trim(), fs = vs.filters || [];
+    const others = fs.filter(f => f.c !== col.c), own = fs.filter(f => f.c === col.c);
+    const map = new Map();
+    for (let r = T.r0; r <= T.r2; r++) {
+      if (q && !T.cols.some(c => lc(wb.display(si, r, c.c)).includes(q))) continue;
+      if (!others.every(f => this.test(si, r, f))) continue;
+      const k = wb.display(si, r, col.c);
+      let it = map.get(k); if (!it) map.set(k, it = { k, n: 0, v: wb.value(si, r, col.c), on: false });
+      it.n++; if (!it.on && own.length && own.every(f => this.test(si, r, f))) it.on = true;
+    }
+    const items = U.afSort([...map.values()]);
+    return { items, sel: own.length ? new Set(items.filter(it => it.on).map(it => it.k)) : null };
+  }
+  openColFilterC(c) {
+    const T = this._vT; if (!T) return; const col = T.cols.find(x => x.c === c); if (col) this.openColFilter(T, col);
+  }
+  openColFilter(T, col) {
+    const vs = this.vsCur, si = T.si; const fv = this.filterValues(T, col); this._afSi = si;
+    const W = col.kind === 'date' ? ['Eskiden yeniye sırala', 'Yeniden eskiye sırala', 'Tarih süzgeçleri (koşulla)…'] : col.kind === 'text' ? ['A → Z sırala', 'Z → A sırala', 'Metin süzgeçleri (koşulla)…'] : ['Küçükten büyüğe sırala', 'Büyükten küçüğe sırala', 'Sayı süzgeçleri (koşulla)…'];
+    const has = vs.filters.some(f => f.c === col.c);
+    const thOf = () => this.body.querySelector('.m-t thead th[data-col="' + col.c + '"]');
+    const done = () => { this.msel = null; this.render(); };
+    const th0 = thOf();
+    U.autoFilter(() => thOf(), {
+      key: 'm' + si + ':' + col.c, title: col.name, items: fv.items, sel: fv.sel,
+      toggleEl: th0 ? th0.querySelector('.m-fbtn') : null,
+      actions: [
+        { text: W[0], icon: 'sortA', on: !!(vs.sort && vs.sort.c === col.c && vs.sort.dir > 0), onClick: () => { vs.sort = { c: col.c, dir: 1 }; done(); } },
+        { text: W[1], icon: 'sortD', on: !!(vs.sort && vs.sort.c === col.c && vs.sort.dir < 0), onClick: () => { vs.sort = { c: col.c, dir: -1 }; done(); } },
+        { text: '“' + col.name + '” süzgecini kaldır', icon: 'eraser', disabled: !has, onClick: () => { vs.filters = vs.filters.filter(f => f.c !== col.c); done(); U.toast('“' + col.name + '” süzgeci kaldırıldı'); } },
+        { text: W[2], icon: 'filter', onClick: () => this.filterDialog(T, col) }
+      ],
+      onApply: vals => {
+        // sütun başına tek süzgeç (Excel): bu sütunun eski süzgeçleri (koşullular dahil) değer listesiyle değişir; hepsi seçiliyse kalkar
+        vs.filters = vs.filters.filter(f => f.c !== col.c);
+        if (vals) vs.filters.push({ c: col.c, op: 'in', vals });
+        vs.fmode = true; this._shown = null; done();
+      }
+    });
+  }
   filterDialog(T, col) {
     col = col || T.cols[0]; if (!col) return; const vs = this.vsCur;
     const cs = h('select', { class: 'inp' }, ...T.cols.map(c => h('option', { value: c.c, text: c.name })));
@@ -2174,7 +2265,7 @@ class Modern {
     const name = (await U.prompt('Görünüm adı', 'Yeni görünüm', 'Arama, filtre ve sıralama bu çalışma için saklanır'))?.trim();
     if (!name) return;
     const sheet = this.wb.sheets[T.si].name, vs = this.vs[T.si] || { q: '', filters: [], sort: null };
-    const saved = { name, q: vs.q || '', filters: vs.filters.map(f => ({ ...f, columnName: (T.cols.find(c => c.c === f.c) || {}).name || '' })), sort: vs.sort ? { ...vs.sort, columnName: (T.cols.find(c => c.c === vs.sort.c) || {}).name || '' } : null };
+    const saved = { name, q: vs.q || '', fmode: !!(vs.fmode || vs.filters.length), filters: vs.filters.map(f => ({ ...f, vals: f.vals ? f.vals.slice() : undefined, columnName: (T.cols.find(c => c.c === f.c) || {}).name || '' })), sort: vs.sort ? { ...vs.sort, columnName: (T.cols.find(c => c.c === vs.sort.c) || {}).name || '' } : null };
     const list = this.savedViews[sheet] || (this.savedViews[sheet] = []);
     const existing = list.findIndex(v => v.name.toLocaleLowerCase('tr-TR') === name.toLocaleLowerCase('tr-TR'));
     const previous = existing >= 0 ? list[existing] : null;
@@ -2213,7 +2304,9 @@ class Modern {
       if (!col) { U.alert('“' + (view.sort.columnName || 'Sütun') + '” görünümdeki sıralama sütunu bulunamadı. Görünüm uygulanmadı.', 'Görünüm uyumsuz'); return false; }
       sort = { c: col.c, dir: view.sort.dir };
     }
-    this.vs[T.si] = { ...(this.vs[T.si] || {}), q: view.q || '', filters, sort };
+    const fmode = view.fmode != null ? !!view.fmode : !!(this.vs[T.si] || {}).fmode;
+    this.vs[T.si] = { ...(this.vs[T.si] || {}), q: view.q || '', filters: filters.map(f => { const x = { ...f }; delete x.columnName; if (x.op === 'in') x.vals = (x.vals || []).slice(); else delete x.vals; return x; }), sort, fmode };
+    U.closeAutoFilter();
     this.msel = null; this.render(); U.toast('✓ “' + view.name + '” görünümü uygulandı'); return true;
   }
 
@@ -2236,7 +2329,20 @@ class Modern {
       return quote(text);
     };
     (vs.filters || []).forEach(f => {
-      if (f.op === 'empty' || f.op === 'filled') {
+      if (f.op === 'in') {
+        // değer listesi: seçilen görünen değerlerin ham değerleri (sayı → sayı, metin → "metin", boş → "", hata → EHATALIYSA)
+        // (tek terimde ">0" kullanılmaz: DOĞRU/YANLIŞ > 0 her zaman DOĞRU; sütunda hata varsa karşılaştırma EĞERHATA ile korunur)
+        const want = inSet(f), lits = new Set(); let errs = false, anyErr = false;
+        for (let r = T.r0; r <= T.r2; r++) {
+          const v = wb.value(T.si, r, f.c), err = X.isErr(v); if (err) anyErr = true;
+          if (!want.has(wb.display(T.si, r, f.c))) continue;
+          if (err) errs = true;
+          else lits.add(v == null || v === '' ? '""' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : quote(v));
+        }
+        const terms = [...lits].map(l => anyErr ? 'IFERROR(' + colRange(f.c) + '=' + l + ',FALSE)' : '(' + colRange(f.c) + '=' + l + ')');
+        if (errs) terms.push('ISERROR(' + colRange(f.c) + ')');
+        conditions.push(!terms.length ? 'FALSE' : terms.length === 1 ? terms[0] : '(' + terms.join('+') + ')>0');
+      } else if (f.op === 'empty' || f.op === 'filled') {
         conditions.push('(' + colRange(f.c) + (f.op === 'empty' ? '=""' : '<>"")'));
       } else if (f.op === 'contains') {
         conditions.push('ISNUMBER(SEARCH(' + quote(f.val) + ',' + colRange(f.c) + '))');

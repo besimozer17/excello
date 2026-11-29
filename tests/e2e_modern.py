@@ -239,8 +239,9 @@ def t02_formul_cubugu(B, base):
         P.click_cell('A3'); P.pg.wait_for_timeout(120)
         ok('formül balonu: formülsüz hücrede kapanır', P.js(tip) is None)
         P.pg.keyboard.press('Control+Shift+L'); P.pg.wait_for_timeout(150)
-        ok('Ctrl+Shift+L: filtre penceresi açılır', P.js("!!(UI.topDialog() && UI.topDialog().el.textContent.includes('Hangi sütun'))"))
-        P.pg.keyboard.press('Escape'); P.pg.wait_for_timeout(100)
+        ok('Ctrl+Shift+L: süzgeç kipi açılır (başlıklarda ▾)', P.js("document.querySelectorAll('.m-t thead .m-fbtn').length > 3"))
+        P.pg.keyboard.press('Control+Shift+L'); P.pg.wait_for_timeout(150)
+        ok('Ctrl+Shift+L ikinci kez: süzgeç kipi kapanır', P.js("!document.querySelector('.m-t thead .m-fbtn')"))
         P.click_cell('G3'); P.bar('=SUM(D2:D15)')
         eq('=SUM → doğru sonuç', P.val('G3'), 549)
         P.click_cell('G4'); P.bar('=EĞER(D4>50;"Büyük";"Küçük")')
@@ -1443,6 +1444,234 @@ def t_satir_no_sag_tik(B, base):
         ok('konsolda hata yok (satır no sağ tık)', not P.errors, P.errors)
     finally:
         P.close()
+
+
+AF_ITEMS = "[...document.querySelectorAll('.af .af-rows .af-row')].map(r => [r.querySelector('.af-t').textContent, +r.querySelector('.af-n').textContent, r.querySelector('input').checked])"
+VROWS = "app._vr.length"
+
+
+def _af_open(P, c):
+    P.pg.click(f'.m-t thead th[data-col="{c}"] .m-fbtn')
+    P.pg.wait_for_selector('.af', state='visible', timeout=3000)
+    P.pg.wait_for_timeout(80)
+
+
+def _af_row(P, text):
+    P.pg.locator('.af .af-rows .af-row', has_text=text).first.click()
+    P.pg.wait_for_timeout(40)
+
+
+def _af_gone(P):
+    return P.js("!document.querySelector('.af')")
+
+
+@test
+def t_suzgec_kutusu(B, base):
+    """Excel Otomatik Süzgeç (Ctrl+Shift+L → ▾): sütunun altında açılan kutu, arama, üç durumlu Tümünü seç, değer listesi,
+    çok sütun (VE), Geçerli seçimi ekle, sıralama, kaldırma, Alt+↓ / klavye, kaydedilen görünüm, sütun silme + geri al, sonuç sayfası."""
+    P = Page(B, base, name='süzgeç kutusu')
+    pg = P.pg
+    try:
+        P.click_cell('B3')
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        ncol = P.js("document.querySelectorAll('.m-t thead th[data-col]').length")
+        eq('Ctrl+Shift+L: her sütun başlığında ▾', P.js("document.querySelectorAll('.m-t thead th[data-col] .m-fbtn').length"), ncol)
+        ok('araç çubuğundaki Filtre düğmesi açık görünür', P.js("document.querySelector('.m-filterbtn').classList.contains('on')"))
+        bs = P.js("(() => { const b = document.querySelector('.m-fbtn').getBoundingClientRect(); return [b.width, b.height]; })()")
+        ok('▾ düğmesi en az 32 px dokunma alanı', bs[0] >= 32 and bs[1] >= 32, bs)
+        # --- Durum (I) kutusu: sütunun altında, odak aramada, değerler sıralı + adetli
+        _af_open(P, 8)
+        g = P.js("""(() => { const a = document.querySelector('.af').getBoundingClientRect(), t = document.querySelector('.m-t thead th[data-col="8"]').getBoundingClientRect();
+                    return { at: a.top, tb: t.bottom, al: a.left, tl: t.left, ar: a.right, vw: innerWidth }; })()""")
+        ok('kutu sütun başlığının hemen altında', abs(g['at'] - g['tb'] - 2) <= 2, g)
+        ok('kutu sütunla hizalı (sığmazsa sola kayar)', abs(g['al'] - g['tl']) <= 1 or (g['ar'] <= g['vw'] - 5 and g['al'] < g['tl']), g)
+        ok('açılışta odak arama kutusunda', P.js("document.activeElement === document.querySelector('.af .af-q')"))
+        eq('değer listesi: Türkçe sıralı, adetli, hepsi işaretli', P.js(AF_ITEMS), [['Aktif', 6, True], ['Bekliyor', 1, True], ['Bitti', 3, True], ['Ödendi', 4, True]])
+        ok('süzgeç yokken "süzgecini kaldır" pasif', P.js("[...document.querySelectorAll('.af .af-act')].find(b => b.textContent.includes('süzgecini kaldır')).disabled"))
+        pg.wait_for_timeout(250); P.shot('suzgec_kutu')
+        # arama → Enter: yalnız görünen işaretliler
+        pg.keyboard.type('akt'); pg.wait_for_timeout(100)
+        eq('arama yazdıkça liste daralır', [x[0] for x in P.js(AF_ITEMS)], ['Aktif'])
+        ok('aramada "(Arama sonuçlarının tümünü seç)" + "Geçerli seçimi süzgece ekle"', P.js("document.querySelector('.af .af-all').textContent.includes('Arama sonuçlarının') && document.querySelector('.af .af-add').style.display !== 'none'"))
+        pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        ok('Enter = Tamam (kutu kapanır)', _af_gone(P))
+        eq('Durum = Aktif: 6 kayıt görünür', P.js(VROWS), 6)
+        eq('süzgeç değer listesi olarak saklanır', P.js("app.vsCur.filters"), [{'c': 8, 'op': 'in', 'vals': ['Aktif']}])
+        ok('süzgeçli sütunun ▾ düğmesi vurgulu (huni)', P.js("document.querySelector('.m-t thead th[data-col=\"8\"] .m-fbtn').classList.contains('on')"))
+        ok('yonga: "Durum: Aktif"', P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Durum: Aktif'))"))
+        # --- Müşteri (B): yalnız ötekilerden geçen satırların değerleri (Excel), çok sütun = VE
+        _af_open(P, 1)
+        eq('ikinci sütunun listesinde yalnız Aktif satırların müşterileri', P.js(AF_ITEMS), [['Ahmet Yılmaz', 2, True], ['Elif Çelik', 1, True], ['İsmail Öztürk', 1, True], ['Zeynep Şahin', 2, True]])
+        _af_row(P, 'Ahmet Yılmaz')
+        ok('"(Tümünü seç)" karışık durumda', P.js("document.querySelector('.af .af-all input').indeterminate"))
+        pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('iki süzgeç VE ile: 4 kayıt', P.js(VROWS), 4)
+        ok('yonga: "Müşteri: 3 değer"', P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Müşteri: 3 değer'))"))
+        # Türkçe büyük harf araması, Esc değişiklik yapmaz
+        _af_open(P, 1)
+        pg.keyboard.type('İSMAİL'); pg.wait_for_timeout(80)
+        eq('Türkçe büyük/küçük harf duyarsız arama', [x[0] for x in P.js(AF_ITEMS)], ['İsmail Öztürk'])
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(150)
+        ok('Esc kutuyu kapatır, süzgeç değişmez', _af_gone(P) and P.js(VROWS) == 4)
+        # Geçerli seçimi süzgece ekle: önceki 3 + Ahmet = hepsi → Müşteri süzgeci kalkar
+        _af_open(P, 1)
+        pg.keyboard.type('ahmet'); pg.wait_for_timeout(80)
+        pg.click('.af .af-add'); pg.wait_for_timeout(60)
+        pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        eq('"Geçerli seçimi süzgece ekle": hepsi seçili olunca sütun süzgeci kalkar', (P.js(VROWS), len(P.js("app.vsCur.filters"))), (6, 1))
+        # üç durumlu Tümünü seç, hiçbiri işaretli değilken Tamam pasif
+        _af_open(P, 8)
+        ok('kendi süzgeci olan sütunda bütün değerler listede, yalnız seçilen işaretli', [x[2] for x in P.js(AF_ITEMS)] == [True, False, False, False])
+        ok('Tümünü seç karışık (indeterminate)', P.js("document.querySelector('.af .af-all input').indeterminate"))
+        pg.click('.af .af-all'); pg.wait_for_timeout(50)
+        ok('Tümünü seç → hepsi işaretli', all(x[2] for x in P.js(AF_ITEMS)))
+        pg.click('.af .af-all'); pg.wait_for_timeout(50)
+        ok('Tümünü seç ikinci kez → hiçbiri; Tamam pasif', not any(x[2] for x in P.js(AF_ITEMS)) and P.js("document.querySelector('.af .af-ok').disabled"))
+        # dışarı tık kapatır
+        P.click_vis(3, 0); pg.wait_for_timeout(150)
+        ok('dışarı tık kutuyu kapatır (değişiklik uygulanmaz)', _af_gone(P) and P.js(VROWS) == 6)
+        # aynı ▾'ye ikinci basış kapatır
+        _af_open(P, 8); pg.click('.m-t thead th[data-col="8"] .m-fbtn'); pg.wait_for_timeout(150)
+        ok('aynı ▾ düğmesine ikinci basış kutuyu kapatır', _af_gone(P))
+        # sıralama (kutudan) süzgeçle birlikte
+        _af_open(P, 3)
+        pg.locator('.af .af-act', has_text='Küçükten büyüğe').click(); pg.wait_for_timeout(250)
+        eq('kutudan sıralama: Aktif satırlar Adet küçükten büyüğe', P.js("app._vr.map(r => app.wb.value(app.wb.active, r, 3))"), [1, 6, 8, 25, 120, 200])
+        # Alt+↓ + klavye: ↓ ilk değere, Boşluk işaret kaldırır, Enter uygular
+        P.click_vis(0, 1); pg.wait_for_timeout(80)
+        pg.keyboard.press('Alt+ArrowDown'); pg.wait_for_timeout(200)
+        ok('Alt+↓ seçili sütunun kutusunu açar', P.js("!!document.querySelector('.af') && document.querySelector('.af .af-title').textContent === 'Müşteri'"))
+        pg.keyboard.press('ArrowDown'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(40)   # (Tümünü seç) → ilk değer
+        pg.keyboard.press('Space'); pg.wait_for_timeout(40)
+        pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        eq('klavyeyle ilk müşteri (Ahmet Yılmaz) çıkarıldı', P.js(VROWS), 4)
+        # sütunun süzgecini kaldır
+        _af_open(P, 1)
+        pg.locator('.af .af-act', has_text='süzgecini kaldır').click(); pg.wait_for_timeout(250)
+        eq('"süzgecini kaldır": yalnız o sütunun süzgeci kalkar', (P.js(VROWS), P.js("app.vsCur.filters.map(f => f.c)")), (6, [8]))
+        # süzgeç kipi sayfa değişince korunur
+        P.tab('Sayfa2'); P.tab('Sayfa1')
+        ok('sayfa değişip dönünce süzgeç kipi + süzgeç korunur', P.js("!!document.querySelector('.m-t thead .m-fbtn')") and P.js(VROWS) == 6)
+        # kaydedilen görünüm (Durum = Bitti)
+        # karışık → hepsi → hiçbiri → yalnız Bitti
+        _af_open(P, 8); pg.click('.af .af-all'); pg.click('.af .af-all'); _af_row(P, 'Bitti'); pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('Durum = Bitti: 3 kayıt', P.js(VROWS), 3)
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Geçerli görünümü kaydet')
+        pg.wait_for_selector('.dlg-back.show input.inp'); pg.fill('.dlg-back.show input.inp', 'Bitenler'); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        ok('Ctrl+Shift+L kapatınca bütün süzgeçler kalkar, ▾ kaybolur', P.js(VROWS) == 14 and P.js("!document.querySelector('.m-fbtn') && !app.vsCur.filters.length"))
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Kayıtlı görünümleri aç')
+        pg.locator('.dlg-back.show .btn.primary', has_text='Uygula').first.click(); pg.wait_for_timeout(300)
+        eq('kaydedilen görünüm değer listesi süzgeciyle geri gelir', (P.js(VROWS), P.js("app.vsCur.filters[0].op"), P.js("app.vsCur.filters[0].vals")), (3, 'in', ['Bitti']))
+        ok('görünüm uygulanınca süzgeç kipi açık', P.js("!!document.querySelector('.m-t thead .m-fbtn')"))
+        # sütun silme süzgeci kaydırır, geri al eski sütuna döndürür
+        P.js("app.wb.shift(app.wb.active, 'c', 0, -1)"); pg.wait_for_timeout(250)
+        eq('A silindi: Durum süzgeci bir sola kayar (I → H)', (P.js("app.vsCur.filters[0].c"), P.js(VROWS)), (7, 3))
+        P.js("app.wb.undo()"); pg.wait_for_timeout(250)
+        eq('geri al: süzgeç yine Durum sütununda', (P.js("app.vsCur.filters[0].c"), P.js(VROWS)), (8, 3))
+        # liste güncel: hücre değişince yeniden açılan listede adetler değişir
+        P.js("(() => { const wb = app.wb; wb.begin(); wb.patchCell(wb.active, 1, 8, { v: 'Bitti', f: null }); wb.end(); })()"); pg.wait_for_timeout(250)
+        _af_open(P, 8)
+        ok('hücre düzenlenince liste güncel (Aktif 5, Bitti 4)', ['Aktif', 5, False] in P.js(AF_ITEMS) and ['Bitti', 4, True] in P.js(AF_ITEMS), P.js(AF_ITEMS))
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+        eq('süzgeç açıkken düzenlenen satır (Bitti) görünür', P.js(VROWS), 4)
+        # sütun menüsünden de açılır
+        pg.click('.m-t thead th[data-col="0"] .m-th-t'); pg.wait_for_timeout(150); P.menu('Bu sütunu süz')
+        pg.wait_for_timeout(200)
+        ok('sütun menüsü → "Bu sütunu süz…" kutuyu açar', P.js("!!document.querySelector('.af') && document.querySelector('.af .af-title').textContent === 'Ürün'"))
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+        # sonuç sayfası (FILTER formülü) değer listesi süzgecini taşır
+        n0 = len(P.sheets())
+        pg.locator('.m-tools .btn', has_text='Sonuç sayfası').click()
+        if P.has_preview():
+            P.accept()
+        pg.wait_for_timeout(300)
+        ok('sonuç sayfası eklendi', len(P.sheets()) == n0 + 1, P.sheets())
+        nres = P.js("(() => { const wb = app.wb, si = wb.sheets.length - 1; let n = 0; for (let r = 1; r < 30; r++) if (wb.display(si, r, 0) !== '') n++; return n; })()")
+        eq('sonuç sayfasında yalnız süzgeçten geçen 4 kayıt', nres, 4)
+        P.close_dialogs()
+        ok('konsolda hata yok (süzgeç kutusu)', not P.errors, P.errors)
+    finally:
+        P.close()
+
+
+@test
+def t_suzgec_uc_durumlar(B, base):
+    """Süzgeç uç durumları: (Boş) en sonda, "5" metin + 5 sayı tek değer, hata değeri, sayı sırası, çok uzun metin (üç nokta),
+    binlerce değer (ilk 500 + uyarı, takılmaz), boş tablo, koyu tema, 375 px alttan açılan sayfa."""
+    P = Page(B, base, name='süzgeç uç durumlar')
+    pg = P.pg
+    try:
+        P.js("""(() => { const wb = app.wb; wb.begin(); const s = wb.addSheet('Uç'); const si = wb.sheets.indexOf(s);
+            const rows = [['Ad', 'Sayı', 'Hata'], ['a', 5, '=1/0'], ['b', '5', '=2'], [null, 10, null], ['c', 2, '=1/0'], ['x'.repeat(220), 2, null]];
+            rows.forEach((row, r) => row.forEach((v, c) => { if (v == null) return; if (typeof v === 'string' && v[0] === '=') wb.patchCell(si, r, c, { f: v.slice(1), v: null }); else wb.patchCell(si, r, c, { v, f: null }); }));
+            const b = wb.addSheet('Büyük'); const bi = wb.sheets.indexOf(b); wb.patchCell(bi, 0, 0, { v: 'Kod', f: null });
+            for (let i = 1; i <= 3000; i++) wb.patchCell(bi, i, 0, { v: 'K' + String(i).padStart(4, '0'), f: null });
+            wb.addSheet('Boş'); wb.end(); })()""")
+        pg.wait_for_timeout(300)
+        P.tab('Uç')
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        _af_open(P, 0)
+        items = P.js(AF_ITEMS)
+        eq('(Boş) en sonda', items[-1][0], '(Boş)')
+        ok('çok uzun metin kutuyu taşırmaz (üç nokta)', P.js("(() => { const a = document.querySelector('.af'); const t = [...a.querySelectorAll('.af-rows .af-t')].find(x => x.textContent.length > 200); return a.getBoundingClientRect().width <= 302 && t.scrollWidth > t.clientWidth; })()"))
+        pg.keyboard.press('Escape'); _af_open(P, 1)
+        eq('"5" metin ve 5 sayı tek değer, sayı sırası', P.js(AF_ITEMS), [['2', 2, True], ['5', 2, True], ['10', 1, True]])
+        _af_row(P, '10'); pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('sayı süzgeci: 10 dışındakiler', P.js(VROWS), 4)
+        _af_open(P, 2)
+        it = [x[0] for x in P.js(AF_ITEMS)]
+        ok('hata değeri listede, sayılardan sonra, (Boş) en sonda', it[0] == '2' and it[-1] == '(Boş)' and len(it) == 3 and it[1].startswith('#'), it)
+        _af_row(P, it[1]); pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('hata değerini dışarıda bırakan süzgeç', P.js(VROWS), 2)
+        # binlerce değer
+        P.tab('Büyük')
+        t0 = P.js("performance.now()")
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)
+        _af_open(P, 0)
+        dt = P.js("performance.now()") - t0
+        eq('binlerce değerde yalnız ilk 500 çizilir', P.js("document.querySelectorAll('.af .af-rows .af-row').length"), 500)
+        ok('"2500 değer daha: aramayı daraltın" uyarısı', '2500 değer daha' in P.js("document.querySelector('.af .af-note').textContent"))
+        ok('3000 değerli sütunda kutu hızlı açılır (< 3 sn)', dt < 3000, dt)
+        pg.keyboard.type('K29'); pg.wait_for_timeout(120)
+        eq('aramada eşleşenler (K2900–K2999)', P.js("document.querySelectorAll('.af .af-rows .af-row').length"), 100)
+        pg.keyboard.press('Enter'); pg.wait_for_timeout(300)
+        eq('aramadan Enter: yalnız 100 eşleşen', P.js(VROWS), 100)
+        # boş tablo: Ctrl+Shift+L bir şey bozmaz
+        P.tab('Boş')
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)
+        ok('boş tabloda Ctrl+Shift+L hata vermez', not P.errors, P.errors)
+        # koyu tema
+        P.tab('Sayfa1')
+        P.js("app.applyTheme('dark')"); pg.wait_for_timeout(250)
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        _af_open(P, 1)
+        bg = P.js("getComputedStyle(document.querySelector('.af')).backgroundColor")
+        ok('koyu temada kutu koyu', bg not in ('rgb(255, 255, 255)',), bg)
+        pg.wait_for_timeout(250); P.shot('suzgec_koyu')
+        pg.keyboard.press('Escape')
+        P.js("app.applyTheme('light')"); pg.wait_for_timeout(150)
+        ok('konsolda hata yok (süzgeç uç durumlar)', not P.errors, P.errors)
+    finally:
+        P.close()
+    # 375 px: alttan açılan tam genişlik sayfa
+    M = Page(B, base, w=375, hgt=740, name='süzgeç 375')
+    try:
+        M.pg.keyboard.press('Control+Shift+L'); M.pg.wait_for_timeout(250)
+        M.pg.locator('.m-t thead th[data-col="8"] .m-fbtn').scroll_into_view_if_needed()
+        _af_open(M, 8); M.pg.wait_for_timeout(300)   # açılış kayması bitsin
+        g = M.js("(() => { const a = document.querySelector('.af').getBoundingClientRect(); return [Math.round(a.left), Math.round(a.right), Math.round(a.bottom), innerWidth, innerHeight, document.querySelector('.af').classList.contains('af-sheet'), !!document.querySelector('.af-scrim')]; })()")
+        ok('375 px: kutu alttan açılan tam genişlik sayfa', g[5] and g[6] and g[0] == 0 and g[1] == g[3] and abs(g[2] - g[4]) <= 1, g)
+        ok('375 px: sayfa yatay taşmaz', M.js("document.documentElement.scrollWidth <= innerWidth + 1"))
+        M.shot('suzgec_375')
+        M.pg.locator('.af .af-rows .af-row', has_text='Aktif').click(); M.pg.click('.af .af-ok'); M.pg.wait_for_timeout(250)
+        eq('375 px: süzgeç uygulanır (Aktif dışındakiler: 8)', M.js(VROWS), 8)
+        M.pg.locator('.m-t thead th[data-col="8"] .m-fbtn').scroll_into_view_if_needed()
+        _af_open(M, 8); M.pg.click('.af-scrim', position={'x': 10, 'y': 10}); M.pg.wait_for_timeout(150)
+        ok('375 px: perdeye dokunmak kapatır', _af_gone(M))
+        ok('konsolda hata yok (süzgeç 375)', not M.errors, M.errors)
+    finally:
+        M.close()
 
 
 def main():
