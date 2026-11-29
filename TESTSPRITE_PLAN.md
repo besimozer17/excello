@@ -26,7 +26,7 @@ A sheet with headers in row 1: `Ürün`, `Durum`, `Adet`, `Fiyat`, `Tutar`, and 
 8. **Autocomplete** — typing `look` suggests `lookup`; after `color ` colour names; after `to ` sheet names. The suggestion list must not cover the block strip or the table rows being edited.
 9. **Files** — export to .xlsx and re-import: values, formulas, colours, colour rules and live lists survive the round trip. CSV import.
 10. **Layout / accessibility** — at 390 px nothing overflows horizontally, the formula bar stays usable while typing, dialogs fit the screen; dark theme text is readable on coloured cells; all dialogs close with Esc; no console errors during any flow.
-11. **PWA** — page loads offline after the first visit (service worker); the reported cache version is `excello-v40`.
+11. **PWA** — page loads offline after the first visit (service worker); the reported cache version is `excello-v41`.
 
 ## Out of scope
 The AI assistant tab (needs the desktop app), the downloadable Windows .exe, and anything requiring an account.

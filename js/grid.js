@@ -373,7 +373,9 @@ class Grid {
       ctx.strokeRect(q.x + 1.5, q.y + 1.5, q.w - 3, q.h - 3); ctx.setLineDash([]); ctx.lineWidth = 1;
       if (m.label) {
         ctx.font = '600 11px ' + (getComputedStyle(document.body).fontFamily || 'sans-serif');
-        const tw = ctx.measureText(m.label).width + 10, lx = Math.max(this.hw(), q.x), ly = Math.max(this.hh(), q.y - 17);
+        const tw = ctx.measureText(m.label).width + 10, lx = Math.max(this.hw(), q.x);
+        // etiket aralığın üstüne konur; aralık 2. satırdan başlıyorsa üstü BAŞLIK satırıdır (sütun adını örtmesin) → aralığın altına
+        const ch = ctx.canvas.clientHeight || 1e9, ly = g.r1 === 1 ? Math.min(q.y + q.h + 1, ch - 17) : Math.max(this.hh(), q.y - 17);
         ctx.fillStyle = color; ctx.fillRect(lx, ly, tw, 16); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillText(m.label, lx + 5, ly + 8.5);
       }
     }
@@ -523,7 +525,7 @@ class Grid {
         else { e.preventDefault(); if (this.editing) this.commitEdit(); this.app.focusGrid(); this.app.selectPic(h.img); drag = this.picDragStart(h, p, e.shiftKey, 4); return; }
       }
       if (this.app.picSel) this.app.selectPic(null);
-      if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
+      if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H), had: h.t === 'colB' ? h.c in this.sh.colW : h.r in this.sh.rowH }; e.preventDefault(); return; }
       const multi = e.ctrlKey || e.metaKey || this.app.multiMode;
       if (h.t === 'col' && !this.app.pick?.active && !this.editing && !multi) { drag = { t: 'colMove', i: h.c, target: h.c, startX: p.x, moved: false }; e.preventDefault(); return; }
       if (h.t === 'filter') { e.preventDefault(); this.app.openFilter(h.c); return; }
@@ -613,7 +615,13 @@ class Grid {
       if (d.moved) this.app.moveColumn(d.i, d.target);
       else this.selectAt({ t: 'col', c: d.i }, e && e.shiftKey);
     }
-    if ((d.t === 'colB' || d.t === 'rowB') && d.changed) { this.app.markGeo(); }
+    if ((d.t === 'colB' || d.t === 'rowB') && d.changed) {
+      // genişlik / yükseklik değişikliği geri alınabilir: önceki değerle anlık görüntü, sonra yeni değer (önce Ctrl+Z bir önceki ilgisiz adımı geri alıyordu)
+      const m = d.t === 'colB' ? this.sh.colW : this.sh.rowH, nv = m[d.i], wb = this.wb;
+      if (d.had) m[d.i] = d.orig; else delete m[d.i];
+      wb.begin(); wb.snapSheet(this.si); m[d.i] = nv; wb.end();
+      this.app.markGeo();
+    }
     if (d.t === 'fill' && d.dst) {
       if (!(d.dst.r1 === d.src.r1 && d.dst.r2 === d.src.r2 && d.dst.c1 === d.src.c1 && d.dst.c2 === d.src.c2)) this.app.fillHandleMenu(d.src, d.dst, e);
     }
@@ -647,7 +655,7 @@ class Grid {
         return;
       }
       if (this.app.picSel) this.app.selectPic(null);
-      if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H) }; e.preventDefault(); return; }
+      if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H), had: h.t === 'colB' ? h.c in this.sh.colW : h.r in this.sh.rowH }; e.preventDefault(); return; }
       if (h.t === 'handle') { T.mode = 'drag'; T.d = { t: 'fill', src: { ...this.app.sel } }; e.preventDefault(); return; }
       if (this.app.multiMode && !pickMode && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
         // seçili parçaya dokunma: kısa → parçayı kaldır, uzun → menü (seçim bozulmaz); boş yere dokunma: yeni parça (+ sürükleyerek aralık)
@@ -716,11 +724,11 @@ class Grid {
 
   // ---------- düzenleyici ----------
   activeInput() { return this.editing && this.editing.src === 'fbar' ? this.app.fInput : this.editor; }
-  syncInputs(from) { const t = from.value; if (from !== this.editor) this.editor.value = t; if (from !== this.app.fInput) this.app.fInput.value = t; this.fitEditor(); }
+  syncInputs(from) { const t = from.value; if (from !== this.editor) this.editor.value = t; if (from !== this.app.fInput) { this.app.fInput.value = t; try { this.app.fInput.dispatchEvent(new CustomEvent('cellsync')); } catch (e) { } } this.fitEditor(); }
   bindEditor() {
     const ed = this.editor;
     U.formulaAutocomplete(ed, () => this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c },
-      { preview: g => this.setMarks('fx', g ? [Object.assign({ color: '#f59e0b' }, g)] : null) });
+      { below: true, preview: g => this.setMarks('fx', g ? [Object.assign({ color: '#f59e0b' }, g)] : null) });
     ed.addEventListener('input', () => { this._refIns = null; this.syncInputs(ed); this.updateRefMarks(); this.app.onEditInput && this.app.onEditInput(ed.value); });
     ed.addEventListener('keydown', e => this.editorKey(e, ed));
     ed.addEventListener('blur', () => { setTimeout(() => { if (!this.editing || this.editing.src !== 'cell') return; const ae = document.activeElement; if (ae === ed || ae === this.app.fInput) return; if (this.app.keepEdit) return; this.commitEdit(); }, 120); });
@@ -731,10 +739,10 @@ class Grid {
     if (k === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEditAll(); return; }
     // formül çubuğu çok satırlı: Shift+Enter ve Alt+Enter yeni satır ekler (hücre içi düzenleyicide Shift+Enter yukarı gider)
     if (k === 'Enter' && el === this.app.fInput && (e.shiftKey || e.altKey) && !e.ctrlKey && !e.metaKey && U.growField) { e.preventDefault(); U.growField.newline(el); return; }
-    if (k === 'Enter' && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEdit('down'); return; }
+    if (k === 'Enter' && !e.altKey && !e.shiftKey) { e.preventDefault(); this.commitEdit('enter'); return; }   // 'enter': Tab ile başlanan sütuna döner (app.moveSel)
     if (k === 'Enter' && e.shiftKey) { e.preventDefault(); this.commitEdit('up'); return; }
     if (k === 'Enter' && e.altKey) { e.preventDefault(); const a = el.selectionStart; el.value = el.value.slice(0, a) + '\n' + el.value.slice(el.selectionEnd); el.setSelectionRange(a + 1, a + 1); this.syncInputs(el); return; }
-    if (k === 'Tab') { e.preventDefault(); this.commitEdit(e.shiftKey ? 'left' : 'right'); return; }
+    if (k === 'Tab') { e.preventDefault(); this.commitEdit(e.shiftKey ? 'tabL' : 'tab'); return; }
     if (k === 'Escape') { e.preventDefault(); this.cancelEdit(); return; }
     if (this.editing && this.editing.mode === 'enter' && /^Arrow/.test(k) && !el.value.startsWith('=')) { e.preventDefault(); this.commitEdit({ ArrowDown: 'down', ArrowUp: 'up', ArrowLeft: 'left', ArrowRight: 'right' }[k]); }
   }
@@ -811,7 +819,7 @@ class Grid {
   }
   cancelEdit() { const ed = this.editing; this.endEdit(); if (ed && ed.si !== this.si) { this.wb.active = ed.si; this.app.refreshSheet(); } }
   endEdit() {
-    this.editing = null; this.refMarks = null; this._refIns = null; if (this.pvMarks && this.pvMarks.fx) { delete this.pvMarks.fx; if (!Object.keys(this.pvMarks).length) this.pvMarks = null; }
+    this.editing = null; try { this.app.fInput.dispatchEvent(new CustomEvent('celledit-end')); } catch (e) { } this.refMarks = null; this._refIns = null; if (this.pvMarks && this.pvMarks.fx) { delete this.pvMarks.fx; if (!Object.keys(this.pvMarks).length) this.pvMarks = null; }
     this.editor.style.display = 'none'; this.wrap.classList.remove('editing'); this.editor.blur();
     if (document.activeElement === this.app.fInput) this.app.fInput.blur();
     this.app.onSelChange(); this.render(); this.app.focusGrid();

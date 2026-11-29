@@ -259,7 +259,7 @@ class Modern {
       const name = head ? wb.display(si, 0, c) : '';
       if (!filled && !name) continue;
       const nf = wb.numFmt(si, T.r0, c) || '';
-      const kind = X.isDateFormat(nf) ? 'date' : /%/.test(nf) ? 'pct' : /[₺$€]/.test(nf) ? 'money' : num > txt ? 'num' : 'text';
+      const kind = X.isDateFormat(nf) ? 'date' : /%/.test(nf) ? 'pct' : /[₺$€]/.test(nf) ? 'money' : num > txt || (!filled && /[0#]/.test(nf)) ? 'num' : 'text';
       T.cols.push({ c, name: name || 'Sütun ' + X.colName(c), kind, nf, computed: filled > 0 && f >= filled / 2, filled });
     }
     return T;
@@ -758,7 +758,11 @@ class Modern {
   }
   // sağ tık / uzun basış çoklu seçimin herhangi bir parçasındaysa seçim bozulmaz
   inSel(at) { return this.inRects(at); }
-  editAt(at, text) { const td = this.body.querySelector(`.m-t td[data-ri="${at.ri}"][data-ci="${at.ci}"]`); if (td) this.editCell(td, this._vT, this._vr[at.ri], this._vc[at.ci], text); }
+  editAt(at, text) {
+    // bekleyen çizim varsa önce şimdi çiz: yoksa Enter'dan hemen sonra yazılan ilk tuşun açtığı düzenleyici bir sonraki karede
+    // tablo yeniden çizilince siliniyor, harf / sayı kayboluyordu (hızlı yazışta "Ali" → "li", "8" → yok)
+    if (this._rq) { cancelAnimationFrame(this._rq); this._rq = 0; this.renderNow(); }
+    const td =this.body.querySelector(`.m-t td[data-ri="${at.ri}"][data-ci="${at.ci}"]`); if (td) this.editCell(td, this._vT, this._vr[at.ri], this._vc[at.ci], text); }
   fillHandleMenu(x, y) {
     const g = this.selRect(); if (!g) return;
     const anchor = { left: x, top: y, bottom: y };
@@ -1173,11 +1177,13 @@ class Modern {
     if (td.querySelector('input')) return;
     const old = wb.editText(si, r, col.c);
     const inp = h('input', { class: 'm-cellinp', value: startText != null ? startText : old });
-    U.formulaAutocomplete(inp, wb, () => ({ si, r, c: col.c }), { preview: m => this.setMarks('fx', m ? [Object.assign({ color: '#f59e0b' }, m)] : null) });
+    U.formulaAutocomplete(inp, wb, () => ({ si, r, c: col.c }), { below: true, preview: m => this.setMarks('fx', m ? [Object.assign({ color: '#f59e0b' }, m)] : null) });
     td.textContent = ''; td.classList.add('editing'); td.append(inp); inp.focus();
     if (startText == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     let done = false;
-    const finish = ok => { if (done) return; done = true; if (ok && inp.value !== old) { const t = inp.value; if (!this.commitInput(si, r, col.c, t, true)) this.render(); else this.afterFormula(si, r, col.c, t); } else this.render(); };
+    // bitince odağı hemen bırak: tablo bir sonraki karede yeniden çizilene kadar bu (artık ölü) alanda kalan odak,
+    // Enter'dan hemen sonra yazılan tuşları yutuyordu
+    const finish = ok => { if (done) return; done = true; if (document.activeElement === inp) inp.blur(); if (ok && inp.value !== old) { const t = inp.value; if (!this.commitInput(si, r, col.c, t, true)) this.render(); else this.afterFormula(si, r, col.c, t); } else this.render(); };
     // Ctrl+Enter: girdiyi seçili bütün hücrelere yaz (tek hücre seçiliyse normal Enter)
     inp.addEventListener('keydown', e => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing || this.selCells().length < 2) return;
@@ -1665,6 +1671,8 @@ class Modern {
       U.toast(isNew ? '✓ Kayıt eklendi' : '✓ Kaydedildi'); return true;
     }, value: 1 });
     const d = U.dialog({ title: icon(isNew ? 'plus' : 'file') + (isNew ? ' Yeni kayıt' : ' Kayıt'), body, buttons: btns });
+    // alanda Enter = Ekle / Kaydet (öneri listesi açıksa Enter'ı o alır)
+    ins.forEach(({ inp }) => inp.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return; e.preventDefault(); e.stopPropagation(); setTimeout(() => { const b = d.foot && d.foot.querySelector('.btn.primary'); b && b.click(); }, 0); }));
     setTimeout(() => { const f = ins[0] && ins[0].inp; if (f && !isMobile()) f.focus(); }, 60);
   }
   // tablonun sonuna (Toplam satırının üstüne) boş satır ekler; hesaplanan sütunların formülünü üstteki satırdan kopyalar
@@ -2005,6 +2013,9 @@ class Modern {
   }
   focusCol(T, c) { if (c == null) c = 0; const r = T.r0 <= T.r2 ? T.r0 : 0; this.sel = { r, c, r1: r, c1: c, r2: r, c2: c }; }
   addColumn(T) {
+    // tek "Sütun ekle" penceresi: yeni çalışmada kendiliğinden açılan pencereyle kullanıcının düğmesi üst üste açılmasın
+    // (ikisi de aynı boş sütunu hedefleyip ikinci "Ekle" ilk sütunun üstüne yazıyordu)
+    if (this._colDlg && this._colDlg.back.isConnected) { const f = this._colDlg.el.querySelector('input.inp'); if (f) f.focus(); return; }
     const wb = this.wb, si = T.si;
     const nextC = T.cols.length ? Math.max(...T.cols.map(c => c.c)) + 1 : 0;
     const name = h('input', { class: 'inp', placeholder: 'Ör: Telefon, Fiyat, Teslim tarihi' });
@@ -2021,6 +2032,8 @@ class Modern {
     name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setTimeout(() => { const b = dl.foot && dl.foot.querySelector('.btn.primary'); b && b.click(); }, 0); } });
     const dl = U.dialog({ title: icon('plus') + ' Sütun ekle', body, buttons: [{ text: 'Vazgeç', value: null }, { text: 'Ekle', kind: 'primary', onClick: async () => {
       const nm = name.value.trim(); if (!nm) { U.toast('Sütuna bir ad verin'); name.focus(); return false; }
+      // pencere açıkken tablo değişmiş olabilir (geri al, başka pencere): sütun yeri Ekle anındaki tablodan
+      T = this.table(si); const nextC = T.cols.length ? Math.max(...T.cols.map(c => c.c)) + 1 : 0;
       const ok = await this.previewed('Yeni sütun: “' + nm + '” (' + X.colName(nextC) + ')', () => {
       const wb = this.wb;
       wb.begin(); const hr = T.hr >= 0 ? T.hr : 0;
@@ -2033,6 +2046,7 @@ class Modern {
       if (!ok) return false;
       U.toast('✓ “' + nm + '” sütunu eklendi'); return true;
     }, value: 1 }] });
+    this._colDlg = dl;
     setTimeout(() => !isMobile() && name.focus(), 60);
   }
   filterDialog(T, col) {
@@ -2396,7 +2410,7 @@ class Modern {
       });
       if (!ok) return false;
       this.view = 'list'; LS.set('m.view', 'list'); this.msel = null; this.render();
-      if (!heads.length) setTimeout(() => this.addColumn(this.T), 80);
+      if (!heads.length) setTimeout(() => { if (!U.topDialog()) this.addColumn(this.table()); }, 80);
       return true;
     };
     const d = U.dialog({ title: icon('plus') + ' Yeni sayfa', body, buttons: [{ text: 'Vazgeç', value: null }, { text: 'Oluştur', kind: 'primary', onClick: submit, value: 1 }] });
@@ -2479,7 +2493,7 @@ class Modern {
   }
 
   // ---------- dosya ----------
-  newDoc() { this.saveLocal(); const wb = new M.Workbook(); wb.name = 'Yeni Çalışma'; wb.sheets[0].name = 'Tablo 1'; this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.attach(wb); this.saveLocal(); setTimeout(() => this.addColumn(this.T), 120); }
+  newDoc() { this.saveLocal(); const wb = new M.Workbook(); wb.name = 'Yeni Çalışma'; wb.sheets[0].name = 'Tablo 1'; this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.attach(wb); this.saveLocal(); setTimeout(() => { if (!U.topDialog()) this.addColumn(this.table()); }, 120); }
   async openFromUrl(u) {
     const busy = this.busy('Açılıyor…');
     try { const blob = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', u); x.responseType = 'blob'; x.onload = () => (x.status === 0 || x.status === 200) ? res(x.response) : rej(new Error(x.status)); x.onerror = () => rej(new Error('okunamadı')); x.send(); }); const name = decodeURIComponent(u.split(/[\\/]/).pop()); const wb = await IO.open(new File([blob], name)); this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.attach(wb); this.saveLocal(); U.toast('✓ ' + name + ' açıldı'); }
@@ -2656,8 +2670,10 @@ class Modern {
         h('button', { class: 'ic m-recdel', html: icon('trash'), title: 'Çalışmayı sil', 'aria-label': 'Çalışmayı sil', onclick: async () => {
           if (!await U.confirm('“' + (doc.name || 'Çalışma') + '” çalışması bu cihazdan tamamen silinsin mi? Bu geri alınamaz. (Daha önce Excel olarak kaydettiğiniz dosyalar silinmez.)', 'Çalışmayı sil', 'Sil')) return;
           try { await DB.del(doc.id); } catch (e) { }
-          row.remove(); U.toast('✓ Silindi');
-          if (cur) { const wb = new M.Workbook(); wb.name = 'Yeni Çalışma'; wb.sheets[0].name = 'Tablo 1'; this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.attach(wb); this.saveLocal(); }
+          row.remove(); U.toast(cur ? '✓ Silindi · yerine boş bir çalışma açıldı' : '✓ Silindi');
+          // açık çalışma silinince yerine açılan boş çalışma, içine bir şey yazılana kadar kaydedilmez: yoksa listede
+          // hemen aynı adla ("Yeni Çalışma (açık)") yeniden görünüp silinmemiş sanılıyordu
+          if (cur) { const wb = new M.Workbook(); wb.name = 'Yeni Çalışma'; wb.sheets[0].name = 'Tablo 1'; this.docId = this.newId(); LS.set('cur', this.docId); this.vs = {}; this.attach(wb); this._blankId = this.docId; }
         } }));
       body.append(row);
     });
@@ -2668,6 +2684,7 @@ class Modern {
   scheduleSave() { let n = 0; for (const s of this.wb.sheets) n += s.cells.size; clearTimeout(this._saveT); this._saveT = setTimeout(() => this.saveLocal(), n > 20000 ? 4000 : n > 5000 ? 2000 : 1000); }
   async saveLocal() {
     clearTimeout(this._saveT); if (!this.docId) return false;
+    if (this._blankId === this.docId && !this.wb.undoS.length) return false;   // dokunulmamış boş yedek çalışma (bkz. recent)
     try { await DB.put({ id: this.docId, name: this.wb.name || 'Çalışma', updated: Date.now(), data: this.wb.toJSON(), format: this.wb.format || 'xlsx' }); LS.set('cur', this.docId); return true; }
     catch (e) { return false; }
   }

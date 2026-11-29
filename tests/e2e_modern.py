@@ -1286,6 +1286,145 @@ def t_duzelt_m(B, base):
         P.close()
 
 
+DLG_TITLES = "[...document.querySelectorAll('.dlg-back.show .dlg-title')].map(x => x.textContent.trim())"
+HEAD_BADGES = "[...document.querySelectorAll('.m-t thead th[data-col]')].map(x => [x.querySelector('.m-badge').textContent, x.querySelector('.m-th-t').textContent])"
+
+
+def _col_dialog(P, name, kind=None, submit='click'):
+    """Açık "Sütun ekle" penceresine ad + tür yazar, Ekle'ye basar, ön izlemeyi onaylar."""
+    d = P.pg.locator('.dlg-back.show').last
+    d.locator('input.inp').first.fill(name)
+    if kind:
+        d.locator(f'.seg[data-k={kind}]').click()
+    if submit == 'enter':
+        d.locator('input.inp').first.press('Enter')
+    else:
+        d.locator('.dlg-foot .btn.primary').click()
+    ok_ = P.has_preview()
+    if ok_:
+        P.accept()
+    return ok_
+
+
+def _new_doc(P):
+    P.pg.locator('.m-act', has_text='Yeni çalışma').first.click()
+
+
+@test
+def t_kesif_yeni_calisma(B, base):
+    """Keşif testi (TestSprite): boş çalışmada her türde sütun (başlık simgesi), kendiliğinden açılan pencereyle çakışma,
+    çift Enter / çift tık tek ön izleme, kayıt formunda Enter, "%18", hızlı ardışık yazma."""
+    P = Page(B, base, name='keşif yeni çalışma')
+    pg = P.pg
+    try:
+        # 1) Yeni çalışma: "Sütun ekle" kendiliğinden açılır; hemen boş durumdaki "Sütun ekle"ye basılırsa İKİNCİ pencere açılmaz
+        _new_doc(P); pg.wait_for_timeout(20)
+        pg.locator('.m-empty .btn.primary').click(timeout=3000); pg.wait_for_timeout(400)
+        eq('yeni çalışma + hızlı "Sütun ekle": tek pencere', P.js(DLG_TITLES), ['Sütun ekle'])
+        # 2) beş tür: boş sütunun başlık simgesi seçilen türü gösterir (Sayı = #, önce Aa çıkıyordu)
+        kinds = [('Ürün', 'text', 'Aa'), ('Adet', 'num', '#'), ('Fiyat', 'money', '₺'), ('Oran', 'pct', '%'), ('Tarih', 'date', '◷')]
+        for i, (nm, k, _) in enumerate(kinds):
+            if i:
+                pg.locator('.m-actions .btn', has_text='Sütun').first.click(); pg.wait_for_timeout(150)
+            _col_dialog(P, nm, k, submit='enter' if i % 2 else 'click')
+        eq('boş sütunların başlık simgeleri (Aa # ₺ % ◷)', P.js(HEAD_BADGES), [[b, nm] for nm, _, b in kinds])
+        eq('sütunlar A–E sırayla, üst üste yazılmadı', P.grid(P.active())[0], [nm for nm, _, _ in kinds])
+        # 3) çift Enter ve çift tık: tek ön izleme, tek sütun
+        pg.locator('.m-actions .btn', has_text='Sütun').first.click(); pg.wait_for_timeout(150)
+        d = pg.locator('.dlg-back.show').last; d.locator('input.inp').first.fill('Not')
+        pg.keyboard.press('Enter'); pg.keyboard.press('Enter'); pg.wait_for_timeout(500)
+        n = P.js("document.querySelectorAll('.dlg.xp-prevdlg').length")
+        ok('çift Enter: en çok bir ön izleme (ikinci Enter ya onaylar ya yok sayılır)', n <= 1, n)
+        if n:
+            P.accept()
+        pg.locator('.m-actions .btn', has_text='Sütun').first.click(); pg.wait_for_timeout(150)
+        d = pg.locator('.dlg-back.show').last; d.locator('input.inp').first.fill('Kod')
+        d.locator('.dlg-foot .btn.primary').dblclick(); pg.wait_for_timeout(500)
+        eq('çift tık Ekle: ön izleme açık kalır (ikinci tık perdeye düşüp kapatmaz)', P.js("document.querySelectorAll('.dlg.xp-prevdlg').length"), 1)
+        P.accept()
+        eq('çift Enter / çift tık: birer sütun', P.grid(P.active())[0], ['Ürün', 'Adet', 'Fiyat', 'Oran', 'Tarih', 'Not', 'Kod'])
+        P.close_dialogs()
+        # 4) kayıt formu: son alanda Enter = Ekle; "%18" yüzde sayı olur (formun örneği de böyle yazar)
+        pg.click('.m-addrow'); pg.wait_for_timeout(200)
+        ins = pg.locator('.dlg-back.show').last.locator('.m-form input.inp')
+        for i, v in enumerate(['Kalem', '10', '12,5', '%18', '30.10.2026', 'a', 'K1']):
+            ins.nth(i).fill(v)
+        ins.nth(6).press('Enter')
+        ok('kayıt formunda Enter: ön izleme', P.has_preview()); P.accept()
+        eq('kayıt eklendi', P.grid(P.active())[1][:5], ['Kalem', '10', '12,50 ₺', '18%', '30.10.2026'])
+        eq('"%18" sayı (0,18) olarak saklanır', P.val('D2'), 0.18)
+        # 5) hızlı ardışık yazma: Enter'dan hemen sonra yazılan ilk tuş kaybolmaz
+        pg.click('.m-addrow'); pg.wait_for_timeout(200)
+        ins = pg.locator('.dlg-back.show').last.locator('.m-form input.inp'); ins.nth(0).fill('Silgi'); ins.nth(0).press('Enter'); P.has_preview(); P.accept()
+        P.click_cell('B2')
+        pg.keyboard.type('7'); pg.keyboard.press('Enter'); pg.keyboard.type('8'); pg.keyboard.press('Enter')
+        P.click_cell('F2')
+        pg.keyboard.type('Ali'); pg.keyboard.press('Enter'); pg.keyboard.type('Veli'); pg.keyboard.press('Enter')
+        pg.wait_for_timeout(300)
+        eq('hızlı yazış: Adet 7, 8', [P.val('B2'), P.val('B3')], [7, 8])
+        eq('hızlı yazış: Not Ali, Veli (ilk harf kaybolmaz)', [P.val('F2'), P.val('F3')], ['Ali', 'Veli'])
+        # sütunda kullanılmış değer önerisi: Enter değeri alır ve girişi bitirir (sonraki yazılan aynı hücreye eklenmez)
+        P.click_cell('A3'); pg.keyboard.press('Delete'); pg.wait_for_timeout(200)
+        P.click_cell('A3'); pg.keyboard.type('Kal'); pg.wait_for_timeout(250); pg.keyboard.press('Enter'); pg.keyboard.type('X'); pg.keyboard.press('Escape')
+        pg.wait_for_timeout(300)
+        eq('değer önerisi + Enter: tek adımda yazılır', P.val('A3'), 'Kalem')
+        ok('konsolda hata yok (keşif yeni çalışma)', not P.errors, P.errors)
+    finally:
+        P.close()
+
+
+@test
+def t_kesif_yapistir_sil(B, base):
+    """Keşif testi: formül sütununu yeni boş sütuna yapıştır = aynı sayılar (kaynakta 0 olan da), "Formül olarak yapıştır";
+    açık çalışmayı sil → Son çalışmalar'da yeniden görünmez; açılır menüler Esc ile kapanır."""
+    P = Page(B, base, name='keşif yapıştır/sil')
+    pg = P.pg
+    try:
+        src = [P.val(f'F{r}') for r in range(2, 16)]
+        ok('örnekte kaynakta 0 olan bir Tutar var', 0 in src, src)
+        pg.locator('.m-actions .btn', has_text='Sütun').first.click(); pg.wait_for_timeout(150)
+        _col_dialog(P, 'Kopya', 'num')
+        L = P.js("XF.colName(app.T.cols[app.T.cols.length - 1].c)")
+        P.click_cell('F2'); P.click_cell('F15', mods=['Shift'])
+        pg.keyboard.press('Control+c'); pg.wait_for_timeout(250)
+        P.click_cell(L + '2'); pg.keyboard.press('Control+v'); pg.wait_for_timeout(500)
+        eq('yapıştırılan sütun kaynakla aynı sayılar (0 → 0, #DEĞER! değil)', [P.val(f'{L}{r}') for r in range(2, 16)], src)
+        ok('"Formül olarak yapıştır" düğmesi', P.js("!!document.querySelector('#toast.show .toast-act')"))
+        pg.click('#toast.show .toast-act'); pg.wait_for_timeout(300)
+        eq('düğme: formüller kayarak gelir', P.fml(L + '2'), 'M2*N2')
+        pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+        eq('geri al: yeniden değerler', [P.fml(L + '2'), P.val(L + '2')], [None, src[0]])
+        pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+        eq('geri al: yapıştırma tamamen gider', P.val(L + '2'), None)
+        # açılır menüler Esc ile kapanır
+        for sel in ('.m-export', '.m-tmore'):
+            pg.click(sel); pg.wait_for_timeout(200)
+            n0 = P.js("document.querySelectorAll('body > .pop').length")
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
+            eq(f'{sel} menüsü Esc ile kapanır', (n0, P.js("document.querySelectorAll('body > .pop').length")), (1, 0))
+        # açık çalışmayı sil: yerine açılan boş çalışma listede aynı adla hemen yeniden görünmez
+        def recent():
+            pg.locator('.m-act', has_text='Son çalışmalar').first.click(); pg.wait_for_selector('.m-recent', timeout=5000); pg.wait_for_timeout(200)
+            return P.js("[...document.querySelectorAll('.m-recrow b')].map(x => x.textContent)")
+        _new_doc(P); pg.wait_for_selector('.dlg-back.show .dlg-title:has-text("Sütun ekle")')
+        _col_dialog(P, 'Ad'); pg.wait_for_timeout(300)
+        eq('Son çalışmalar: yeni + örnek', sorted(recent()), ['Yeni Çalışma (açık)', 'Örnek Satış'])
+        pg.locator('.m-recrow', has_text='(açık)').locator('.m-recdel').click(); pg.wait_for_timeout(200)
+        pg.locator('.dlg-back.show').last.locator('.dlg-foot .btn.primary').click(); pg.wait_for_timeout(400)
+        P.close_dialogs(); pg.wait_for_timeout(250)
+        eq('silinen çalışma artık listelenmez', recent(), ['Örnek Satış'])
+        P.close_dialogs(); pg.wait_for_timeout(250)
+        eq('yerine boş çalışma açık', (P.js('app.wb.name'), P.js('app.wb.sheets[0].cells.size')), ('Yeni Çalışma', 0))
+        # boş çalışmaya yazılınca kaydedilir ve listede görünür
+        pg.locator('.m-empty .btn.primary').click(); pg.wait_for_timeout(200); _col_dialog(P, 'Ad'); pg.wait_for_timeout(300)
+        P.js('app.saveLocal()'); pg.wait_for_timeout(200)
+        eq('yazılınca kaydedilir', sorted(recent()), ['Yeni Çalışma (açık)', 'Örnek Satış'])
+        P.close_dialogs()
+        ok('konsolda hata yok (keşif yapıştır/sil)', not P.errors, P.errors)
+    finally:
+        P.close()
+
+
 def main():
     srv = start_server()
     base = f'http://127.0.0.1:{srv.server_address[1]}'

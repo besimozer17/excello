@@ -119,12 +119,17 @@ function dialog(opts) {
   let foot = null;
   if (opts.buttons && opts.buttons.length) {
     foot = h('div', { class: 'dlg-foot' });
-    for (const b of opts.buttons) foot.append(h('button', { class: 'btn ' + (b.kind || ''), text: b.text, onclick: async () => { if (b.onClick) { const r = await b.onClick(api); if (r === false) return; } if (b.value !== undefined) close(b.value); } }));
+    // onClick sürerken (ön izleme penceresi açıkken) aynı düğmeye ikinci basış / ikinci Enter yok sayılır:
+    // yoksa çift tık ya da hızlı çift Enter iki ön izleme açıp işi iki kez yapıyordu
+    let busy = 0;
+    for (const b of opts.buttons) foot.append(h('button', { class: 'btn ' + (b.kind || ''), text: b.text, onclick: async () => { if (b.onClick) { if (busy) return; busy = 1; let r; try { r = await b.onClick(api); } finally { busy = 0; } if (r === false) return; } if (b.value !== undefined) close(b.value); } }));
     box.append(foot);
   }
   back.append(box); document.body.append(back);
   requestAnimationFrame(() => back.classList.add('show'));
-  back.addEventListener('mousedown', e => { if (e.target === back) close(null); });
+  // açılır açılmaz gelen tık (önceki penceredeki düğmeye çift tıkın ikincisi) perdeye düşüp pencereyi kapatmasın
+  const born = Date.now();
+  back.addEventListener('mousedown', e => { if (e.target === back && Date.now() - born > 400) close(null); });
   let resolve; const p = new Promise(r => resolve = r);
   function close(v) { if (!back.isConnected) return; back.classList.remove('show'); setTimeout(() => back.remove(), 160); stack.splice(stack.indexOf(api), 1); if (opts.onClose) opts.onClose(v); resolve(v); }
   const api = { el: box, body, back, foot, close, promise: p, hide(b) { back.classList.toggle('hidden', b); } };
@@ -138,7 +143,7 @@ function prompt(title, value, label) {
   const inp = h('input', { class: 'inp', value: value || '' });
   const d = dialog({ title, body: h('div', null, label ? h('label', { class: 'lbl', text: label }) : null, inp), buttons: [{ text: 'Vazgeç', value: null }, { text: 'Tamam', kind: 'primary', onClick: () => { d.close(inp.value); return false; } }] });
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') d.close(inp.value); });
-  setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  setTimeout(() => { if (document.activeElement !== inp) { inp.focus(); inp.select(); } }, 50);   // kullanıcı bu arada yazmaya başladıysa (klasik: tuş kutuya yönlendirilir) yazdığını seçip ezme
   return d.promise;
 }
 
@@ -163,7 +168,8 @@ function floatPlace(box, a, o) {
   if (Math.max(down, up) < 72) { down = vh - M - bot; up = top - M; loA = M; }
   const need = Math.min(maxH, o.need || box.scrollHeight || maxH);
   // 29.11.2026 isteği: liste HER ZAMAN yukarı açılır (tabloyu örtmesin); yukarıda 96 pikselden az yer varsa ve aşağısı daha genişse aşağı
-  const goUp = up >= Math.min(need, 96) || up >= down;
+  // hücre içi düzenleyicide (o.below) liste AŞAĞI açılır (Excel gibi): üstte okunan hücreleri ve başlığı örtmez; aşağıda yer yoksa yukarı
+  const goUp = o.below ? !(down >= Math.min(need, 96) || down >= up) : (up >= Math.min(need, 96) || up >= down);
   box.style.maxHeight = Math.max(40, Math.min(maxH, goUp ? up : down)) + 'px';
   box.style.maxWidth = (vw - 2 * M) + 'px';
   // yükseklik kısılınca kaydırma çubuğu genişliği değiştirebilir: son ölçüyle sağ kenardan taşmasın (390 px)
@@ -189,6 +195,9 @@ function popover(anchor, content, opts) {
   if (y + ph > vh - 8) y = Math.max(8, r.top - ph - 6);
   pop.style.left = x + 'px'; pop.style.top = y + 'px';
   setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+  // Esc açılır menüyü kapatır (alttaki pencereyi / seçimi değil); menü kapanınca dinleyici kalkar
+  const onEsc = e => { if (!pop.isConnected || openPop !== pop) { document.removeEventListener('keydown', onEsc, true); return; } if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); document.removeEventListener('keydown', onEsc, true); closePop(); } };
+  document.addEventListener('keydown', onEsc, true);
   function outside(e) { if (!pop.contains(e.target)) { document.removeEventListener('pointerdown', outside, true); if (openPop === pop) closePop(); } }
   return pop;
 }
@@ -447,7 +456,7 @@ function formulaAutocomplete(input, wbArg, getTarget, opts) {
     if (!shown) return;
     const r = input.getBoundingClientRect();
     box.style.width = Math.min(480, innerWidth - 16) + 'px';
-    floatPlace(box, r, { maxH: 440, need: 200 });   // açık blok şeridini örtmez
+    floatPlace(box, r, { maxH: 440, need: 200, below: !!(opts && opts.below) });   // açık blok şeridini örtmez
   };
   addEventListener('xbplace', () => { if (shown) place(); });
   const scrollActive = () => { const el = box.querySelector('.fxac-i.on'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); };
@@ -513,6 +522,9 @@ function formulaAutocomplete(input, wbArg, getTarget, opts) {
     const mods = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mods) { e.preventDefault(); e.stopImmediatePropagation(); setActive((active + (e.key === 'ArrowDown' ? 1 : n - 1)) % n, true); return; }
     if ((e.key === 'PageDown' || e.key === 'PageUp') && !mods) { e.preventDefault(); e.stopImmediatePropagation(); setActive(Math.max(0, Math.min(n - 1, active + (e.key === 'PageDown' ? 8 : -8))), true); return; }
+    // sütunda kullanılmış değer önerisi (Excel'in Otomatik Tamamlaması gibi): Enter / Tab değeri alır VE girişi bitirir
+    // (tuş alanın kendi işleyicisine geçer). Önce yalnız seçiyordu; hızlı yazan kullanıcının sonraki yazdığı aynı hücreye ekleniyordu.
+    if ((e.key === 'Tab' || e.key === 'Enter') && !mods && res.items[active] && res.items[active].kind === 'val') { choose(res.items[active]); dismissed = true; hide(); return; }
     if ((e.key === 'Tab' && !mods) || (e.key === 'Enter' && !mods && (moved || res.strong))) { e.preventDefault(); e.stopImmediatePropagation(); choose(res.items[active]); return; }
     if (e.key === 'Enter' || e.key === 'Tab') hide();
   }, true);

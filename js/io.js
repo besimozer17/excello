@@ -517,6 +517,8 @@ function parseInput(text) {
   const u = tt.toLocaleUpperCase('tr-TR');
   if (u === 'DOĞRU' || u === 'TRUE') return { v: true };
   if (u === 'YANLIŞ' || u === 'FALSE') return { v: false };
+  // Türkçe yazımla önde yüzde işareti: "%18" = 18% (kayıt formundaki örnek de böyle yazar); yoksa metin kalıyordu
+  if (/^%\s*[-+]?\d/.test(tt)) { const p = X.parseNumLoose(tt.replace(/^%\s*/, '') + '%'); if (p != null) return { v: p, nf: /[.,]\d/.test(tt) ? '0.00%' : '0%' }; }
   const n = X.parseNumLoose(tt);
   if (n != null) {
     let nf = null;

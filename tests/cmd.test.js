@@ -1576,6 +1576,17 @@ test('it / bunu: önceki adımın yazdığı hücreler; ilk adımda / hücresiz 
   ok(XCMD.isCommand('get C2:C4 to K1 then it color yellow', hd()), 'isCommand');
 });
 
+test('canlı kural serbest yazım: rule [live] if KOŞUL [HEDEF] color … · rule HEDEF color … if / when KOŞUL', async () => {
+  const cfOf = async c => { const wb = hd(); await mustOk(wb, c); return wb.sheets[0].cf.map(x => ({ r: x.range, t: x.type, f: x.formula, s: x.s || x.style })); };
+  const self = await cfOf('rule Fiyat > 10 color green'), other = await cfOf('rule Fiyat > 10 color green Ad'), two = await cfOf('rule Fiyat > 10 color green Ad, Adet');
+  ok(other.length === 1 && other[0].r.c1 === 0 && other[0].t === 'formula', 'hedef Ad sütunu');
+  for (const c of ['rule live if C > 10 Fiyat color green', 'rule if Fiyat > 10 color green', 'rule eğer Fiyat > 10 renk yeşil', 'live rule if Fiyat > 10 color green']) eq(await cfOf(c), self, c);
+  for (const c of ['rule live if Fiyat > 10 Ad color green', 'rule Fiyat > 10 Ad color green', 'rule Ad color green if Fiyat > 10', 'rule Ad color green when Fiyat > 10 live', 'rule color green Ad if Fiyat > 10']) eq(await cfOf(c), other, c);
+  for (const c of ['rule if Fiyat > 10 Ad, Adet color green', 'rule Ad, Adet color green if Fiyat > 10']) eq(await cfOf(c), two, c);
+  eq((await cfOf('rule Fiyat > Adet color green'))[0].f, (await cfOf('rule if Fiyat > Adet color green'))[0].f, 'iki sütun karşılaştırması hedef sayılmaz');
+  const wb = hd(); const r = await run(wb, 'rule if color green'); ok(!r.ok, 'koşulsuz if hata vermeli');
+});
+
 test('canlı kural: rule · live · rules · del rule; veri değişince renk değişir; türler ve hatalar', async () => {
   let wb = hd(); await mustOk(wb, 'rule Fiyat > 10 color red'); const cf = wb.sheets[0].cf;
   eq(cf.length, 1); eq([cf[0].range.c1, cf[0].range.r1, cf[0].range.r2], [2, 1, 5], 'Fiyat veri alanı'); ok(cf[0].live && cf[0].src, 'kaynak metni saklanır');

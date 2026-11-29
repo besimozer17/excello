@@ -1378,6 +1378,9 @@ function classify(text, wb, enter) {
   if (!isC) { try { isC = !!(XC().typoLine && XC().typoLine(t, wb)); } catch (e) { isC = false; } }
   // Enter'da: düzeltme motoru komuta çevirebiliyorsa (list Fiat → list Fiyat) yine komut: hücreye metin yazılmaz, hata + öneri çıkar
   if (!isC && enter && G.XFIX && G.XFIX.quickFix) { try { isC = !!G.XFIX.quickFix(t, wb); } catch (e) { isC = false; } }
+  // komut sözcüğüyle başlayıp karşılaştırma (> < == !=) içeren ama motorun anlamadığı satır da komuttur: Enter'da hücreye metin
+  // olarak YAZILMAZ, hata kutusu + düzeltme önerisi çıkar (29.11.2026: «rule live if F > 2000 …» hücrede yazı olarak kalıyordu)
+  if (!isC && enter && cmdStart(t) && /\s/.test(t.trim()) && /[<>]|[=!]=/.test(t)) isC = true;
   return isC ? 'command' : 'value';
 }
 const BADGE = { formula: ['Formül', 'f'], command: ['Komut', 'c'], value: ['Değer', 'v'], def: ['def', 'd'] };
@@ -1439,13 +1442,15 @@ function attachBar(input, host, opts) {
   if (opts.badgeParent) opts.badgeParent.append(badge); else input.insertAdjacentElement('afterend', badge);
   const hint = h('div', { class: 'xp-hint' }); document.body.append(hint);
   const ac = h('div', { class: 'xp-ac', role: 'listbox' }); document.body.append(ac);
-  let items = [], act = 0, hIdx = -1, draft = '', T = 0, moved = false, quiet = false;
+  let items = [], act = 0, hIdx = -1, draft = '', T = 0, moved = false, quiet = false, hintUp = false;
   floating.push(() => { clearTimeout(T); closeAc(); hint.classList.remove('show'); });
   const place = el => {
     const r = input.getBoundingClientRect(); const off = el === ac && hint.classList.contains('show') ? hint.offsetHeight + 4 : 0;
     el.style.minWidth = Math.min(r.width, 520, innerWidth - 12) + 'px';
     // öneri listesi açık blok şeridini örtmez (şerit alttaysa yukarı açılır); ipucu kutusu şerit açıkken zaten gizli
-    if (el === ac && U.floatPlace) { U.floatPlace(ac, { left: r.left, top: r.top, bottom: r.bottom + off }); return; }
+    if (el === ac && U.floatPlace) { U.floatPlace(ac, { left: r.left, top: r.top - (hintUp ? off : 0), bottom: r.bottom + (hintUp ? 0 : off) }); return; }
+    // ipucu kutusu girdinin ÜSTÜNE açılır (yer varsa): alttaki tablo başlığını (sütun adlarını) örtmez
+    if (el === hint) { const hh = hint.offsetHeight || 0; hintUp = hh > 0 && r.top - hh - 6 >= 4; el.style.left = Math.max(6, Math.min(r.left, innerWidth - 300)) + 'px'; el.style.top = (hintUp ? r.top - hh - 4 : r.bottom + 4) + 'px'; return; }
     el.style.left = Math.max(6, Math.min(r.left, innerWidth - 300)) + 'px'; el.style.top = (r.bottom + 4 + off) + 'px';
   };
   const closeAc = () => { items = []; ac.classList.remove('show'); };
@@ -1479,7 +1484,7 @@ function attachBar(input, host, opts) {
         hint.append(h('div', { class: 'xp-hint-code', text: t }));
         if (p.ok) hint.append(h('small', { class: 'xp-hint-ok', text: '↵ Enter: ' + p.letter + (p.header ? ' (' + p.header + ')' : '') + (p.newHeader ? ' yeni' : '') + ' sütununda ' + p.cells.length + ' satıra yazılır' + (p.overwrite ? ' · ' + p.overwrite + ' dolu hücrenin üzerine' : '') + (p.skipped ? ' · ' + p.skipped + ' satır atlanır' : '') }));
         else hint.append(h('small', { class: 'xp-hint-bad', text: p.error }));
-        if (!blocked) { place(hint); hint.classList.add('show'); }
+        if (!blocked) { hint.classList.add('show'); place(hint); }
         return;
       }
     }
@@ -1496,7 +1501,7 @@ function attachBar(input, host, opts) {
       } catch (e) { /* ipucu isteğe bağlı */ }
       if (k === 'command') hint.append(h('small', { class: 'xp-hint-ok', text: '↵ Enter: komut olarak çalışır (hücreye yazılmaz)' }));
       else hint.append(h('small', { class: 'xp-hint-bad', text: (r.errors[0] ? r.errors[0].msg + ' — ' : 'Komut tanınmadı (sütun / sayfa adı yanlış olabilir) — ') + 'Enter hücreye metin yazar' }));
-      if (!blocked) { place(hint); hint.classList.add('show'); }
+      if (!blocked) { hint.classList.add('show'); place(hint); }
     } else hint.classList.remove('show');
   };
   const sched = () => { clearTimeout(T); T = setTimeout(update, 140); };

@@ -3295,6 +3295,23 @@ function parseRule(src) {
   }
   if (!RULE_W.has(f0)) return null;
   const R = { kind: 'rule', word: tk[0].v, src: src.trim(), sheet: null, sheets: null, inRange: null, rows: null, as: null, style: null, row: false, apply: null, pred: null, target: null };
+  // serbest yazım: rule [live] if KOŞUL [HEDEF] color … · rule HEDEF color … if | when KOŞUL  →  rule KOŞUL [HEDEF] color …
+  {
+    const COND_W = new Set(['if', 'when', 'eger', 'olunca']);
+    const isC = t => !!t && t.t === 'id' && COND_W.has(fold(t.v));
+    const styW = t => !!t && t.t === 'id' && (kwOf(t) === 'color' || STYLE_TEXT_W.has(fold(t.v)) || STYLE_BOLD_W.has(fold(t.v)));
+    const tailW = t => !!t && t.t === 'id' && (LIVE_W.has(fold(t.v)) || ROW_MOD_W.has(fold(t.v)) || FROM_W.has(fold(t.v)) || VAL_IN.has(fold(t.v)) || ['rows', 'satirlar', 'as', 'olarak'].includes(fold(t.v)));
+    let p = 1; while (tk[p] && tk[p].t === 'id' && LIVE_W.has(fold(tk[p].v))) p++;
+    if (isC(tk[p]) && tk[p + 1]) tk.splice(p, 1);
+    else {
+      const q = tk.findIndex((t, i) => i > 1 && isC(t));
+      if (q > 0 && tk.slice(1, q).some(styW)) {
+        let e = q + 1; while (e < tk.length && !tailW(tk[e]) && !styW(tk[e])) e++;
+        const cond = tk.slice(q + 1, e);
+        if (cond.length) tk = [tk[0], ...cond, ...tk.slice(1, q), ...tk.slice(e)];
+      }
+    }
+  }
   // uyarlama parçaları: in Sayfa2, Sayfa3 · in Sayfa3!D2:D50 · rows 2:50 · as Tutar (hedef sayfada sütunun adı)
   const MOD_W = new Set(['rows', 'satirlar', 'as', 'olarak']);
   const isModW = t => !!t && t.t === 'id' && (MOD_W.has(fold(t.v)) || kwOf(t) === 'color' || STYLE_TEXT_W.has(fold(t.v)) || STYLE_BOLD_W.has(fold(t.v)) || ROW_MOD_W.has(fold(t.v)) || LIVE_W.has(fold(t.v)) || FROM_W.has(fold(t.v)) || VAL_IN.has(fold(t.v)));
@@ -3363,6 +3380,20 @@ function parseRule(src) {
       continue;
     }
     E('`' + (t.raw || t.v) + '` anlaşılmadı (kuralın sonunda: color <renk> · text <renk> · bold · row · cells)', t); break;
+  }
+  // koşuldan hemen sonra yazılan hedef sütunlar: F > 2000 Tutar · Durum == "Aktif" Ürün, Adet  →  renk o sütunlara
+  {
+    const CMP = new Set(['>', '<', '>=', '<=', '==', '!=', '=', '<>']), RESW = new Set(OPWORDS.map(fold).concat(Object.keys(TEXT_W), ['ile', 'true', 'false', 'dogru', 'yanlis']));
+    const ci = body.findIndex(t => t.t === 'op' && CMP.has(t.v)), free = t => (t.t === 'id' && !RESW.has(fold(t.v))) || t.t === 'bq';
+    let e = body.length, done = false; const items = [];
+    while (ci > 0 && e - 2 > ci) {
+      const t = body[e - 1], pv = body[e - 2];
+      if (!free(t)) break;
+      if (pv.t === 'op' && pv.v === ',') { items.unshift(t); e -= 2; continue; }
+      if (pv.t === 'num' || pv.t === 'str' || free(pv) || (pv.t === 'op' && pv.v === ')')) { items.unshift(t); e -= 1; done = true; }
+      break;
+    }
+    if (done) { body.length = e; R.apply = items.map(t => ({ v: t.v, s: t.s, e: t.e })).concat(R.apply || []); }
   }
   if (Object.keys(style).length) R.style = style;
   if (errs.length) return { R, errs };

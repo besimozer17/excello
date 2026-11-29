@@ -167,11 +167,12 @@ class Workbook {
   keepPastedValues(si, items) {
     const isErr = v => v && typeof v === 'object' && v.code != null;
     const blank = v => v == null || v === '' || v === 0 || isErr(v);
-    const todo = items.filter(x => { const cell = this.cell(si, x.r, x.c); return cell && cell.f != null && !blank(x.cv); });
+    // kaynak 0 / boş olsa da kayan formül burada HATA veriyorsa (ör. metin sütununa bakıyor) değer kalır: kaynakta 0 görünen hücre #DEĞER! olmasın
+    const todo = items.filter(x => { const cell = this.cell(si, x.r, x.c); return cell && cell.f != null && !isErr(x.cv); });
     if (!todo.length) return [];
     this.recalc();
     const out = [];
-    for (const x of todo) { const nv = this.value(si, x.r, x.c); if (blank(nv)) { out.push({ r: x.r, c: x.c, f: this.cell(si, x.r, x.c).f }); this.patchCell(si, x.r, x.c, { v: x.cv, f: null }); } }
+    for (const x of todo) { const nv = this.value(si, x.r, x.c); if (blank(x.cv) ? isErr(nv) : blank(nv)) { out.push({ r: x.r, c: x.c, f: this.cell(si, x.r, x.c).f }); this.patchCell(si, x.r, x.c, { v: x.cv == null ? null : x.cv, f: null }); } }
     return out;
   }
   begin() { if (!this.tx) this.tx = { cells: new Map(), sheets: new Map(), list: null, depth: 0 }; this.tx.depth++; }

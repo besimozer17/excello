@@ -497,6 +497,9 @@ function attach0(input, host, opts) {
   const onFocus = () => { S.dismissed = false; if (S.pinned && !S.open) open(); };
   const onBlur = () => setTimeout(() => { const a = document.activeElement; if (a === input || root.contains(a)) return; if (!S.pinned && S.open) close(); }, 160);
   input.addEventListener('input', onInput);
+  // klasik: hücrenin İÇİNE yazarken metin çubuğa yansır (olaysız) → ızgara 'cellsync' gönderir; düzenleme bitince 'celledit-end'
+  input.addEventListener('cellsync', onInput);
+  input.addEventListener('celledit-end', () => setTimeout(() => { const a = document.activeElement; if (S.open && !S.pinned && a !== input && !root.contains(a)) close(); }, 0));
   input.addEventListener('keydown', onKey, true);
   // Enter'ı pencere düzeyinde (yakalama) izle: uygulamanın kendi işleyicisi olayı durdursa da çalıştırma denemesi görülür
   const onRunKey = e => { if (e.target === input && e.key === 'Enter' && !e.isComposing && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && S.open && !defMode) afterRun(); };
@@ -586,8 +589,14 @@ function attach0(input, host, opts) {
     root.style.width = w + 'px';
     root.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + 'px';
     const below = vh - r.bottom - 12, above = r.top - 12;
-    if (below >= 260 || below >= above) { root.style.top = (r.bottom + 6) + 'px'; root.style.bottom = ''; root.style.maxHeight = Math.max(160, below) + 'px'; }
-    else { root.style.top = ''; root.style.bottom = (vh - r.top + 6) + 'px'; root.style.maxHeight = Math.max(160, above) + 'px'; }
+    // 29.11.2026: panel tablonun başlık satırını / üst satırlarını örtmez (sütun adları görünür kalır): girdi üstteyse ekranın ALTINA yaslanır,
+    // yüksekliği ekranın yarısını geçmez (içi kayar); hata şeridi (compact) ince olduğundan girdinin hemen altında kalır
+    const cap = S.compact ? Infinity : Math.max(260, Math.round(vh * 0.5));
+    if (below >= 260 || below >= above) {
+      const mh = Math.max(160, Math.min(below, cap)); root.style.maxHeight = mh + 'px';
+      if (S.compact || below <= cap) { root.style.top = (r.bottom + 6) + 'px'; root.style.bottom = ''; } else { root.style.top = ''; root.style.bottom = '8px'; }
+    }
+    else { root.style.top = ''; root.style.bottom = (vh - r.top + 6) + 'px'; root.style.maxHeight = Math.max(160, Math.min(above, cap)) + 'px'; }
     placed();
   }
   // açık öneri listeleri (komut / def / formül tamamlama) şeridin yerine göre kendini yeniden konumlasın: şeridi örtmesinler
@@ -1798,6 +1807,7 @@ function attach0(input, host, opts) {
         case 'graph': return `grafik eklenecek → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.anchor} (${GTN[r.type] || r.type}, ${r.series} seri, ${r.points} nokta${r.xy ? ', gerçek x-y' : ''})`;
         case 'pic': return `görsel eklenecek → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.anchor}` + (r.pending ? ' (çalıştırınca seçilecek)' : '');
         case 'lookup': return r.mode === 'column' ? `her satır için arama → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range} (${r.count} satır, canlı formül)` : `${r.cell} arama kutusu olacak → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range} (canlı formül)`;
+        case 'rule': { const ti = copy.sheetIndex(r.sheet), n = (r.cells || []).filter(x => { try { return !!copy.cfStyle(ti, x[0], x[1]); } catch (e) { return false; } }).length; return `canlı kural → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range}: şu an ${n} hücre boyanacak (veri değişince kendiliğinden güncellenir)`; }
         default: return `${r.count} satır uydu`;
       }
     });
@@ -1817,6 +1827,18 @@ function attach0(input, host, opts) {
       const kc = XF().parseAddr(last.cell); const cols = cs.slice(0, 6); if (kc && ti === si && rs.includes(kc.r) && !cols.includes(kc.c)) cols.unshift(kc.c);
       if (rs[0] > 0) { let hd = false; for (const c of cs) { const x = copy.cell(ti, rs[0] - 1, c); if (x && x.v != null && x.v !== '') hd = true; } if (hd) rs.unshift(rs[0] - 1); }
       out.grid = { wb: copy, si: ti, rows: rs, cols: cols.sort((a, b) => a - b), hl: new Set(last.cells.map(x => x[0] + ',' + x[1])), strike: false, title: (last.sheet || sname) + ' — canlı formül yazılacak hücreler', total: rs.length };
+      return;
+    }
+    if (last.kind === 'rule' && last.cells && last.cells.length) {
+      // canlı kural: şu an boyanacak hücrelerin satırları (kuralın rengiyle); hiçbiri uymuyorsa aralığın ilk satırları
+      const ti = copy.sheetIndex(last.sheet); const hit = last.cells.filter(x => { try { return !!copy.cfStyle(ti, x[0], x[1]); } catch (e) { return false; } });
+      const rs = [...new Set((hit.length ? hit : last.cells).map(x => x[0]))].sort((a, b) => a - b), rc = [...new Set(last.cells.map(x => x[1]))].sort((a, b) => a - b);
+      let Tr = null; try { Tr = XC().table(copy, ti); } catch (e) { }
+      const cols = []; const want = (Tr && Tr.cols.length ? [Tr.cols[0].index] : []).concat(ti === si ? refCols(copy, si, M) : [], rc);
+      for (const c of want) if (c != null && !cols.includes(c) && cols.length < 7) cols.push(c);
+      for (const c of rc) if (!cols.includes(c) && cols.length < 7) cols.push(c);
+      out.short = String(hit.length);
+      out.grid = { wb: copy, si: ti, rows: rs, cols: cols.sort((a, b) => a - b), hl: new Set(hit.map(x => x[0] + ',' + x[1])), cf: true, strike: false, title: (last.sheet || sname) + (hit.length ? ' — şu an boyanacak hücreler' : ' — şu an uyan hücre yok (kural yine de eklenir)'), total: rs.length };
       return;
     }
     // ızgara
@@ -1907,7 +1929,8 @@ function attach0(input, host, opts) {
     for (const r of g.rows.slice(0, 8)) {
       const tr = el('tr', { class: g.strike ? 'xb-strike' : '' }, el('th', { text: String(r + 1) }));
       for (const c of g.cols) {
-        const cell = g.wb.cell(g.si, r, c); const s = (cell && cell.s) || {};
+        const cell = g.wb.cell(g.si, r, c); let s = (cell && cell.s) || {};
+        if (g.cf) { try { const cs = g.wb.cfStyle(g.si, r, c); if (cs && typeof cs === 'object') s = Object.assign({}, s, cs); } catch (e) { } }
         let v = null; try { v = g.wb.value(g.si, r, c); } catch (e) { }
         const td = el('td', { text: cellText(g.wb, g.si, r, c), title: cell && cell.f ? '=' + cell.f : null });
         if (s.bg) { td.style.background = s.bg; td.style.color = s.fc || '#18181b'; } else if (s.fc) td.style.color = s.fc;

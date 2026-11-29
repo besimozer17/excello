@@ -13,9 +13,20 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="css/klasik.css?v=40">
-<link rel="stylesheet" href="css/panel.css?v=40">
-<link rel="stylesheet" href="css/blok.css?v=40">
+<link rel="stylesheet" href="css/klasik.css?v=41">
+<link rel="stylesheet" href="css/panel.css?v=41">
+<link rel="stylesheet" href="css/blok.css?v=41">
+<style>
+/* telefon (≤ 640 px): üst çubuktaki düğmeler (Formüller, Bilgi, Panel, Geri al, Yinele, Kaydet) ekranın dışında kalıp
+   erişilemiyordu (390 px'te 676 px genişlik, gövde overflow:hidden). Çubuk kendi içinde yatay kayar; ad kutusu daralır. */
+@media (max-width: 640px) {
+  .topbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .topbar::-webkit-scrollbar { display: none; }
+  .topbar > * { flex-shrink: 0; }
+  .topbar .spacer { flex: 1 0 0; }
+  #docName { width: 34vw; }
+}
+</style>
 </head>
 <body>
 <div id="app">
@@ -66,19 +77,19 @@
     <div id="stats" class="stats"></div>
   </footer>
 </div>
-<script src="js/formula.js?v=40"></script>
-<script src="js/model.js?v=40"></script>
-<script src="js/cmd.js?v=40"></script>
-<script src="js/duzelt.js?v=40"></script>
-<script src="js/ui.js?v=40"></script>
-<script src="js/chart.js?v=40"></script>
-<script src="js/io.js?v=40"></script>
-<script src="js/panel.js?v=40"></script>
-<script src="js/blok.js?v=40"></script>
-<script src="js/ai.js?v=40"></script>
-<script src="js/grid.js?v=40"></script>
-<script src="js/wizard.js?v=40"></script>
-<script src="js/app.js?v=40"></script>
+<script src="js/formula.js?v=41"></script>
+<script src="js/model.js?v=41"></script>
+<script src="js/cmd.js?v=41"></script>
+<script src="js/duzelt.js?v=41"></script>
+<script src="js/ui.js?v=41"></script>
+<script src="js/chart.js?v=41"></script>
+<script src="js/io.js?v=41"></script>
+<script src="js/panel.js?v=41"></script>
+<script src="js/blok.js?v=41"></script>
+<script src="js/ai.js?v=41"></script>
+<script src="js/grid.js?v=41"></script>
+<script src="js/wizard.js?v=41"></script>
+<script src="js/app.js?v=41"></script>
 <script>document.querySelectorAll('[data-icon]').forEach(function (e) { e.insertAdjacentHTML('afterbegin', UI.icon(e.dataset.icon)); });</script>
 </body>
 </html>

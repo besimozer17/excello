@@ -995,6 +995,24 @@ def t_first_to_sel(a):
     eq([a.f(1, 9), a.f(4, 9), a.f(8, 9)], ['H2*I2', 'H5*I5', 'H9*I9'], 'Formül olarak yapıştır:')
 
 
+@test('Hücreye yazılan kural komutu: rule live if F > 2000 Tutar color green → panel açılır (başlığı örtmez), ön izleme boyanacak hücreleri gösterir, Enter çalıştırır')
+def t_rule_in_cell(a):
+    n0 = a.ev('app.wb.sheet.cf.length')
+    a.cell(4, 9); a.pg.keyboard.type('rule live if F > 2000 Tutar color green', delay=8); a.pg.wait_for_timeout(1300)
+    ok(a.ev("!!document.querySelector('.xb-root.xb-float.xb-show')"), 'hücreye yazarken blok paneli açılmadı')
+    top = a.ev("document.querySelector('.xb-root.xb-float.xb-show').getBoundingClientRect().top"); hdr = a.xy(1, 0)[1]
+    ok(top > hdr + 40, 'panel başlık satırını / ilk satırları örtüyor: top=%s' % top)
+    a.pg.wait_for_function("document.querySelectorAll('.xb-root.xb-show .xb-pv-t tbody tr').length > 0", timeout=6000)
+    ok(a.ev("document.querySelectorAll('.xb-root.xb-show .xb-pv-t td.xb-chg').length") >= 5, 'ön izlemede boyanacak hücreler yok')
+    a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(700)
+    eq([a.ev('app.wb.sheet.cf.length'), a.val(4, 9)], [n0 + 1, None], 'kural eklenmeli, hücreye yazı düşmemeli:')
+    ok(not a.ev("!!document.querySelector('.xb-root.xb-float.xb-show')"), 'düzenleme bitince panel kapanmadı')
+    # anlaşılmayan ama komut gibi görünen satır hücreye yazı olarak düşmez
+    a.cell(6, 9); a.pg.keyboard.type('rule Tutar >> 2000 color green', delay=8); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(700)
+    eq(a.val(6, 9), None, 'hatalı komut hücreye yazılmamalı:')
+    a.pg.keyboard.press('Escape'); a.close_dialogs()
+
+
 @test('Serbest kopyala-yapıştır: hizasız parçalar, her parçaya, katına yineleme, başka sayfa')
 def t_free_paste(a):
     cv = lambda: (a.pg.keyboard.press('Control+v'), a.pg.wait_for_timeout(400))
@@ -1923,6 +1941,146 @@ def t_duzelt(a):
     ok(a.ev("!!document.querySelector('.xp-fixslot .xf-card')"), 'def öneri kartı yok')
     a.pg.click('.xp-fixslot .xf-fix'); a.pg.wait_for_timeout(300)
     ok(a.pg.input_value('.xp-ta').rstrip().endswith('def Yeni(Adet): return Adet * 2'), 'def düzeltilmedi: ' + a.pg.input_value('.xp-ta')[-50:])
+
+
+def _new_book(a, rows=None):
+    """Dosya › Yeni ile boş kitap; rows verilirse A1'den Tab / Enter ile (yeni kullanıcı gibi) yazılır."""
+    a.pg.click('#btnMenu'); a.pg.wait_for_timeout(250)
+    a.pg.locator('.ditem', has_text='Yeni').first.click(); a.pg.wait_for_timeout(400)
+    if rows:
+        a.cell(0, 0)
+        for row in rows:
+            for j, v in enumerate(row):
+                a.pg.keyboard.type(v, delay=3)
+                a.pg.keyboard.press('Tab' if j < len(row) - 1 else 'Enter')
+        a.pg.wait_for_timeout(200)
+
+
+_KESIF = [['Urun', 'Durum', 'Adet', 'Fiyat'], ['Defter', 'Aktif', '12', '45'], ['Kalem', 'Pasif', '40', '12,5'], ['Canta', 'Aktif', '3', '3650'],
+          ['Silgi', 'Aktif', '60', '6'], ['Kitap', 'Pasif', '5', '120']]
+
+
+@test('Yeni kitap: Tab ile satır yazıp Enter → başlanan sütunun altı; biçimli boş hücreye yazma (% · metin · tarih sütunu)')
+def t_kesif_tab_enter_nf(a):
+    _new_book(a, _KESIF)
+    eq([[a.val(r, c) for c in range(4)] for r in range(3)], [['Urun', 'Durum', 'Adet', 'Fiyat'], ['Defter', 'Aktif', 12, 45], ['Kalem', 'Pasif', 40, 12.5]], 'Tab/Enter tablosu:')
+    eq(a.ev('[app.sel.r, app.sel.c]'), [6, 0], 'son Enter sonrası seçim (A7):')
+    a.cell(8, 0); a.pg.keyboard.press('Tab'); a.pg.keyboard.press('ArrowDown'); a.pg.keyboard.press('Enter')
+    eq(a.ev('[app.sel.r, app.sel.c]'), [10, 1], 'ok tuşu Tab dönüşünü bitirmeli:')
+    a.pg.locator('#tabs .tab', has_text='Giriş').click()
+    a.cell(1, 6); a.pg.click('.panel.on [data-a="nfPct"]'); a.pg.keyboard.type('18'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(150)
+    eq(a.val(1, 6), 0.18, 'yüzde biçimli boş hücreye 18:')
+    a.cell(2, 6); a.pg.click('.panel.on [data-a="nfPct"]'); a.pg.keyboard.type('0,25'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(150)
+    eq(a.val(2, 6), 0.25, 'yüzde biçimli hücreye 0,25:')
+    a.cell(3, 6); a.pg.click('.panel.on [data-a="nf"]'); a.pg.wait_for_timeout(150); a.menu_click('Kısa tarih')
+    a.pg.keyboard.type('30.10.2026'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(150)
+    eq(a.disp(3, 6), '30.10.2026', 'tarih:')
+    a.cell(5, 6); a.pg.click('.panel.on [data-a="nf"]'); a.pg.wait_for_timeout(150); a.menu_click('Metin')
+    a.pg.keyboard.type('123'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(150)
+    eq(a.val(5, 6), '123', 'metin biçimli hücre (aynı sütunda tarih var):')
+    a.type_cell(7, 6, '45'); eq(a.val(7, 6), 45, 'tarihin altında başka satırda yalın sayı:')
+    a.type_cell(4, 6, '5'); ok(a.val(4, 6) is None and 'tam tarih' in a.toast_text(), 'tarihin hemen altına sayı uyarmalı')
+    a.pg.keyboard.press('Escape')
+
+
+@test('Kes-yapıştır: kesilen alana bakan formüller yeni yere bakar (aynı / başka sayfa), tek Ctrl+Z geri alır')
+def t_kesif_cut_refs(a):
+    _new_book(a, _KESIF)
+    a.type_cell(1, 4, '=C2*D2'); a.clear_toast()
+    a.cell(1, 4); a.shift_click(5, 4); a.pg.keyboard.press('Control+d'); a.pg.wait_for_timeout(200)
+    a.type_cell(6, 3, '=TOPLA(D2:D6)'); a.clear_toast()
+    a.type_cell(0, 6, '=E2+1'); a.clear_toast()
+    total = a.val(6, 3)
+    a.cell(1, 3); a.shift_click(5, 3); a.pg.keyboard.press('Control+x'); a.pg.wait_for_timeout(150)
+    a.cell(1, 9); a.pg.keyboard.press('Control+v'); a.pg.wait_for_timeout(400)
+    eq((a.f(1, 4), a.val(1, 4), a.f(6, 3), a.val(6, 3)), ('C2*J2', 540, 'SUM(J2:J6)', total), 'Fiyat J\'ye taşındı:')
+    a.pg.keyboard.press('Control+z'); a.pg.wait_for_timeout(300)
+    eq((a.f(1, 4), a.f(6, 3), a.val(1, 3), a.val(1, 9)), ('C2*D2', 'SUM(D2:D6)', 45, None), 'tek Ctrl+Z:')
+    a.cell(1, 4); a.pg.keyboard.press('Control+x'); a.pg.wait_for_timeout(150)
+    a.pg.click('#btnAddSheet'); a.pg.wait_for_timeout(300)
+    a.cell(0, 0); a.pg.keyboard.press('Control+v'); a.pg.wait_for_timeout(400)
+    eq((a.f(0, 0, 1), a.val(0, 0, 1)), ('Sayfa1!C2*Sayfa1!D2', 540), 'başka sayfaya taşınan formül kaynağına bakmalı:')
+    eq(a.f(0, 6, 0), 'Sayfa2!A1+1', 'taşınan hücreye bakan formül:')
+    a.pg.keyboard.press('Control+z'); a.pg.wait_for_timeout(300)
+    eq((a.f(1, 4, 0), a.f(0, 6, 0), a.f(0, 0, 1)), ('C2*D2', 'E2+1', None), 'başka sayfa kesme geri alındı:')
+
+
+@test('Sıralama alttaki toplam satırını yerinde bırakır; sütun genişliği sürükleme Ctrl+Z ile geri alınır')
+def t_kesif_sort_total_width(a):
+    _new_book(a, _KESIF)
+    a.type_cell(6, 3, '=TOPLA(D2:D6)'); a.clear_toast()
+    a.cell(2, 3); a.pg.locator('#tabs .tab', has_text='Veri').click(); a.pg.click('.panel.on [data-a="sortD"]'); a.pg.wait_for_timeout(200)
+    eq([a.val(r, 3) for r in range(1, 7)], [3650, 120, 45, 12.5, 6, 3833.5], 'Z→A Fiyat (toplam altta):')
+    eq(a.f(6, 3), 'SUM(D2:D6)', 'toplam formülü bozulmamalı:')
+    a.pg.keyboard.press('Control+z'); a.pg.wait_for_timeout(200)
+    eq(a.val(1, 0), 'Defter', 'sıralama geri alındı:')
+    n0 = a.ev('app.wb.undoS.length'); w0 = a.ev('app.grid.cw(2)')
+    bx = a.ev('(() => { const g = app.grid; g.geo(); const b = g.wrap.getBoundingClientRect(); return [b.left + g.xOf(2) + g.cw(2), b.top + g.hh() / 2]; })()')
+    a.pg.mouse.move(bx[0] - 1, bx[1]); a.pg.mouse.down(); a.pg.mouse.move(bx[0] + 60, bx[1], steps=5); a.pg.mouse.up(); a.pg.wait_for_timeout(200)
+    ok(a.ev('app.grid.cw(2)') > w0 + 40, 'sütun genişlemedi')
+    eq(a.ev('app.wb.undoS.length'), n0 + 1, 'genişlik tek geri alma adımı olmalı:')
+    a.pg.keyboard.press('Control+z'); a.pg.wait_for_timeout(200)
+    eq(a.ev('app.grid.cw(2)'), w0, 'Ctrl+Z genişliği geri almalı:')
+    eq(a.val(1, 0), 'Defter', 'Ctrl+Z başka adımı geri almamalı:')
+    a.pg.keyboard.press('Control+y'); a.pg.wait_for_timeout(200)
+    ok(a.ev('app.grid.cw(2)') > w0 + 40, 'Ctrl+Y genişliği yinelemeli')
+
+
+@test('Sekme menüsü: başka sayfayı taşı / sil görüntülenen sayfayı ve seçimini korur; Esc penceredeki kutuda da kapatır')
+def t_kesif_tabs_esc(a):
+    _new_book(a, _KESIF[:2])
+    a.pg.click('#btnAddSheet'); a.pg.wait_for_timeout(300)
+    a.pg.click('#btnAddSheet'); a.pg.wait_for_timeout(300)
+    a.tab('Sayfa2'); a.cell(5, 5)
+    a.pg.locator('#sheetTabs .stab', has_text='Sayfa1').first.click(button='right'); a.pg.wait_for_timeout(250)
+    a.menu_click('Sağa taşı'); a.pg.wait_for_timeout(300)
+    eq((a.sheets(), a.active(), a.ev('[app.sel.r, app.sel.c]')), (['Sayfa2', 'Sayfa1', 'Sayfa3'], 'Sayfa2', [5, 5]), 'taşıma sonrası:')
+    a.pg.keyboard.type('x'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(150)
+    eq(a.val(5, 5, 0), 'x', 'yazılan görüntülenen sayfaya gitmeli:')
+    a.pg.locator('#sheetTabs .stab', has_text='Sayfa1').first.click(button='right'); a.pg.wait_for_timeout(250)
+    a.menu_click('Sayfayı sil'); a.pg.wait_for_timeout(300)
+    a.pg.locator('.dlg-back .dlg-foot .btn').last.click(); a.pg.wait_for_timeout(300)
+    eq((a.sheets(), a.active()), (['Sayfa2', 'Sayfa3'], 'Sayfa2'), 'silme sonrası:')
+    a.pg.keyboard.press('Control+f'); a.pg.wait_for_timeout(300)
+    eq(a.ev("document.activeElement.tagName"), 'INPUT', 'Bul kutusu odakta değil')
+    a.pg.keyboard.press('Escape'); a.pg.wait_for_timeout(300)
+    eq(a.ev("document.querySelectorAll('.dlg-back').length"), 0, 'Bul penceresi Esc ile kapanmalı:')
+    a.pg.click('#nameBox'); a.pg.wait_for_timeout(300); a.pg.keyboard.press('Escape'); a.pg.wait_for_timeout(300)
+    eq(a.ev("document.querySelectorAll('.dlg-back').length"), 0, 'Git penceresi Esc ile kapanmalı:')
+    a.pg.locator('#sheetTabs .stab', has_text='Sayfa3').first.dblclick(); a.pg.wait_for_timeout(250)
+    a.menu_click('Yeniden adlandır'); a.pg.wait_for_timeout(300); a.pg.keyboard.press('Escape'); a.pg.wait_for_timeout(300)
+    eq((a.ev("document.querySelectorAll('.dlg-back').length"), a.sheets()), (0, ['Sayfa2', 'Sayfa3']), 'Yeniden adlandır Esc:')
+    # pencere odaklanmadan hızlı yazma: harfler kutuya gider, Enter ikinci pencere açmaz
+    a.cell(5, 5); a.pg.click('#nameBox'); a.pg.keyboard.type('C3'); a.pg.keyboard.press('Enter'); a.pg.wait_for_timeout(400)
+    eq((a.ev('[app.sel.r, app.sel.c]'), a.ev("document.querySelectorAll('.dlg-back').length")), ([2, 2], 0), 'Git hemen yazınca:')
+    a.pg.keyboard.press('Control+f'); a.pg.keyboard.type('Defter'); a.pg.wait_for_timeout(300)
+    eq(a.ev("(() => { const i = document.querySelector('.dlg-back input'); return i && i.value; })()"), 'Defter', 'Ctrl+F hemen yazınca:')
+    eq(a.val(2, 2), None, 'harf hücreye yazılmamalı:')
+    a.pg.keyboard.press('Escape'); a.pg.wait_for_timeout(300)
+
+
+@test('390 px + koyu: üst çubuk taşmaz, Geri al / Kaydet kaydırarak erişilir, pencereler ekrana sığar ve Esc ile kapanır')
+def t_kesif_phone_topbar(a):
+    n = App(a.ctx.browser, a.pg.url.rsplit('/', 1)[0], width=390, height=780, touch=True)
+    try:
+        n.pg.tap('#btnTheme'); n.pg.wait_for_timeout(200)
+        ok(n.ev("document.documentElement.classList.contains('dark')"), 'koyu tema açılmadı')
+        J = "({bw: document.body.scrollWidth, dw: document.documentElement.scrollWidth, tb: document.querySelector('.topbar').scrollWidth})"
+        s = n.ev(J); eq((s['bw'], s['dw']), (390, 390), 'sayfa genişliği:'); ok(s['tb'] > 390, 'üst çubuk kaymalı (içerik geniş)')
+        n.pg.locator('#btnUndo').scroll_into_view_if_needed(); n.pg.wait_for_timeout(200)
+        r = n.ev("(() => { const b = document.getElementById('btnSave').getBoundingClientRect(); return [b.left, b.right, document.body.scrollLeft]; })()")
+        ok(r[0] >= 0 and r[1] <= 390 and r[2] == 0, f'Kaydet görünmüyor / gövde kaydı: {r}')
+        for tab, act in [('Giriş', 'rules'), ('Veri', 'sortX'), ('Veri', 'find'), ('Hesapla', 'fx')]:
+            n.pg.locator('#tabs .tab', has_text=tab).tap(); n.pg.wait_for_timeout(100)
+            el = n.pg.locator(f'.panel.on [data-a="{act}"]'); el.scroll_into_view_if_needed(); el.tap(); n.pg.wait_for_timeout(400)
+            b = n.ev("(() => { const d = document.querySelector('.dlg-back .dlg'); const r = d && d.getBoundingClientRect(); return r ? [r.left, r.top, r.right, r.bottom] : null; })()")
+            ok(b and b[0] >= 0 and b[1] >= 0 and b[2] <= 390.5 and b[3] <= 780.5, f'{act} penceresi ekrana sığmıyor: {b}')
+            n.pg.keyboard.press('Escape'); n.pg.wait_for_timeout(300)
+            eq(n.ev("document.querySelectorAll('.dlg-back').length"), 0, f'{act} Esc ile kapanmalı:')
+            eq(n.ev('document.body.scrollWidth'), 390, f'{act} sonrası sayfa genişliği:')
+        n.shot('klasik_390_koyu.png')
+    finally:
+        n.close()
 
 
 @test('Görünüm anahtarı moderne geçirir')
