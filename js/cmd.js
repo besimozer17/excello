@@ -3170,12 +3170,14 @@ function parseLookup(src) {
     if (isAddrT(a)) { const p = parseAddrRef(a.v); return { n: 1, v: { sheet: null, r: p.r, c: p.c } }; }
     return null;
   };
-  const listAt = j => { const out = []; let k = j; while (k < tk.length) { const t = tk[k]; if (isKey(t)) break; if (isFill(t)) { if (isKey(tk[k + 1]) || !tk[k + 1]) break; k++; continue; } if (t.t === 'id' || t.t === 'str' || t.t === 'bq') { let e = k; if (t.t === 'id') while (tk[e + 1] && tk[e + 1].t === 'id' && !isKey(tk[e + 1]) && tk[e + 1].s > tk[e].e && src.slice(tk[e].e, tk[e + 1].s) === ' ' && false) e++; out.push(t.v); k = e + 1; continue; } break; } return { n: k - j, v: out }; };
+  // liste yerindeki Ad / İsim sütun adıdır; ardından başlık (düz sözcük) geliyorsa `name` anahtar kelimesidir (get Fiyat, Ad · get Fiyat name Tutar)
+  const namAsCol = k => !!tk[k] && tk[k].t === 'id' && NAMEW.has(fold(tk[k].v)) && !(tk[k + 1] && (tk[k + 1].t === 'id' || tk[k + 1].t === 'str') && !isKey(tk[k + 1]) && !isFill(tk[k + 1]));
+  const listAt = j => { const out = []; let k = j; while (k < tk.length) { const t = tk[k]; if (isKey(t) && !((k === j || isFill(tk[k - 1])) && namAsCol(k))) break; if (isFill(t)) { if ((isKey(tk[k + 1]) && !namAsCol(k + 1)) || !tk[k + 1]) break; k++; continue; } if (t.t === 'id' || t.t === 'str' || t.t === 'bq') { let e = k; if (t.t === 'id') while (tk[e + 1] && tk[e + 1].t === 'id' && !isKey(tk[e + 1]) && tk[e + 1].s > tk[e].e && src.slice(tk[e].e, tk[e + 1].s) === ' ' && false) e++; out.push(t.v); k = e + 1; continue; } break; } return { n: k - j, v: out }; };
   let j = 0;
   while (j < tk.length) {
     const t = tk[j], f = keyW(t);
     if (isFill(t)) { j++; continue; }
-    if (j === li) { j++; const c = cellAt(j); if (c) { L.cell = c.v; j += c.n; } else if (tk[j] && (tk[j].t === 'id' || tk[j].t === 'str' || tk[j].t === 'bq') && !isKey(tk[j])) { L.col = { v: tk[j].v, s: tk[j].s, e: tk[j].e }; j++; } continue; }
+    if (j === li) { j++; const c = cellAt(j); if (c) { L.cell = c.v; j += c.n; } else if (tk[j] && (tk[j].t === 'id' || tk[j].t === 'str' || tk[j].t === 'bq') && (!isKey(tk[j]) || NAMEW.has(fold(tk[j].v)))) { L.col = { v: tk[j].v, s: tk[j].s, e: tk[j].e }; j++; } continue; }
     if (f === 'in' || f === 'from') { const a = tk[j + 1]; if (a && (a.t === 'id' || a.t === 'str') && !isKey(a)) { L.sheet = a.v; j += 2; } else { E('`' + t.v + '` sonrasında sayfa adı gerekli (ör. in Sayfa2)', t); j++; } continue; }
     if (f === 'get' || f === 'getir') { const a = tk[j + 1]; if (a && a.t === 'id' && (fold(a.v) === 'all' || fold(a.v) === 'hepsi' || fold(a.v) === 'tumu')) { L.all = true; j += 2; continue; } const l = listAt(j + 1); if (!l.v.length) E('`' + t.v + '` sonrasında getirilecek sütunlar gerekli (ör. get Fiyat, Kategori · get all)', t); L.get = (L.get || []).concat(l.v); j += 1 + l.n; continue; }
     if (f === 'by') { const a = tk[j + 1]; if (a && (a.t === 'id' || a.t === 'str' || a.t === 'bq') && (!isKey(a) || NAMEW.has(fold(a.v)))) { L.by = a.v; j += 2; } else { E('`by` sonrasında anahtar sütun gerekli (ör. by Ürün)', t); j++; } continue; }
@@ -5634,7 +5636,105 @@ function typoLine(line, wb) {
   let t = line; for (const e of fx) t = t.slice(0, e.s) + e.fix + t.slice(e.e);
   return isCommand(t, wb) ? t : null;
 }
-G.XCMD = { typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
+// ================= Sıradaki parça yardımcısı (yazarken ipucu şeridi): komutun kalıbı · dolan ✓ · şimdi yazılan · sıradaki =================
+// cmdSteps('lookup B19 get Müşteri', wb, si) → { cmd, title, slots:[{kw, lab, ex, say, req, state:'done'|'now'|'next'|'todo', val}], next, ready }
+// Örnekler etkin tablonun gerçek başlıklarıyla dolar ({t} metin sütunu, {t2} ikinci metin sütunu, {n} sayı sütunu).
+const STEP_KW = {
+  to: ['to'], if: ['if', 'eger', 'when', 'olunca'], in: ['in', 'from', 'kaynak'], by: ['by'], get: ['get', 'getir', 'al'],
+  name: [...NAMEW], live: ['live', 'canli'], sort: ['sort', 'sirala'], top: ['top', 'bottom'], withlist: ['liste', 'list'],
+  color: ['color', 'colour', 'renk', 'boya', 'paint', 'make'], x: ['x'], y: ['y', 'y1']
+};
+const S_ = (k, lab, ex, say, req) => ({ k, lab, ex, say, req: !!req });
+const STEP_SCHEMA = {
+  lookup: { title: 'Arama kutusu (tek sonuç: ilk eşleşen satır)', slots: [
+    S_(null, 'arama hücresi', 'B19', 'Bu hücre arama kutusu olur; içine yazdığınız değer aranır', 1),
+    S_('by', 'hangi sütunda aransın', '{t}', 'Arama kutusundaki değer bu sütunda aranır: başlık ya da harf (B); yazmazsanız kendisi seçer'),
+    S_('get', 'ne gelsin', '{t2}, {n}', 'Bulunan satırdan getirilecek sütunlar: başlık ya da sütun harfi (C, D); virgül ya da and ile', 1),
+    S_('to', 'nereye', 'C19', 'İlki buraya, kalanı yanına; ya da her birine ayrı: to C19 and D19 (yazmazsanız arama kutusunun sağına)'),
+    S_('in', 'tablo hangi sayfada', 'Sayfa2', 'Aranan tablo başka sayfadaysa (yazmazsanız bu sayfa)'),
+    S_('withlist', 'açılır liste', 'with list', 'Arama kutusuna tablodaki değerlerden açılır liste ekler')] },
+  lookupCol: { title: 'Sütun boyu arama (her satır için, DÜŞEYARA gibi)', slots: [
+    S_(null, 'aranan sütun', '{t}', 'Bu sütunun her satırındaki değer kaynakta aranır', 1),
+    S_('in', 'tablo hangi sayfada', 'Sayfa2', 'Aranan tablo başka sayfadaysa (yazmazsanız bu sayfa)'),
+    S_('by', 'kaynakta hangi sütunda', '{t}', 'Kaynakta aranacak sütun (yazmazsanız aynı adlı sütun)'),
+    S_('get', 'ne gelsin', '{n}', 'Getirilecek sütunlar; virgül ya da and ile', 1),
+    S_('to', 'hangi sütuna', 'K', 'Sonuçların yazılacağı sütun harfi ya da yeni başlık', 1),
+    S_('name', 'başlık', 'Birim', 'Hedef sütunun başlığı')] },
+  list: { title: 'Listele (koşula uyan bütün satırlar)', slots: [
+    S_(null, 'hangi sütunlar', '{t}, {n}', 'Yazmazsanız bütün sütunlar'),
+    S_('in', 'hangi sayfadan', 'Sayfa2', 'Kaynak başka sayfadaysa: from Sayfa2'),
+    S_('if', 'koşul', '{t} == B19', 'Yalnız koşula uyan satırlar; hücre yazarsanız (== B19) o hücrenin değeriyle'),
+    S_('sort', 'sıralama', '{n} desc', 'Sıralanacak sütun; desc büyükten küçüğe'),
+    S_('top', 'ilk kaç satır', '5', 'İlk N satır'),
+    S_('to', 'nereye', 'K1', 'Listenin başlayacağı hücre'),
+    S_('name', 'başlık', '{t}, {n}', 'Listenin üstüne başlık'),
+    S_('live', 'canlı', 'live', 'Kaynak ya da koşul hücresi değişince liste kendiliğinden yenilenir')] },
+  copy: { title: 'Kopyala', slots: [
+    S_(null, 'ne kopyalansın', '{t}, {n}', 'Sütunlar (all: hepsi)', 1),
+    S_('if', 'koşul', '{n} > 100', 'Yalnız koşula uyan satırlar'),
+    S_('to', 'nereye', 'Sayfa2', 'Hedef sayfa, sütun ya da hücre', 1)] },
+  agg: { title: 'Hesap (topla / ortalama / say / en küçük / en büyük)', slots: [
+    S_(null, 'hangi sütun', '{n}', 'Hesaplanacak sütun', 1),
+    S_('if', 'koşul', '{t} == "…"', 'Yalnız koşula uyan satırlar'),
+    S_('to', 'sonuç nereye', 'K1', 'Sonucun yazılacağı hücre (yazmazsanız seçili hücre)')] },
+  move: { title: 'Taşı', slots: [
+    S_(null, 'ne taşınsın', '{n}', 'Sütun, satır numarası (2 · 5:7) ya da hücre aralığı (K1:K3); koşulla taşırken boş bırakın'),
+    S_('if', 'koşul', '{n} > 100', 'Yalnız koşula uyan satırlar'),
+    S_('to', 'nereye', 'Sayfa2', 'Hedef sayfa, sütun ya da hücre', 1)] },
+  rule: { title: 'Canlı kural (veri değişince renk de değişir)', slots: [
+    S_(null, 'koşul', '{n} > 100', 'Hangi hücreler boyansın (ör. {n} > 100 · top 3 · blank); sütun yazıp koşulu if ile de verebilirsiniz'),
+    S_('if', 'koşul (önce sütun yazdıysanız)', '{n} > 100', 'rule {n} color red if {n} > 100 biçiminde'),
+    S_('color', 'renk', 'red', 'red, green, yellow… ya da kırmızı, yeşil, sarı…', 1)] },
+  graph: { title: 'Grafik', slots: [
+    S_('x', 'yatay eksen', '{t}', 'Etiket sütunu', 1),
+    S_('y', 'dikey eksen', '{n}', 'Sayı sütunu (birden çok: y {n}, …)', 1),
+    S_('to', 'nereye', 'H2', 'Grafiğin konacağı hücre')] }
+};
+function cmdSteps(text, wb, si) {
+  const src = String(text || ''); if (!src.trim() || src.trim()[0] === '=' || /->|\bthen\b|\bsonra\b/i.test(src)) return null;
+  const toks = [...src.matchAll(/"[^"]*"?|[\p{L}\p{N}_$]+|[^\s\p{L}\p{N}_$]/gu)].map(m => ({ v: m[0], f: fold(m[0]), s: m.index, e: m.index + m[0].length }));
+  if (!toks.length) return null;
+  // ana komut: lookup her zaman öncelikli (içindeki get, list'in eşanlamlısı)
+  let cmd = null, ci = toks.findIndex(t => LOOKUP_W.has(t.f));
+  if (ci >= 0) { const n = toks[ci + 1]; cmd = n && /^[\p{L}_"`]/u.test(n.v) && !RE_ADDR.test(n.v.replace(/\$/g, '')) && !Object.entries(STEP_KW).some(([k, a]) => k !== 'name' && a.includes(n.f)) ? 'lookupCol' : 'lookup'; }
+  else {
+    ci = toks.findIndex(t => /^[\p{L}]/u.test(t.v)); const w = ci >= 0 ? toks[ci].f : '';
+    const k = KW[w];
+    if (RULE_W.has(w)) cmd = 'rule'; else if (GRAPH_W.has(w)) cmd = 'graph';
+    else if (k === 'list') cmd = 'list'; else if (k === 'copy') cmd = 'copy'; else if (k === 'move') cmd = 'move';
+    else if (['sum', 'avg', 'count', 'min', 'max'].includes(k)) cmd = 'agg';
+  }
+  if (!cmd) return null;
+  // örnekler gerçek başlıklarla
+  const ex = { t: 'Ürün', t2: 'Müşteri', n: 'Fiyat' };
+  try { if (wb) { const s = si == null ? wb.active : si, T = table(wb, s); const tx = [], nm = []; for (const c of T.cols) { if (!c.header) continue; (numericCol(wb, s, c.index, T.rows).num ? nm : tx).push(c.header); } if (tx[0]) ex.t = tx[0]; if (tx[1]) ex.t2 = tx[1]; else if (nm[1]) ex.t2 = nm[1]; if (nm[0]) ex.n = nm[0]; } } catch (e) { /* örnek isteğe bağlı */ }
+  const fill = s => String(s).replace(/\{(t2|t|n)\}/g, (m, k) => /\s/.test(ex[k]) ? '"' + ex[k] + '"' : ex[k]);
+  const sc = STEP_SCHEMA[cmd];
+  const used = sc.slots.filter(o => o.k);
+  const kwOf = (t, j) => { for (const o of used) { if (o.k === 'withlist') { if (t.f === 'liste' || (t.f === 'with' && toks[j + 1] && ['list', 'liste'].includes(toks[j + 1].f))) return o.k; continue; } if (STEP_KW[o.k].includes(t.f)) return o.k; } return null; };
+  // komut sözcüğünün / get'in / virgülün hemen ardındaki Ad, İsim sütun adıdır (name değil)
+  const at = []; toks.forEach((t, j) => { let a = j === ci ? '@cmd' : kwOf(t, j); if (a === 'name' && j > 0 && (j - 1 === ci || at[j - 1] === 'get' || toks[j - 1].v === ',' || toks[j - 1].f === 'and' || toks[j - 1].f === 've')) a = null; at.push(a); });
+  const isFillT = t => t.v === ',' || t.f === 'and' || t.f === 've';
+  const valOf = j => { const out = []; for (let k = j + 1; k < toks.length; k++) { if (at[k] || (k > j + 1 && toks[k - 1].f === 'with' && at[k - 1])) break; if (toks[k].f === 'with' && toks[k + 1] && ['list', 'liste'].includes(toks[k + 1].f)) break; out.push(toks[k]); } while (out.length && isFillT(out[out.length - 1])) out.pop(); return out.length ? src.slice(out[0].s, out[out.length - 1].e) : ''; };
+  const endsSpace = /\s$/.test(src);
+  let lastKw = -1; for (let j = toks.length - 1; j >= 0; j--) if (at[j]) { lastKw = j; break; }
+  const slots = sc.slots.map(o => {
+    const kwText = o.k == null ? toks[ci].v : o.k === 'withlist' ? 'with list' : STEP_KW[o.k][0];
+    const j = o.k == null ? ci : at.findIndex(a => a === o.k);
+    let state = 'todo', val = '';
+    if (o.k === 'withlist' || o.k === 'live') { if (j >= 0) state = 'done'; }
+    else if (j >= 0) { val = valOf(j); state = val ? (j === lastKw && !endsSpace ? 'now' : 'done') : (j === lastKw ? 'now' : 'todo'); }
+    return { kw: kwText, lab: o.lab, ex: fill(o.ex), say: o.say, req: o.req, state, val };
+  });
+  // şimdi yazılan parça boşsa sıradaki odur; doluysa (yazılıyor) sıradaki zorunlu eksik parça
+  const now = slots.find(o => o.state === 'now') || null;
+  let next = now && !now.val ? now : null;
+  if (!next) { next = slots.find(o => o.req && o.state === 'todo') || null; if (next) next.state = 'next'; }
+  const ready = !(now && !now.val) && slots.every(o => !o.req || o.state === 'done' || (o.state === 'now' && o.val));
+  return { cmd, title: sc.title, slots, next, ready };
+}
+
+G.XCMD = { cmdSteps, typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
   parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo, fillChoose, pickText,
   // hedef türü (blok şeridi için): { kind: 'col'|'cell'|'sheet'|'new', letter?, addr?, sheet? } ya da null
   targetOf(wb, line, step) { try { const P = parse(line); const st = P.steps[step || 0]; if (!st) return null; const A = st.append ? appendAsTarget(wb, wb.active, st) : null; const vs = st.values && st.valSheet != null ? wb.sheetIndex(st.valSheet) : -1; const ctx = { wb, si: vs >= 0 ? vs : wb.active, res: { messages: [] } }; const fake = Object.assign({}, A && A.st ? A.st : st); if (st.toRef && wb.sheetIndex(String(st.to).trim()) < 0) return { kind: 'cell', sheet: st.to, ref: st.toRef }; const t = resolveTarget(ctx, fake); if (!t) return null; return Object.assign({}, t, t.c != null ? { letter: X.colName(t.c) } : {}, t.r != null ? { addr: X.addr(t.r, t.c) } : {}); } catch (e) { return null; } },

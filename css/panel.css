@@ -463,3 +463,21 @@ html.dark .xf-new { background: #14532d; color: #bbf7d0; }
 html.dark .xf-bad { text-decoration-color: #f87171; }
 html.dark .xf-bad.xf-gap { border-bottom-color: #f87171; }
 html.dark .xf-pv { color: #86efac; }
+/* Sıra satırı: komutun parçaları (✓ yazıldı · ✎ şimdi · → sıradaki · soluk isteğe bağlı) */
+.xp-steps { margin-top: 5px; padding-top: 5px; border-top: 1px dashed var(--line, #e4e4e7); }
+.xp-st-t { display: block; font-size: 11.5px; opacity: .75; margin-bottom: 3px; }
+.xp-st-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.xp-st { display: inline-flex; align-items: baseline; gap: 2px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line, #e4e4e7); background: transparent; color: inherit; font: 12px/1.5 Consolas, "Cascadia Mono", ui-monospace, monospace; }
+.xp-st i { font-style: normal; font-family: system-ui, sans-serif; opacity: .7; }
+.xp-st.opt.xp-st-todo { opacity: .55; border-style: dashed; }
+.xp-st-done { border-color: #16a34a; background: rgba(22,163,74,.10); }
+.xp-st-now { border-color: #2563eb; background: rgba(37,99,235,.12); }
+.xp-st-next { border-color: #d97706; background: rgba(217,119,6,.14); font-weight: 600; }
+button.xp-st { cursor: pointer; }
+button.xp-st:hover { opacity: 1; border-style: solid; border-color: #2563eb; }
+small.xp-st-next { display: block; margin-top: 4px; border: 0; background: none; font: 12px/1.45 system-ui, sans-serif; font-weight: 400; }
+small.xp-st-next code { font: 12px Consolas, ui-monospace, monospace; padding: 0 4px; border-radius: 4px; background: rgba(127,127,127,.14); }
+small.xp-st-next.ok { color: var(--accent, #16a34a); }
+.xb-steps { display: none; margin: 6px 0 2px; font-size: 12.5px; }
+.xb-steps.show { display: block; }
+.xb-steps .xp-steps { margin-top: 0; padding-top: 0; border-top: 0; }

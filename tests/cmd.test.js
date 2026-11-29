@@ -1466,6 +1466,31 @@ test('arama kutusu: to C19 and D19 · to C19:D19 · by yoksa kutunun sütunu / d
   const b = await run(lk('Defter'), 'lookup B19 get Müşteri, Fiyat to C19, D19, E19'); ok(!b.ok); has(b.error, '2 sütun getiriliyor ama 3 hedef');
   wb = lk('Defter'); await mustOk(wb, 'lookup B19 get Müşteri, Fiyat to C19, E19 name Kim, Tutar'); eq([val(wb, 'C19'), val(wb, 'E19'), val(wb, 'C20'), val(wb, 'E20')], ['Kim', 'Tutar', 'Veli', 25], 'name: başlık hedefe, değer altına');
 });
+test('cmdSteps: yazarken komutun parçaları (✓ yazıldı · ✎ şimdi · → sıradaki) ve hazır', () => {
+  const wb = base(); const S = t => { const s = XCMD.cmdSteps(t, wb, 0); return s ? s.cmd + ':' + s.slots.map(o => o.state[0] + o.kw).join(',') + '>' + (s.next ? s.next.kw : '-') + (s.ready ? '!' : '') : null; };
+  eq(S('lookup '), 'lookup:nlookup,tby,tget,tto,tin,twith list>lookup');
+  eq(S('lookup B19 '), 'lookup:dlookup,tby,nget,tto,tin,twith list>get');
+  eq(S('lookup B19 by Ad get '), 'lookup:dlookup,dby,nget,tto,tin,twith list>get');
+  eq(S('lookup B19 by Ad get Adet, C'), 'lookup:dlookup,dby,nget,tto,tin,twith list>-!');
+  eq(S('lookup B19 get Adet to C19 and D19 with list'), 'lookup:dlookup,tby,dget,dto,tin,dwith list>-!');
+  eq(S('bul Ad in Sayfa2 getir Fiyat'), 'lookupCol:dbul,din,tby,nget,nto,tname>to');
+  eq(S('list Ad if '), 'list:dlist,tin,nif,tsort,ttop,tto,tname,tlive>if');
+  eq(S('rule Fiyat > 3 '), 'rule:drule,tif,ncolor>color');
+  eq(S('sum Fiyat '), 'agg:dsum,tif,tto>-!');
+  eq(S('graph x Ad '), 'graph:dx,ny,tto>y');
+  for (const t of ['Ali Veli', '=A1+1', '', 'lookup B19 get A -> list A']) eq(S(t), null, JSON.stringify(t));
+  has(XCMD.cmdSteps('lookup B19 ', wb, 0).next.ex, 'Adet', 'örnek gerçek başlıkla');
+});
+test('lookup: «Ad» sütunu (name eşanlamlısı) sütun adı olarak çalışır; name başlığı bozulmaz; sütun harfi de olur', async () => {
+  const mk2 = () => mk({ Sayfa1: [['Kod', 'Ad', 'Fiyat'], ['K1', 'Kalem', 10], ['K2', 'Silgi', 5], [], ['K2']], Sayfa2: [['Ad', 'Tür'], ['Kalem', 'Kırtasiye'], ['Silgi', 'Okul']] });
+  const row5 = w => [1, 2, 3, 4].map(c => w.display(0, 4, c)).join('|');
+  for (const [t, want] of [['lookup A5 get Ad, Fiyat', 'Silgi|5||'], ['lookup A5 get Ad', 'Silgi|||'], ['lookup A5 get Fiyat, Ad to B5', '5|Silgi||'], ['lookup A5 get Ad and Fiyat to D5 and E5', '||Silgi|5'], ['lookup A5 by A get B, C', 'Silgi|5||']]) {
+    const w = mk2(); await mustOk(w, t, { overwrite: true }); eq(row5(w), want, t);
+  }
+  let w = mk2(); await mustOk(w, 'lookup A5 get Ad to B5 name Ürün', { overwrite: true }); eq([val(w, 'B5'), val(w, 'B6')], ['Ürün', 'Silgi'], 'name başlık');
+  w = mk2(); await mustOk(w, 'lookup A5 get Fiyat name Tutar', { overwrite: true }); eq([val(w, 'B5'), val(w, 'B6')], ['Tutar', 5]);
+  w = mk2(); await mustOk(w, 'bul Ad in Sayfa2 getir Tür to D', { overwrite: true }); eq([val(w, 'D2'), val(w, 'D3')], ['Kırtasiye', 'Okul'], 'sütun boyu: Ad');
+});
 test('sütun boyu lookup: lookup Ürün in Sayfa2 get Kategori to C — her satıra göreli canlı formül; çok sütun, name, by, Türkçe, onay, hatalar', async () => {
   let wb = siparis(); let r = await mustOk(wb, 'lookup Ürün in Sayfa2 get Kategori to C', { overwrite: false });
   eq(fml(wb, 'C2'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A2,Sayfa2!A:A,0)),"")'); eq(fml(wb, 'C5'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A5,Sayfa2!A:A,0)),"")');

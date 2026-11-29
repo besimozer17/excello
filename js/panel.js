@@ -1434,6 +1434,26 @@ function completions(text, cursor, host) {
   if (!looksCmd && !Object.keys(defs).some(n => lower(n).startsWith(lp)) && !EW.list.some(x => lower(x.w).startsWith(lp))) return [];
   return out.slice(0, 9).map(x => Object.assign(x, { start: cursor - prefix.length, end: cursor }));
 }
+// "Sıra" satırı: komutun parçaları (✓ yazıldı · ✎ şimdi · → sıradaki · soluk: isteğe bağlı); eksik parçaya tıklayınca sözcüğü sona ekler
+function stepsView(st, input) {
+  const row = h('div', { class: 'xp-steps', 'aria-label': 'Komutun parçaları' }, h('span', { class: 'xp-st-t', text: st.title }));
+  const chips = h('div', { class: 'xp-st-row' });
+  st.slots.forEach((o, i) => {
+    const mark = o.state === 'done' ? '✓ ' : o.state === 'now' ? '✎ ' : o.state === 'next' ? '→ ' : '';
+    const canAdd = (o.state === 'todo' || o.state === 'next') && i > 0;
+    const el = h(canAdd ? 'button' : 'span', { class: 'xp-st xp-st-' + o.state + (o.req ? ' req' : ' opt'), type: canAdd ? 'button' : null,
+      title: o.say + (o.req ? '' : ' (isteğe bağlı)') + (canAdd ? ' — tıklayın: «' + o.kw + '» sona eklenir' : ''),
+      onmousedown: canAdd ? e => e.preventDefault() : null,
+      onclick: canAdd ? () => { const v = input.value, add = (/\s$/.test(v) || !v ? '' : ' ') + o.kw + (o.kw === 'with list' || o.kw === 'live' ? '' : ' '); input.value = v + add; const L = input.value.length; input.setSelectionRange(L, L); input.focus(); input.dispatchEvent(new Event('input', { bubbles: true })); } : null },
+      mark, h('b', { text: o.kw }), ' ', o.val ? h('span', { class: 'xp-st-v', text: o.val }) : h('i', { text: o.kw === 'with list' || o.kw === 'live' ? '' : '‹' + o.lab + '›' }));
+    chips.append(el);
+  });
+  row.append(chips);
+  const n = st.next;
+  if (n) row.append(h('small', { class: 'xp-st-next' }, h('b', { text: 'Sıradaki: ' + n.kw + ' ' }), '— ' + n.lab + ': ' + n.say + ' · ör. ', h('code', { text: (n.kw === 'with list' || n.kw === 'live' ? '' : n.kw + ' ') + n.ex })));
+  else if (st.ready) { const opt = st.slots.filter(o => !o.req && o.state === 'todo').map(o => o.kw); row.append(h('small', { class: 'xp-st-next ok' }, h('b', { text: 'Hazır ✓ ' }), 'Enter ile çalışır' + (opt.length ? ' · isteğe bağlı: ' + opt.join(', ') : ''))); }
+  return row;
+}
 // var olan bir <input>'a rozet, tamamlama, geçmiş ve komut algılama ekler.
 // opts: { badgeParent?, enter: true|false (Enter'ı çubuk mu işlesin; klasikte false: uygulamanın kendi kaydetme yolu işler), onRun? }
 function attachBar(input, host, opts) {
@@ -1489,10 +1509,12 @@ function attachBar(input, host, opts) {
       }
     }
     // komut ipucu şeridi
-    if (k === 'command' || (k === 'value' && cmdStart(t) && /\s/.test(t.trim()))) {
+    let st = null; try { st = XC() && XC().cmdSteps && (k === 'command' || (cmdStart(t) && /\s/.test(t))) ? XC().cmdSteps(t, host.wb(), host.si ? host.si() : undefined) : null; } catch (e) { st = null; }
+    if (k === 'command' || (k === 'value' && cmdStart(t) && /\s/.test(t.trim())) || st) {
       const r = hlCommand(t);
       hint.innerHTML = '';
       hint.append(h('div', { class: 'xp-hint-code', html: r.html }));
+      if (st) hint.append(stepsView(st, input));
       try {
         const pos = input.selectionStart == null ? t.length : input.selectionStart; const L = t.slice(0, pos), Rr = t.slice(pos);
         const w = ((/[\p{L}_][\p{L}\p{N}_]*$/u.exec(L) || [''])[0]) + ((/^[\p{L}\p{N}_]*/u.exec(Rr) || [''])[0]) || (/([\p{L}_][\p{L}\p{N}_]*)\s*$/u.exec(L) || [])[1] || '';
@@ -1500,6 +1522,7 @@ function attachBar(input, host, opts) {
         if (wi) hint.append(h('small', { class: 'xp-hint-word' }, h('b', { text: wi.title + (wi.syn ? ' (' + wi.syn + ')' : '') + ': ' }), wi.desc));
       } catch (e) { /* ipucu isteğe bağlı */ }
       if (k === 'command') hint.append(h('small', { class: 'xp-hint-ok', text: '↵ Enter: komut olarak çalışır (hücreye yazılmaz)' }));
+      else if (st && !st.ready && st.next) hint.append(h('small', { class: 'xp-hint-bad', text: 'Henüz eksik: ' + st.next.kw + ' (' + st.next.lab + ') — şimdi Enter hücreye metin yazar' }));
       else hint.append(h('small', { class: 'xp-hint-bad', text: (r.errors[0] ? r.errors[0].msg + ' — ' : 'Komut tanınmadı (sütun / sayfa adı yanlış olabilir) — ') + 'Enter hücreye metin yazar' }));
       if (!blocked) { hint.classList.add('show'); place(hint); }
     } else hint.classList.remove('show');
@@ -1967,7 +1990,7 @@ registerTab({ id: 'hist', title: 'Geçmiş', icon: 'clock', order: 30, render: r
 G.XP = {
   mount, registerTab, runCommand, chooseBox, pickBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar, addImages, readImageBlob, isImageFile, pickImages, PIC_MAX,
   // ek yardımcılar (AI sekmesi ve testler için)
-  info, infoRun, infoCards, engineWords, defCompletions, completions,
+  stepsView, info, infoRun, infoCards, engineWords, defCompletions, completions,
   tabs, help, classify, submit, diffBooks, cloneBook, upsertDef, hlCommand, showError, state, panels
 };
 })(window);

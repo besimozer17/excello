@@ -435,7 +435,8 @@ function attach0(input, host, opts) {
   const head = el('div', { class: 'xb-head' }, el('b', { class: 'xb-title', text: 'Bloklar' }), modeTag, el('span', { class: 'xb-grow' }), runBtn, autoBtn, pinBtn, closeBtn);
   const strip = el('div', { class: 'xb-strip', role: 'list', 'aria-label': 'Bloklar' });
   const errLine = el('div', { class: 'xb-errline', role: 'alert' });
-  const secBlk = el('section', { class: 'xb-sec xb-blk' }, el('div', { class: 'xb-st' }, 'BLOKLAR', el('small', { text: ' (tıkla, değiştir)' })), strip, errLine);
+  const stepsBox = el('div', { class: 'xb-steps' });   // sıradaki parça: komutun kalıbı (✓ yazıldı · ✎ şimdi · → sıradaki)
+  const secBlk = el('section', { class: 'xb-sec xb-blk' }, el('div', { class: 'xb-st' }, 'BLOKLAR', el('small', { text: ' (tıkla, değiştir)' })), strip, stepsBox, errLine);
   const edBox = el('div', { class: 'xb-ed' });
   const secEd = el('section', { class: 'xb-sec xb-eds xb-hide' }, edBox);
   const q = el('input', { class: 'xb-q', type: 'search', placeholder: 'Parça ara…', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Parça ara' });
@@ -619,7 +620,7 @@ function attach0(input, host, opts) {
     if (changed) { S.counts = []; S.rt = null; if (S.compact) setCompact(false); }
     if (!S.open) return;
     S.ctx = mkCtx(host, defMode ? t : null); S.ctxs = null;
-    renderStrip(); renderErr(); renderPal(); paintHead();
+    renderStrip(); renderSteps(); renderErr(); renderPal(); paintHead();
     if (S.keepEd) { const b = curBox(); const c = edBox.querySelector('.xb-ed-code'); if (b && c) c.textContent = b.text; }
     else renderEd();
     if (S.focusBox) { const f = S.focusBox; S.focusBox = null; const bx = strip.querySelector(`.xb-box[data-s="${f.s}"][data-b="${f.b}"]`) || strip.querySelector('.xb-box[tabindex="0"]'); if (bx) bx.focus(); else input.focus(); }
@@ -792,6 +793,13 @@ function attach0(input, host, opts) {
     const sr = strip.getBoundingClientRect(), r = t.getBoundingClientRect(); if (!sr.height) return;
     if (r.top < sr.top + 14) strip.scrollTop -= sr.top + 14 - r.top; else if (r.bottom > sr.bottom - 4) strip.scrollTop += Math.min(r.bottom - sr.bottom + 8, r.top - sr.top - 14);
     if (r.left < sr.left) strip.scrollLeft -= sr.left - r.left + 6; else if (r.right > sr.right) strip.scrollLeft += r.right - sr.right + 6;
+  }
+  function renderSteps() {
+    stepsBox.innerHTML = '';
+    let st = null;
+    try { if (!defMode && S.M && S.M.mode !== 'def' && S.M.mode !== 'formula' && XP() && XP().stepsView && XC().cmdSteps) st = XC().cmdSteps(input.value, host.wb(), host.si ? host.si() : undefined); } catch (e) { st = null; }
+    stepsBox.classList.toggle('show', !!st);
+    if (st) stepsBox.append(XP().stepsView(st, input));
   }
   function renderErr() {
     errLine.innerHTML = '';
