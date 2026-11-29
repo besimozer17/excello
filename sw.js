@@ -1,5 +1,5 @@
 // Excello çevrimdışı önbellek: internet varsa en yeni sürüm, yoksa cihazdaki kopya
-const V = 'excello-v41';
+const V = 'excello-v42';
 const FILES = ['./', './index.html', './manifest.webmanifest', './css/app.css',
   './js/formula.js', './js/model.js', './js/cmd.js', './js/panel.js', './js/blok.js', './js/duzelt.js', './css/blok.css', './js/ai.js', './css/panel.css', './js/ui.js', './js/chart.js', './js/io.js', './js/wizard.js', './css/modern.css', './js/modern.js',
   './klasik.html', './css/klasik.css', './js/grid.js', './js/app.js',

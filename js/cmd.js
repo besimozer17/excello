@@ -3181,7 +3181,22 @@ function parseLookup(src) {
     if (f === 'by') { const a = tk[j + 1]; if (a && (a.t === 'id' || a.t === 'str' || a.t === 'bq') && (!isKey(a) || NAMEW.has(fold(a.v)))) { L.by = a.v; j += 2; } else { E('`by` sonrasında anahtar sütun gerekli (ör. by Ürün)', t); j++; } continue; }
     if (f === 'to') {
       const c = cellAt(j + 1), a = tk[j + 1];
-      if (c) { L.pos = c.v; j += 1 + c.n; }
+      if (c) {
+        // `to C19` · `to C19 and D19` · `to C19, D19` · `to C19:D19` (her getirilen sütun sırayla kendi hücresine)
+        L.pos = c.v; j += 1 + c.n; const list = [c.v];
+        for (;;) {
+          if (tk[j] && tk[j].t === 'op' && tk[j].v === ':' && isAddrT(tk[j + 1])) {
+            const p = parseAddrRef(tk[j + 1].v), a0 = list[list.length - 1];
+            for (let r = Math.min(a0.r, p.r); r <= Math.max(a0.r, p.r); r++) for (let cc = Math.min(a0.c, p.c); cc <= Math.max(a0.c, p.c); cc++) if (!(r === a0.r && cc === a0.c)) list.push({ sheet: a0.sheet, r, c: cc });
+            j += 2; continue;
+          }
+          let k = j; while (isFill(tk[k])) k++;
+          const c2 = cellAt(k);
+          if (c2) { if (c2.v.sheet == null) c2.v.sheet = list[0].sheet; list.push(c2.v); j = k + c2.n; continue; }
+          break;
+        }
+        if (list.length > 1) L.posList = list;
+      }
       else if (a && (a.t === 'id' || a.t === 'str') && tk[j + 2] && tk[j + 2].t === 'op' && tk[j + 2].v === '!' && tk[j + 3] && (tk[j + 3].t === 'id' || tk[j + 3].t === 'str')) { L.toCol = { sheet: a.v, v: tk[j + 3].v }; j += 4; }
       else if (a && (a.t === 'id' || a.t === 'str' || a.t === 'bq') && !isKey(a)) { L.toCol = { sheet: null, v: a.v }; j += 2; }
       else { E('`to` sonrasında hedef gerekli (arama kutusu: to L1 · to Sayfa3!B2 · sütun boyu: to C · to Sayfa2!C)', t); j++; }
@@ -4169,6 +4184,17 @@ const RE_CELLCOND = /(==|!=|<>|>=|<=|=|>|<)(\s*)(\$?[A-Z]{1,3}\$?[1-9]\d{0,6})(?
 // aranan / getirilen sütun başvurusu: başka sayfada bütün sütun (B:B, tablo büyüyünce de çalışır); formülle AYNI sayfada tablo aralığı
 // ($B$2:$B$15): bütün sütun formülün kendi hücresini ya da arama hücresini kapsayıp döngüsel başvuru / kendini bulma yapabilir
 function lkRange(wb, S, Ts, c, same) { const L = X.colName(c); return same ? '$' + L + '$' + (Ts.rows[0] + 1) + ':$' + L + '$' + (Ts.rows[Ts.rows.length - 1] + 1) : L + ':' + L; }
+// arama kutusunda `by` yoksa: 1) kutudaki değerin bulunduğu sütun (kutunun altında durduğu sütun önce) 2) kutu aynı sayfada tablonun bir sütununun altındaysa o sütun 3) ilk metin sütunu
+function lkAutoKey(wb, S, Ts, L, cs) {
+  const under = cs === S && Ts.cols.some(c => c.index === L.cell.c) ? L.cell.c : null;
+  const kv = wb.value(cs, L.cell.r, L.cell.c);
+  if (kv != null && kv !== '') {
+    const hits = Ts.cols.map(c => c.index).filter(c => Ts.rows.some(r => same(wb.value(S, r, c), kv)));
+    if (hits.length) { L._autoKey = true; return under != null && hits.includes(under) ? under : hits[0]; }
+  }
+  if (under != null) { L._autoKey = true; return under; }
+  return lkKey(wb, S, Ts, L, null);
+}
 function lkKey(wb, S, Ts, L, prefer) {
   if (L.by != null) return mustCol(wb, Ts, L.by, '`by`');
   if (prefer != null && Ts.byKey.has(norm(prefer))) return Ts.byKey.get(norm(prefer));   // aynı adlı başlık (lookup Ürün … → kaynakta Ürün)
@@ -4235,21 +4261,29 @@ function doLookup(ctx, L) {
   if (!Ts.cols.length || !Ts.rows.length) fail('`' + L.word + '`: «' + wb.sheets[S].name + '» sayfasında tablo yok');
   const cs = L.cell.sheet != null ? wb.sheetIndex(String(L.cell.sheet).trim()) : home;
   if (cs < 0) fail('`' + L.word + '`: «' + L.cell.sheet + '» sayfası yok' + hint(L.cell.sheet, sheetNames(wb)));
-  const key = lkKey(wb, S, Ts, L, null);
+  const key = L.by != null ? lkKey(wb, S, Ts, L, null) : lkAutoKey(wb, S, Ts, L, cs);
   const gets = L.all ? Ts.cols.map(c => c.index).filter(c => c !== key) : L.get.map(n => mustCol(wb, Ts, n, '`get`'));
   if (!gets.length) fail('`' + L.word + '`: getirilecek sütun yok');
   if (L.names && L.names.length !== gets.length) fail('`name`: ' + gets.length + ' sütun için ' + L.names.length + ' başlık yazılmış');
   let ti = cs, tr = L.cell.r, tc = L.cell.c + 1;
   if (L.pos) { ti = L.pos.sheet != null ? wb.sheetIndex(String(L.pos.sheet).trim()) : home; if (ti < 0) fail('`to`: «' + L.pos.sheet + '» sayfası yok' + hint(L.pos.sheet, sheetNames(wb))); tr = L.pos.r; tc = L.pos.c; }
+  // `to C19 and D19` / `to C19:D19`: her getirilen sütun sırayla kendi hücresine; tek hücre: ilki oraya, kalanı yanına
+  const PL = L.posList && L.posList.length > 1 ? L.posList : null;
+  if (PL) {
+    if (PL.some(p => (p.sheet != null ? wb.sheetIndex(String(p.sheet).trim()) : home) !== ti)) fail('`to`: hedef hücreler aynı sayfada olmalı');
+    if (PL.length !== gets.length) fail('`to`: ' + gets.length + ' sütun getiriliyor ama ' + PL.length + ' hedef hücre yazılmış (' + PL.map(p => X.addr(p.r, p.c)).join(', ') + '); ikisi eşit olmalı ya da yalnız ilk hücreyi yazın (kalanlar yanına gelir)');
+  }
+  const TR = j => PL ? PL[j].r : tr, TC = j => PL ? PL[j].c : tc + j;
   const sname = wb.sheets[S].name, pre = ti === S ? '' : quoteSheet(sname) + '!';
   const cellRef = (cs === ti ? '' : quoteSheet(wb.sheets[cs].name) + '!') + '$' + X.colName(L.cell.c) + '$' + (L.cell.r + 1);
-  if (ti === cs) for (let j = 0; j < gets.length; j++) if (tc + j === L.cell.c && (tr === L.cell.r || (L.names && tr + 1 === L.cell.r))) fail('`' + L.word + '`: hedef, arama hücresinin üstüne geliyor; başka bir yer yazın (ör. to ' + X.addr(L.cell.r, L.cell.c + 1) + ')');
-  const hrow = L.names ? tr : null, frow = L.names ? tr + 1 : tr;
+  if (ti === cs) for (let j = 0; j < gets.length; j++) if (TC(j) === L.cell.c && (TR(j) === L.cell.r || (L.names && TR(j) + 1 === L.cell.r))) fail('`' + L.word + '`: hedef, arama hücresinin üstüne geliyor; başka bir yer yazın (ör. to ' + X.addr(L.cell.r, L.cell.c + 1) + ')');
+  const HR = j => L.names ? TR(j) : null, FR = j => L.names ? TR(j) + 1 : TR(j);
+  const frow = FR(0);
   // aynı sayfada: hedef aranan tablonun aranan / getirilen sütunlarına düşerse döngüsel başvuru olur
-  if (ti === S) for (let j = 0; j < gets.length; j++) { const c = tc + j; if ((c === key || gets.includes(c)) && [hrow, frow].some(r => r != null && r >= (Ts.hr >= 0 ? Ts.hr : Ts.rows[0]) && r <= Ts.rows[Ts.rows.length - 1])) fail('`' + L.word + '`: hedef ' + X.addr(frow, c) + ' aranan tablonun «' + colLabel(Ts, c) + '» sütununda; döngüsel başvuru olur. Tablonun dışında bir hücre yazın (ör. to ' + X.addr(L.cell.r, Math.max(Ts.c1 + 1, L.cell.c + 1)) + ')'); }
+  if (ti === S) for (let j = 0; j < gets.length; j++) { const c = TC(j); if ((c === key || gets.includes(c)) && [HR(j), FR(j)].some(r => r != null && r >= (Ts.hr >= 0 ? Ts.hr : Ts.rows[0]) && r <= Ts.rows[Ts.rows.length - 1])) fail('`' + L.word + '`: hedef ' + X.addr(FR(j), c) + ' aranan tablonun «' + colLabel(Ts, c) + '» sütununda; döngüsel başvuru olur. Tablonun dışında bir hücre yazın (ör. to ' + X.addr(L.cell.r, Math.max(Ts.c1 + 1, L.cell.c + 1)) + ')'); }
   // üzerine yazma denetimi
   const over = [];
-  for (let j = 0; j < gets.length; j++) for (const r of (hrow != null ? [hrow, frow] : [frow])) { const o = wb.cell(ti, r, tc + j); if (filled(o)) over.push(X.addr(r, tc + j)); }
+  for (let j = 0; j < gets.length; j++) for (const r of (L.names ? [HR(j), FR(j)] : [FR(j)])) { const o = wb.cell(ti, r, TC(j)); if (filled(o)) over.push(X.addr(r, TC(j))); }
   if (over.length && !ctx.opts.overwrite) {
     const info = { message: over.length + ' dolu hücrenin üzerine yazılacak (' + over.slice(0, 6).join(', ') + (over.length > 6 ? '…' : '') + ').', cells: over };
     if (typeof ctx.opts.confirm === 'function') { /* eşzamanlı akışta sorulamaz: çağıran önce sorar */ }
@@ -4259,9 +4293,9 @@ function doLookup(ctx, L) {
   const hst = Ts.hr >= 0 ? copyStyle(wb.cell(S, Ts.hr, Ts.cols[0].index)) : { b: true };
   gets.forEach((g, j) => {
     const f = 'IFERROR(INDEX(' + pre + lkRange(wb, S, Ts, g, sameS) + ',MATCH(' + cellRef + ',' + pre + lkRange(wb, S, Ts, key, sameS) + ',0)),"")';
-    wb.patchCell(ti, frow, tc + j, { f, v: null });
-    const nf = wb.numFmt ? wb.numFmt(S, Ts.rows[0], g) : null; if (nf && nf !== 'General') wb.setStyle(ti, frow, tc + j, { nf });
-    if (hrow != null) { wb.patchCell(ti, hrow, tc + j, { v: L.names[j], f: null }); if (hst) wb.setStyle(ti, hrow, tc + j, Object.assign({}, hst, { nf: null })); }
+    wb.patchCell(ti, FR(j), TC(j), { f, v: null });
+    const nf = wb.numFmt ? wb.numFmt(S, Ts.rows[0], g) : null; if (nf && nf !== 'General') wb.setStyle(ti, FR(j), TC(j), { nf });
+    if (L.names) { wb.patchCell(ti, HR(j), TC(j), { v: L.names[j], f: null }); if (hst) wb.setStyle(ti, HR(j), TC(j), Object.assign({}, hst, { nf: null })); }
   });
   let listNote = '';
   if (L.list) {
@@ -4273,10 +4307,11 @@ function doLookup(ctx, L) {
   wb.recalc();
   const kName = colLabel(Ts, key), cur = wb.display(cs, L.cell.r, L.cell.c);
   let dup = 0; if (cur !== '') { const kv = wb.value(cs, L.cell.r, L.cell.c); for (const r of Ts.rows) if (same(wb.value(S, r, key), kv)) dup++; }
-  const rng = X.addr(frow, tc) + (gets.length > 1 ? ':' + X.addr(frow, tc + gets.length - 1) : '');
+  const rng = PL ? gets.map((g, j) => X.addr(FR(j), TC(j))).join(', ') : X.addr(frow, tc) + (gets.length > 1 ? ':' + X.addr(frow, tc + gets.length - 1) : '');
   res.messages.push(X.addr(L.cell.r, L.cell.c) + ' arama kutusu oldu: yazılan değer «' + sname + '» sayfasının «' + kName + '» sütununda aranır; ' + gets.map(g => colLabel(Ts, g)).join(', ') + ' → ' + (ti !== home ? '«' + wb.sheets[ti].name + '» ' : '') + rng + ' (canlı formül).' +
+    (L.by == null && Ts.cols.length > 1 ? ' Başka sütunda aramak için: by <sütun adı>.' : '') +
     (cur === '' ? ' ' + X.addr(L.cell.r, L.cell.c) + ' şu an boş: aranacak değeri yazın.' : dup > 1 ? ' «' + cur + '» ' + dup + ' satırda var; ilki getirilir.' : dup === 0 ? ' «' + cur + '» bulunamadı (sonuç boş).' : '') + listNote);
-  res.steps.push({ kind: 'lookup', sheet: wb.sheets[ti].name, cell: X.addr(L.cell.r, L.cell.c), range: rng, cells: gets.map((g, j) => [frow, tc + j]), count: 0, rows: [] });
+  res.steps.push({ kind: 'lookup', sheet: wb.sheets[ti].name, cell: X.addr(L.cell.r, L.cell.c), range: rng, cells: gets.map((g, j) => [FR(j), TC(j)]), count: 0, rows: [] });
 }
 
 // ================= Ek eylemler: `add graph …` · `add pic …` (adımın içinde, istenen sayıda) =================
@@ -5373,7 +5408,7 @@ function buildCards() {
   W('graph-type', SG, 'Grafik türü · size', 'sütun çubuk çizgi pasta alan dağılım', 'Tür: column bar line pie area scatter doughnut stacked. Boyut: size 8x15 (hücre) ya da size 480x300 (piksel).', 'add pie graph to K1 x Ürün y Tutar size 6x14');
   W('pic', SG, 'pic', 'picture, image, resim, görsel', 'Hücreye görsel ekler; dosya penceresi açılır. size 300x200, size 4x6 (hücre), fit (sığdır), from clipboard (panodan).', 'add pic to K2', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
   W('pic-edit', SG, 'Görseli düzenleme', 'sürükle, boyutla', 'Görseli sürükleyip taşıyın; seçip sağ alt tutamaçtan boyutlayın (Shift: serbest oran); Delete siler. Sağ tık: Kes · Kopyala · Öne getir · Arkaya gönder · Hücreye sığdır · Özgün boyut · Değiştir… · Sil. Ctrl+V ya da dosyayı sayfaya bırakmak da ekler; modern görünümde "Görsel" düğmesi ve "Görseller" şeridi vardır. Asistan sekmesi açıkken yapıştırılan görsel asistana, değilken tabloya gider.', 'add pic to K2 size 300x200', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
-  W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada (in yazılmazsa aynı sayfada) aranır, istediğiniz sütunlar yanına canlı formülle gelir. Hücre yerine sütun yazarsanız her satır için arar (DÜŞEYARA gibi).', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup P1 in Sayfa2 get all' });
+  W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada (in yazılmazsa aynı sayfada) aranır, istediğiniz sütunlar yanına canlı formülle gelir. Hücre yerine sütun yazarsanız her satır için arar (DÜŞEYARA gibi).', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup B19 get Müşteri and Fiyat to C19 and D19 (her sütun kendi hücresine; by yazılmazsa B19\'un altındaki / değerin bulunduğu sütunda arar) · lookup P1 in Sayfa2 get all' });
   W('lookup-col', SL, 'lookup Sütun … to Sütun', 'bul', 'Sütun boyu arama: etkin tablonun her satırındaki değer kaynakta aranır, getirilen sütun hedef sütunun aynı satırına canlı formülle (EĞERHATA(İNDİS(…;KAÇINCI(…)))) yazılır. Çok sütun yan yana; name başlık; dolu hedefte onay sorulur. in yazılmazsa aynı sayfada aranır.', 'lookup Ürün in Sayfa2 get Kategori to K', { ex2: 'bul Ürün in Sayfa2 getir Fiyat, Kategori to K name Birim, Tür · lookup Ürün get Fiyat to G (aynı sayfada)' });
   W('get', SK, 'get', 'al, getir', 'Hücre / aralık değerini alır ve hedefe yazar (get = list): get E2:E5 to K1 · get Sayfa2!B2 to K1 (başka sayfadan) · get D2:E4 to K1 (çok sütun yan yana). lookup içinde getirilecek sütunlardır (get all = hepsi).', 'get E2:E5 to K1', { ex2: 'get Sayfa2!B2:B4 to K1 · lookup P1 in Sayfa2 get Kategori' });
   W('cellsrc', SK, 'F2:F5 (hücre kaynağı)', 'hücre, aralık', 'Sütun adı yerine hücre ya da aralık yazılır; satırlar aralıktan gelir. Hesap da olur (E2:E5 * 2 · K1 * 1.2). Yan yana aralıklar aynı satırları kapsamalıdır; aralık ile sütun adı karışmaz. Hedefte başlık yazılmaz.', 'list E2:E5 * 2 to K1 name İki kat', { ex2: 'get D2:E4 to K1 · E2:E9 if value > 100 to K1 · link E2:E5 to K1' });

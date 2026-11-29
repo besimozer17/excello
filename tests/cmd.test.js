@@ -1453,6 +1453,19 @@ test('sütun sütun renk: color yellow Pahalı · color yellow K · birden çok 
 // =================== 29.11: sütun boyu lookup · aynı sayfada lookup ===================
 const siparis = () => mk({ Sayfa1: [['Ürün', 'Adet', 'Kategori'], ['Kalem', 3, null], ['Klavye', 1, null], ['Silgi', 4, null], ['Kulaklık', 2, null]],
   Sayfa2: [['Ad', 'Fiyat', 'Kategori'], ['Kulaklık', 899, 'Elektronik'], ['Kalem', 12.5, 'Kırtasiye'], ['Klavye', 1250, 'Elektronik']], Bos: [] });
+test('arama kutusu: to C19 and D19 · to C19:D19 · by yoksa kutunun sütunu / değerin bulunduğu sütun (29.11 kullanıcı)', async () => {
+  const rows = [['Sipariş', 'Ürün', 'Müşteri', 'Fiyat'], ['S1', 'Kalem', 'Ali', 10], ['S2', 'Defter', 'Veli', 25], ['S3', 'Silgi', 'Ayşe', 5]];
+  const lk = v => { const r = rows.map(x => x.slice()); while (r.length < 18) r.push([]); r.push([null, v]); return mk({ Sayfa1: r }); };
+  for (const t of ['lookup B19 get Müşteri and Fiyat to C19 and D19', 'lookup B19 get Müşteri, Fiyat to C19, D19', 'lookup B19 get Müşteri ve Fiyat to C19:D19', 'lookup B19 get Müşteri, Fiyat to C19 D19', 'lookup B19 get Müşteri and Fiyat', 'bul B19 getir Müşteri, Fiyat to C19']) {
+    const wb = lk('Defter'); await mustOk(wb, t); eq([val(wb, 'C19'), val(wb, 'D19')], ['Veli', 25], t);
+  }
+  let wb = lk('Defter'); await mustOk(wb, 'lookup B19 get Müşteri, Fiyat to E19 and C19'); eq([val(wb, 'E19'), val(wb, 'C19'), val(wb, 'D19')], ['Veli', 25, null], 'hedef sırası serbest');
+  wb = lk(null); await mustOk(wb, 'lookup B19 get Müşteri, Fiyat to C19'); ok(/\$B\$2:\$B\$4/.test(fml(wb, 'C19')), 'kutu boş: altında durduğu Ürün sütununda arar');
+  wb = mk({ Sayfa1: [['Sipariş', 'Ürün', 'Müşteri'], ['S1', 'Kalem', 'Ali'], ['S2', 'Defter', 'Veli'], [], ['Veli']] }); await mustOk(wb, 'lookup A5 get Ürün to B5'); eq(val(wb, 'B5'), 'Defter', 'değer Müşteri sütununda bulundu');
+  wb = lk('Defter'); await mustOk(wb, 'lookup B19 by Sipariş get Müşteri to C19'); eq(val(wb, 'C19'), '', 'by yazılınca o sütun');
+  const b = await run(lk('Defter'), 'lookup B19 get Müşteri, Fiyat to C19, D19, E19'); ok(!b.ok); has(b.error, '2 sütun getiriliyor ama 3 hedef');
+  wb = lk('Defter'); await mustOk(wb, 'lookup B19 get Müşteri, Fiyat to C19, E19 name Kim, Tutar'); eq([val(wb, 'C19'), val(wb, 'E19'), val(wb, 'C20'), val(wb, 'E20')], ['Kim', 'Tutar', 'Veli', 25], 'name: başlık hedefe, değer altına');
+});
 test('sütun boyu lookup: lookup Ürün in Sayfa2 get Kategori to C — her satıra göreli canlı formül; çok sütun, name, by, Türkçe, onay, hatalar', async () => {
   let wb = siparis(); let r = await mustOk(wb, 'lookup Ürün in Sayfa2 get Kategori to C', { overwrite: false });
   eq(fml(wb, 'C2'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A2,Sayfa2!A:A,0)),"")'); eq(fml(wb, 'C5'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A5,Sayfa2!A:A,0)),"")');
