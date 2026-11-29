@@ -3201,7 +3201,7 @@ function parseLookup(src) {
   if (li < 0) return null;
   const nxt = tk[li + 1];
   // yalnız adımın başında ya da ardından hücre / in / get geliyorsa komuttur ("Bul" başlıklı sütun karışmasın)
-  const isAddrT = t => !!t && t.t === 'id' && RE_ADDR.test(t.v) && /^[A-Z]/.test(t.v);
+  const isAddrT = t => !!t && t.t === 'id' && RE_ADDR.test(t.v);
   const keyW = t => t && t.t === 'id' ? fold(t.v) : '';
   // sütun boyu: `lookup Ürün in Sayfa2 get Kategori to C` (ardından ad + adımda get / getir)
   const colForm = !!nxt && (nxt.t === 'id' || nxt.t === 'str' || nxt.t === 'bq') && !isAddrT(nxt) && tk.some(t => ['get', 'getir'].includes(keyW(t)));
@@ -4235,11 +4235,13 @@ const RE_CELLCOND = /(==|!=|<>|>=|<=|=|>|<)(\s*)(\$?[A-Z]{1,3}\$?[1-9]\d{0,6})(?
 // ($B$2:$B$15): bütün sütun formülün kendi hücresini ya da arama hücresini kapsayıp döngüsel başvuru / kendini bulma yapabilir
 function lkRange(wb, S, Ts, c, same) { const L = X.colName(c); return same ? '$' + L + '$' + (Ts.rows[0] + 1) + ':$' + L + '$' + (Ts.rows[Ts.rows.length - 1] + 1) : L + ':' + L; }
 // arama kutusunda `by` yoksa: 1) kutudaki değerin bulunduğu sütun (kutunun altında durduğu sütun önce) 2) kutu aynı sayfada tablonun bir sütununun altındaysa o sütun 3) ilk metin sütunu
+// arama karşılaştırması: büyük / küçük harf (Türkçe İ-ı dahil) ve baş / son boşluk fark etmez
+function lkSame(a, b) { const n = v => typeof v === 'string' ? v.trim().toLocaleLowerCase('tr') : v; return same(n(a), n(b)); }
 function lkAutoKey(wb, S, Ts, L, cs) {
   const under = cs === S && Ts.cols.some(c => c.index === L.cell.c) ? L.cell.c : null;
   const kv = wb.value(cs, L.cell.r, L.cell.c);
   if (kv != null && kv !== '') {
-    const hits = Ts.cols.map(c => c.index).filter(c => Ts.rows.some(r => same(wb.value(S, r, c), kv)));
+    const hits = Ts.cols.map(c => c.index).filter(c => Ts.rows.some(r => !(cs === S && r === L.cell.r && c === L.cell.c) && lkSame(wb.value(S, r, c), kv)));
     if (hits.length) { L._autoKey = true; return under != null && hits.includes(under) ? under : hits[0]; }
   }
   if (under != null) { L._autoKey = true; return under; }
@@ -4311,8 +4313,12 @@ function doLookup(ctx, L) {
   if (!Ts.cols.length || !Ts.rows.length) fail('`' + L.word + '`: «' + wb.sheets[S].name + '» sayfasında tablo yok');
   const cs = L.cell.sheet != null ? wb.sheetIndex(String(L.cell.sheet).trim()) : home;
   if (cs < 0) fail('`' + L.word + '`: «' + L.cell.sheet + '» sayfası yok' + hint(L.cell.sheet, sheetNames(wb)));
-  const key = L.by != null ? lkKey(wb, S, Ts, L, null) : lkAutoKey(wb, S, Ts, L, cs);
-  const gets = L.all ? Ts.cols.map(c => c.index).filter(c => c !== key) : L.get.map(n => mustCol(wb, Ts, n, '`get`'));
+  // arama kutusu tabloya bitişikse tablo algısı kutunun (ve önceki sonuçların) sütununu da içine alır: kutu satırı dışında verisi olmayan sütun aranacak sütun olamaz
+  const real = c => !(Ts.hr >= 0 && !filled(wb.cell(S, Ts.hr, c))) && (cs !== S || Ts.rows.some(r => r !== L.cell.r && filled(wb.cell(S, r, c))));   // başlıklı tabloda başlıksız sütun da (eski arama kutuları) tablo sayılmaz
+  const Tk = Object.assign({}, Ts, { cols: Ts.cols.filter(c => real(c.index)) });
+  if (!Tk.cols.length) fail('`' + L.word + '`: «' + wb.sheets[S].name + '» sayfasında aranacak tablo yok');
+  const key = L.by != null ? lkKey(wb, S, Ts, L, null) : lkAutoKey(wb, S, Tk, L, cs);
+  const gets = L.all ? Tk.cols.map(c => c.index).filter(c => c !== key) : L.get.map(n => mustCol(wb, Ts, n, '`get`'));
   if (!gets.length) fail('`' + L.word + '`: getirilecek sütun yok');
   if (L.names && L.names.length !== gets.length) fail('`name`: ' + gets.length + ' sütun için ' + L.names.length + ' başlık yazılmış');
   let ti = cs, tr = L.cell.r, tc = L.cell.c + 1;
@@ -4341,8 +4347,15 @@ function doLookup(ctx, L) {
   }
   const kL = X.colName(key), sameS = ti === S;
   const hst = Ts.hr >= 0 ? copyStyle(wb.cell(S, Ts.hr, Ts.cols[0].index)) : { b: true };
+  // by yazılmadıysa değer anahtar sütunda yoksa öteki sütunlarda da aranır (önce metin sütunları; en çok 4 ek sütun); hedef sütunlar dışarıda
+  const tset = new Set(gets.map((g, j) => TC(j)));
+  const alt = L.by != null ? [] : Tk.cols.map(c => c.index).filter(c => c !== key && !(ti === S && tset.has(c)))
+    .map((c, i) => ({ c, i, num: numericCol(wb, S, c, Ts.rows).num })).sort((a, b) => (a.num - b.num) || (a.i - b.i)).slice(0, 4).map(o => o.c);
+  const kRng = c => pre + lkRange(wb, S, Ts, c, sameS);
+  let mx = alt.length ? alt.slice().reverse().reduce((acc, c) => acc == null ? 'MATCH(' + cellRef + ',' + kRng(c) + ',0)' : 'IFERROR(MATCH(' + cellRef + ',' + kRng(c) + ',0),' + acc + ')', null) : null;
+  mx = 'IFERROR(MATCH(' + cellRef + ',' + kRng(key) + ',0),' + (mx ? 'IFERROR(MATCH(TRIM(' + cellRef + '),' + kRng(key) + ',0),' + mx + ')' : 'MATCH(TRIM(' + cellRef + '),' + kRng(key) + ',0)') + ')';
   gets.forEach((g, j) => {
-    const f = 'IFERROR(INDEX(' + pre + lkRange(wb, S, Ts, g, sameS) + ',MATCH(' + cellRef + ',' + pre + lkRange(wb, S, Ts, key, sameS) + ',0)),"")';
+    const f = 'IFERROR(INDEX(' + pre + lkRange(wb, S, Ts, g, sameS) + ',' + mx + '),"")';
     wb.patchCell(ti, FR(j), TC(j), { f, v: null });
     const nf = wb.numFmt ? wb.numFmt(S, Ts.rows[0], g) : null; if (nf && nf !== 'General') wb.setStyle(ti, FR(j), TC(j), { nf });
     if (L.names) { wb.patchCell(ti, HR(j), TC(j), { v: L.names[j], f: null }); if (hst) wb.setStyle(ti, HR(j), TC(j), Object.assign({}, hst, { nf: null })); }
@@ -4356,10 +4369,10 @@ function doLookup(ctx, L) {
   }
   wb.recalc();
   const kName = colLabel(Ts, key), cur = wb.display(cs, L.cell.r, L.cell.c);
-  let dup = 0; if (cur !== '') { const kv = wb.value(cs, L.cell.r, L.cell.c); for (const r of Ts.rows) if (same(wb.value(S, r, key), kv)) dup++; }
+  let dup = 0; if (cur !== '') { const kv = wb.value(cs, L.cell.r, L.cell.c); for (const r of Ts.rows) if (lkSame(wb.value(S, r, key), kv)) dup++; if (!dup && alt.some(c => Ts.rows.some(r => lkSame(wb.value(S, r, c), kv)))) dup = 1; }
   const rng = PL ? gets.map((g, j) => X.addr(FR(j), TC(j))).join(', ') : X.addr(frow, tc) + (gets.length > 1 ? ':' + X.addr(frow, tc + gets.length - 1) : '');
   res.messages.push(X.addr(L.cell.r, L.cell.c) + ' arama kutusu oldu: yazılan değer «' + sname + '» sayfasının «' + kName + '» sütununda aranır; ' + gets.map(g => colLabel(Ts, g)).join(', ') + ' → ' + (ti !== home ? '«' + wb.sheets[ti].name + '» ' : '') + rng + ' (canlı formül).' +
-    (L.by == null && Ts.cols.length > 1 ? ' Başka sütunda aramak için: by <sütun adı>.' : '') +
+    (alt.length ? ' Orada yoksa ' + alt.map(c => '«' + colLabel(Ts, c) + '»').join(', ') + ' sütun' + (alt.length > 1 ? 'larına' : 'una') + ' da bakılır; yalnız bir sütunda aramak için: by <sütun adı>.' : '') + ' Büyük / küçük harf fark etmez.' +
     (cur === '' ? ' ' + X.addr(L.cell.r, L.cell.c) + ' şu an boş: aranacak değeri yazın.' : dup > 1 ? ' «' + cur + '» ' + dup + ' satırda var; ilki getirilir.' : dup === 0 ? ' «' + cur + '» bulunamadı (sonuç boş).' : '') + listNote);
   res.steps.push({ kind: 'lookup', sheet: wb.sheets[ti].name, cell: X.addr(L.cell.r, L.cell.c), range: rng, cells: gets.map((g, j) => [FR(j), TC(j)]), count: 0, rows: [] });
 }
@@ -4652,8 +4665,70 @@ function extractLive(src) {
   }
   return null;
 }
+// ================= except / hariç: `all color green except A5` · `clear C except rows 3` · `list all to K except A` =================
+// Öğeler: hücre (A5) · aralık (A5:B7) · satır (rows 3 · rows 3:5) · sütun (A · Fiyat); virgül / and / ve ile çoğaltılır.
+const EXC_RE = /(^|\s)(except|excluding|but\s+not|other\s+than|apart\s+from|without|wot|hari[çc]|d[ıi][şs][ıi]nda)(?=\s)/giu;
+const EXC_ITEM = /^(?:(?:rows?|lines?|sat[ıi]r(?:lar)?)\s+(\d+)(?:\s*(?::|-|to\s)\s*(\d+))?|(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})(?::(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}))?|`([^`]+)`|([\p{L}_][\p{L}\p{N}_]*))/iu;
+function extractExcept(src) {
+  const masked = src.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, m => '_'.repeat(m.length));
+  const stopW = n => { const f = fold(n); return Object.prototype.hasOwnProperty.call(KW, f) || IT_W.has(f) || Object.prototype.hasOwnProperty.call(COLORS, f) || NAMEW.has(f) || LOGIC.has(n) || THEN_RE.test(n) || LOOKUP_W.has(f); };
+  const re = new RegExp(EXC_RE.source, 'giu'); let m;
+  while ((m = re.exec(masked))) {
+    const ws = m.index + m[1].length, native = /^(without|wot|hari[çc])$/i.test(m[2]);
+    let p = re.lastIndex; const items = [];
+    for (;;) {
+      const sp = /^\s*/.exec(masked.slice(p))[0].length, x = EXC_ITEM.exec(masked.slice(p + sp)); if (!x) break;
+      let it;
+      if (x[1]) it = { kind: 'rows', a: +x[1], b: +(x[2] || x[1]) };
+      else if (x[3]) it = { kind: 'ref', a: x[3].replace(/\$/g, '').toUpperCase(), b: (x[4] || x[3]).replace(/\$/g, '').toUpperCase() };
+      else { const n = x[5] || x[6]; if (!x[5] && stopW(n)) break; it = { kind: 'col', v: n }; }
+      it.text = x[0]; items.push(it); p += sp + x[0].length;
+      const sep = /^\s*(?:,|(?:and|ve)(?=\s))\s*/i.exec(masked.slice(p)); if (!sep) break;
+      const nx = EXC_ITEM.exec(masked.slice(p + sep[0].length)); if (!nx || (nx[6] && stopW(nx[6]))) break;   // and color … : adımın kalanı
+      p += sep[0].length;
+    }
+    if (!items.length) continue;
+    if (native && items.every(i => i.kind === 'col')) continue;   // wot A, B: listeden sütun çıkarır (eski anlam)
+    return { rest: src.slice(0, ws) + ' '.repeat(p - ws) + src.slice(p), items, word: m[2], s: ws, e: p };
+  }
+  return null;
+}
+function exceptApply(ctx, st) {
+  const wb = ctx.wb, si = ctx.si, EX = st.except, T = table(wb, si), w = '`' + EX.word + '`';
+  const cells = [], rowsEx = new Set(), colsEx = [];
+  for (const it of EX.items) {
+    if (it.kind === 'rows') { for (let r = Math.min(it.a, it.b); r <= Math.max(it.a, it.b) && rowsEx.size < 100000; r++) rowsEx.add(r - 1); }
+    else if (it.kind === 'ref') { const a = parseAddrRef(it.a), b = parseAddrRef(it.b); for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) { cells.push([r, c]); if (cells.length > 50000) fail(w + ': aralık çok büyük'); } }
+    else colsEx.push(mustCol(wb, T, it.v, w));
+  }
+  const inPlace = st.paint || st.erase;
+  const target = !inPlace && (st.to != null || st.new || st.append || st.appendTo || (st.agg && st.agg.length) || (st.list && !st.color));
+  const structural = !inPlace && ((st.del && !st.erase) || st.move);
+  if (target || structural) {
+    if (cells.length) fail(w + ': tek hücre (' + EX.items.filter(x => x.kind === 'ref').map(x => x.text).join(', ') + ') yalnız yerinde yapılan işlerde dışarıda tutulur (color, clear, hesap). Listeden / silmeden çıkarmak için satır ya da sütun yazın (ör. ' + EX.word + ' rows ' + (cells[0][0] + 1) + ' · ' + EX.word + ' ' + X.colName(cells[0][1]) + ')');
+    if (colsEx.length) {
+      if (structural) fail(w + ': satır silme / taşımada sütun dışarıda tutulamaz; satır yazın (ör. ' + EX.word + ' rows 3)');
+      const nt = EX.rest + ' wot ' + colsEx.map(c => X.colName(c)).join(', '), errs = [], s2 = parseStep(cleanText(nt), 0, st.index, errs);
+      if (errs.length) fail(w + ': ' + errs[0].msg); s2.lineText = nt; s2.except = EX; st = s2;
+    }
+    if (rowsEx.size) { const base = Array.isArray(ctx.chain) ? ctx.chain : T.rows; ctx.chain = base.filter(r => !rowsEx.has(r)); }
+    return { st, keep: null };
+  }
+  const d = wb.dims(si), lastC = Math.max((d && d.cols ? d.cols : 1) - 1, T.c1), keys = new Map(), add = (r, c) => keys.set(r + ':' + c, [r, c]);
+  cells.forEach(x => add(x[0], x[1]));
+  for (const r of rowsEx) for (let c = 0; c <= lastC; c++) add(r, c);
+  const r0 = T.hr >= 0 ? T.hr : T.start, r1 = Math.max(T.last, d && d.rows ? d.rows - 1 : 0);
+  for (const c of colsEx) for (let r = r0; r <= r1; r++) add(r, c);
+  const keep = [...keys.values()].map(([r, c]) => { const o = wb.cell(si, r, c); return [r, c, o ? { v: o.v, f: o.f, s: o.s ? JSON.parse(JSON.stringify(o.s)) : null } : null]; });
+  return { st, keep };
+}
 function parseStep(src, off, index, errors) {
+  // H1 = A4*C5*D6 → A4*C5*D6 to H1 (hücreye hesap yaz)
+  { const m = /^(\s*)(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})\s*=(?!=)\s*(\S.*?)\s*$/u.exec(src); if (m && !/(^|\s)(to|if|then)(\s|$)/i.test(m[3]) && !/->/.test(m[3])) src = m[1] + (/^(list|get|copy|sum|avg|average|count|min|max|link)/i.test(m[3]) ? '' : 'list ') + m[3] + ' to ' + m[2].toUpperCase(); }
+  // Carp(A4, C5, D6) to H1: yalnız hücre alan fonksiyon çağrısı tek değerdir (her satıra yazılmaz)
+  { const m = /^(\s*)(?:(?:list|get)\s+)?([\p{L}_][\p{L}\p{N}_]*\(\s*\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(?:\s*,\s*\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})*\s*\))(\s+to\s.*)$/u.exec(src); if (m) src = m[1] + 'list (' + m[2] + ')' + m[3]; }
   const SR = extractSameRow(src); const src0 = src; if (SR) src = SR.rest;
+  const EX = extractExcept(src); if (EX) src = EX.rest;
   const LV = /^\s*(rule|kural|copy\s+rules?|kopyala\s+kural|lives|canl[ıi]lar|(del|delete|sil|remove|kald[ıi]r)\s+(live|canl[ıi]|lives|canl[ıi]lar))(?![\p{L}\p{N}_])/iu.test(src) ? null : extractLive(src); if (LV) src = LV.rest;
   const VL = extractValues(src);
   const st = parseStepX(rewriteSet(VL ? VL.rest : src), off, index, errors);
@@ -4676,6 +4751,7 @@ function parseStep(src, off, index, errors) {
     st.blocks.push({ kw: 'same', word: SR.word, s: off + SR.s, e: off + SR.e, extra: true }); st.spans.push({ s: off + SR.s, e: off + SR.e, type: 'kw' });
     st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
   }
+  if (EX) { st.except = EX; st.spans.push({ s: off + EX.s, e: off + EX.s + EX.word.length, type: 'kw' }); st.spans.sort((a, b) => a.s - b.s); }
   st.text = src0; return st;
 }
 // `Sayfa2!Fiyat` (sütun adının başında sayfa) = `from Sayfa2`. Hedef (`to Sayfa2!E`) ve hücre / aralık (`Sayfa2!B2:B10`) başvurusu
@@ -5081,6 +5157,13 @@ function itStep(ctx, st) {
     ctx.chain = rows; ctx.res.messages.push(`${sp[0].v} = ${txt} (önceki adımın ${rows.length} satırı).`);
     return s2;
   };
+  if ((!L || !L.cells.length) && ctx.prevExpr) {
+    // önceki adım hesap yazdı, hedefi yoktu: them = o hesap (d*f send them to J → copy d*f to J)
+    const keepChain = ctx.chain, s2 = reparse(replaceSpots(st.text, spots, ctx.prevExpr).replace(/^(\s*)copy(?=\s)/i, '$1list'), ctx.prevExpr);
+    ctx.chain = Array.isArray(keepChain) && keepChain.length && keepChain.every(r => T.rowSet.has(r)) && keepChain.length < T.rows.length ? keepChain : null;
+    ctx.res.messages.push(`${sp[0].v} = ${ctx.prevExpr}.`);
+    return s2;
+  }
   if ((!L || !L.cells.length) && Array.isArray(ctx.chain) && ctx.chain.length && T.cols.length) {
     let cols = (ctx.prevCols || []).filter(c => T.cols.some(o => o.index === c));
     if (!cols.length) cols = T.cols.map(c => c.index);
@@ -5135,7 +5218,19 @@ async function execStep(ctx, st) {
     if (!cols.length && !(st.src || []).length) for (const cd of st.conds || []) { const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name') { const c = resolveIn(ctx.wb, T, n.v); if (c >= 0) cols.push(c); } for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); }; walk(cd.ast); }
     ctx.prevCols = [...new Set(cols)];
   } catch (e) { ctx.prevCols = []; }
+  // sonraki adımın them'i için: bu adım yalnız hesap yazdıysa (d*f · (d+c)*f, Adet) ve hedefi yoksa them = o hesap (d*f send them to J)
+  { const sr = st.src || []; ctx.prevExpr = sr.length && sr.some(x => x.kind === 'expr') && sr.every(x => (x.kind === 'expr' || x.kind === 'col') && x.v) && st.to == null && !st.new && !st.append ? sr.map(x => x.v).join(', ') : null; }
+  // except / hariç: dışarıda tutulan hücreler işten önce saklanır, sonra geri konur (yerinde işler); listede satır / sütun çıkarılır
+  let exc = null; const nSteps = ctx.res.steps.length;
+  if (st.except) { const P = exceptApply(ctx, st); st = P.st; exc = P.keep; }
   await execStepMain(ctx, st);
+  if (exc && exc.length) {
+    const set = new Set(exc.map(x => x[0] + ':' + x[1]));
+    for (const [r, c, o] of exc) ctx.wb.setCell(ctx.si, r, c, o);
+    ctx.wb.recalc();
+    for (let k = nSteps; k < ctx.res.steps.length; k++) { const rec = ctx.res.steps[k]; if (rec && Array.isArray(rec.cells) && rec.sheet === ctx.wb.sheets[ctx.si].name) rec.cells = rec.cells.filter(x => !set.has(x[0] + ':' + x[1])); }
+    ctx.res.messages.push('Dışarıda tutuldu (değişmedi): ' + st.except.items.map(x => x.text).join(', ') + '.');
+  }
   if (clr && clr.length) {
     const n = ctx.res.steps.length, nm = ctx.res.messages.length, ch = ctx.chain, errs = [];
     const cs = parseStep('clear ' + cellsText(clr, ''), 0, st.index, errs); if (errs.length) fail(errs[0].msg);
@@ -5232,7 +5327,8 @@ const SPEAK_RULES = [
   [/\b(?:make|do)\s+(?:a\s+|an\s+|the\s+)?(?=(?:copy|list|sum|move|delete|del|clear|count|average|avg|min|max|sort|get|add|append|send|put|place|write|show|display|find|total|remove|highlight|paint)\b)/gi, ''],
   [/\b(?:make|do)\s+(them|it|those|these)\s+(copy|list|sum|move|delete|del|clear|count|average|avg|min|max|sort|get|add|append|send|put|place|write|show|display|find|total|remove|highlight|paint)\b/gi, '$2 $1'],
   [/\b(list|copy|sum|count|average|avg|min|max|total)\s+of\b/gi, '$1'],
-  [/\b(?:please|kindly|just|the|also|too|as\s+well)\b/gi, ' '],
+  [/\s+(?:and\s+)?(?:also|too|as\s+well)\s*$/gi, ''], [/^\s*also\s+/gi, ''], [/\bthen\s+also\b/gi, 'then'],
+  [/\b(?:please|kindly|just|the|too|as\s+well)\b/gi, ' '],
   [/\b(?:is\s+|are\s+)?(?:greater|more|bigger|larger|higher)\s+than\s+or\s+equal(?:\s+to)?\b/gi, '>='],
   [/\b(?:is\s+|are\s+)?(?:less|smaller|lower|fewer)\s+than\s+or\s+equal(?:\s+to)?\b/gi, '<='],
   [/\bat\s+least\b/gi, '>='], [/\bat\s+most\b/gi, '<='],
@@ -5310,8 +5406,12 @@ function speak(line, wb, si) {
   const nthCol = n => { if (!T || !T.cols.length) return null; const c = n < 0 ? T.cols[T.cols.length - 1] : T.cols[n - 1]; return c ? c.letter : null; };
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\s+(?:column|col)\b/gi, (m, w) => { const n = SPEAK_ORD[w.toLowerCase()] || parseInt(w, 10); return nthCol(n) || m; });
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(?:column|col)\s+(\d+)\b/gi, (m, d) => nthCol(+d) || m);
+  // üs ve yüzde: d^2 → d**2 · %18 / 18% → (18/100)
+  t = t.replace(/\^/g, '**').replace(/%\s*(\d+(?:[.,]\d+)?)/g, (m, n) => '(' + n.replace(',', '.') + '/100)').replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
   for (const [re, to] of SPEAK_RULES) t = t.replace(re, to);
   t = t.replace(/\s+/g, ' ').trim();
+  // also: ardından yalnız renk / başlık geliyorsa aynı işin eki (and), başka iş geliyorsa yeni adım (then)
+  t = t.replace(/\b(?:and\s+)?also\s+([^]*?)(?=\b(?:also|then)\b|$)/gi, (m, seg) => (/^(?:(?:make\s+)?(?:colou?r|paint)\s+\S+|name\s+\S+)\s*$/i.test(seg.trim()) ? 'and ' : 'then ') + seg);
   // B add them · add them from B → add B (adım bölünmeden önce: «add them» ayrı adım sanılmasın)
   t = t.replace(/(^|\bthen\s+|\band\s+)(?:from\s+)?([\p{L}_][\p{L}\p{N}_]*)\s+(?:add|append|include)\s+(?:them|it|this)(?=\s*(?:$|\bthen\b|\band\b))/giu, (m, a, c) => IT_W.has(fold(c)) ? m : a + 'add ' + c);
   t = t.replace(/\b(?:add|append|include)\s+(?:them|it|this)\s+from\s+([\p{L}_][\p{L}\p{N}_]*)/giu, 'add $1');
@@ -5325,6 +5425,15 @@ function speak(line, wb, si) {
     if (!/(^|\s)(to|from|in)(\s|$)/i.test(s)) for (const n of sheets) { if (/\s/.test(n)) continue; const re = new RegExp('(^|\\s)' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'iu'); if (re.test(s) && s.trim().length > n.length) { s = s.replace(re, '$1to ' + n); break; } }
     // satır + renk: make rows 2 green → color green rows 2
     { const m = /(^|\s)(rows \d+(?::\d+)?)(?=\s|$)/i.exec(s); if (m && /(^|\s)(color|colour|make|paint)(\s|$)/i.test(s) && m.index + m[0].length < s.length) s = (s.slice(0, m.index) + s.slice(m.index + m[0].length)).trim() + ' ' + m[2]; }
+    // hesap sözle: multiply A4, C5 and D6 → A4*C5*D6 · divide A by B → A/B · subtract B from A → A-B
+    { let m = /^(?:multiply|product(?: of)?|times|çarp|carp)\s+(.+?)(?=\s+(?:to|copy|name|link|color|if)\b|$)(.*)$/iu.exec(s);
+      if (m) { const it = m[1].split(/\s*(?:,|\band\b|\bve\b|\bby\b|\bwith\b|\bx\b)\s*/i).filter(Boolean); if (it.length > 1) s = it.join('*') + m[2]; }
+      else if ((m = /^(?:divide|böl|bol)\s+(\S+)\s+(?:by|with)\s+(\S+)(.*)$/iu.exec(s))) s = m[1] + '/' + m[2] + m[3];
+      else if ((m = /^(?:subtract|çıkar|cikar)\s+(\S+)\s+from\s+(\S+)(.*)$/iu.exec(s))) s = m[2] + '-' + m[1] + m[3]; }
+    // hesap + send to J (them yazılmadan): d*f copy to J → d*f to J
+    if (!/^copy\b/i.test(s)) s = s.replace(/\s+copy\s+(?=to\s)/i, ' ');
+    // parantezle başlayan hesap: (d+c)*f to J → list (d+c)*f to J
+    if (/^\(/.test(s)) s = 'list ' + s;
     if (i) {
       // özet + hedef, kaynak yok: min to M1 → min them to M1
       s = s.replace(/^(min|max|sum|avg|average|count)\s+(?=to\s)/i, '$1 them ');

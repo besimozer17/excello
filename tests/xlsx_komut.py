@@ -122,7 +122,7 @@ def run(page, xl, S):
     S.check(all(r['live'] and r['src'] for sh in cf0 for r in sh), 'kuralın kaynak metni / canlı işareti yok: %r' % cf0)
     forms = [c for c in dump['cells'] if c.get('f') is not None]
     by = {(c['sheet'], c['addr']): c for c in dump['cells']}
-    S.check(by[('Sayfa1', 'L1')]['f'] == 'IFERROR(INDEX(Sayfa2!B:B,MATCH($K$1,Sayfa2!A:A,0)),"")', 'lookup formülü: %r' % by[('Sayfa1', 'L1')].get('f'))
+    S.check(by[('Sayfa1', 'L1')]['f'] == 'IFERROR(INDEX(Sayfa2!B:B,IFERROR(MATCH($K$1,Sayfa2!A:A,0),IFERROR(MATCH(TRIM($K$1),Sayfa2!A:A,0),IFERROR(MATCH($K$1,Sayfa2!C:C,0),MATCH($K$1,Sayfa2!B:B,0))))),"")', 'lookup formülü: %r' % by[('Sayfa1', 'L1')].get('f'))
     S.check(by[('Sayfa1', 'L1')]['v'] == ['num', 45] and by[('Sayfa1', 'M1')]['v'] == ['str', 'Kırtasiye'], 'lookup değeri: %r %r' % (by[('Sayfa1', 'L1')]['v'], by[('Sayfa1', 'M1')]['v']))
     S.check(by[('Sayfa1', 'P2')].get('f') == 'A2' and by[('Sayfa1', 'Q3')].get('f') == 'D3', 'link (aynı sayfa): %r %r' % (by[('Sayfa1', 'P2')].get('f'), by[('Sayfa1', 'Q3')].get('f')))
     S.check(by[('Sayfa2', 'F2')].get('f') == 'Sayfa1!A2', 'link (başka sayfa): %r' % by[('Sayfa2', 'F2')].get('f'))

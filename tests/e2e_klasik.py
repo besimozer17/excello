@@ -1141,7 +1141,7 @@ def t_dict_set_lookup(a):
     a.command('list Fiyat, Kategori from Sayfa2 if Ürün == "Kalem" to P8')
     eq([a.disp(7, 15), a.disp(7, 16)], ['12,50 ₺', 'Kırtasiye'], 'from:')
     a.command('lookup P10 in Sayfa2 get Fiyat, Kategori to Q10')
-    eq([a.f(9, 16), a.disp(9, 16)], ['IFERROR(INDEX(Sayfa2!B:B,MATCH($P$10,Sayfa2!A:A,0)),"")', ''], 'lookup formülü:')
+    eq([a.f(9, 16), a.disp(9, 16)], ['IFERROR(INDEX(Sayfa2!B:B,IFERROR(MATCH($P$10,Sayfa2!A:A,0),IFERROR(MATCH(TRIM($P$10),Sayfa2!A:A,0),IFERROR(MATCH($P$10,Sayfa2!C:C,0),MATCH($P$10,Sayfa2!B:B,0))))),"")', ''], 'lookup formülü:')
     a.type_cell(9, 15, 'Mouse')
     eq([a.disp(9, 16), a.disp(9, 17)], ['349,00 ₺', 'Elektronik'], 'arama hücresine yazınca:')
 

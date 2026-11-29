@@ -1160,14 +1160,14 @@ test('from Sayfa · hücre başvurulu koşul · lookup (bul ve getir)', async ()
   // canlı: link
   wb = mkb(); wb.begin(); wb.patchCell(0, 0, 7, { v: 'Kalem', f: null }); wb.end();
   await mustOk(wb, 'list Fiyat, Kategori from Sayfa2 if Ad == H1 to I1 link');
-  eq([fml(wb, 'I1'), val(wb, 'I1'), val(wb, 'J1')], ['IFERROR(INDEX(Sayfa2!C:C,MATCH($H$1,Sayfa2!A:A,0)),"")', 12.5, 'Kırtasiye']);
+  eq([fml(wb, 'I1'), val(wb, 'I1'), val(wb, 'J1')], ['IFERROR(INDEX(Sayfa2!C:C,IFERROR(MATCH($H$1,Sayfa2!A:A,0),MATCH(TRIM($H$1),Sayfa2!A:A,0))),"")', 12.5, 'Kırtasiye']);
   wb.begin(); wb.patchCell(0, 0, 7, { v: 'Kulaklık', f: null }); wb.end(); wb.recalc(); eq([val(wb, 'I1'), val(wb, 'J1')], [899, 'Elektronik'], 'arama hücresi değişince güncellenir');
   // lookup kısa yazımı + sıra serbestliği
   const forms = ['lookup H1 in Sayfa2 get Fiyat, Kategori to I1', 'get Fiyat, Kategori to I1 in Sayfa2 lookup H1', 'bul H1 from Sayfa2 getir Fiyat, Kategori to I1 by Ad', 'lookup H1, in Sayfa2, get Fiyat and Kategori, to I1'];
-  for (const f of forms) { wb = mkb(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); eq([fml(wb, 'I1'), fml(wb, 'J1')], ['IFERROR(INDEX(Sayfa2!C:C,MATCH($H$1,Sayfa2!A:A,0)),"")', 'IFERROR(INDEX(Sayfa2!D:D,MATCH($H$1,Sayfa2!A:A,0)),"")'], f); eq(val(wb, 'I1'), '', 'boş arama hücresi → boş sonuç'); }
+  for (const f of forms) { wb = mkb(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); { const by = / by /.test(f); eq([fml(wb, 'I1'), fml(wb, 'J1')], by ? ['IFERROR(INDEX(Sayfa2!C:C,IFERROR(MATCH($H$1,Sayfa2!A:A,0),MATCH(TRIM($H$1),Sayfa2!A:A,0))),"")', 'IFERROR(INDEX(Sayfa2!D:D,IFERROR(MATCH($H$1,Sayfa2!A:A,0),MATCH(TRIM($H$1),Sayfa2!A:A,0))),"")'] : ['IFERROR(INDEX(Sayfa2!C:C,IFERROR(MATCH($H$1,Sayfa2!A:A,0),IFERROR(MATCH(TRIM($H$1),Sayfa2!A:A,0),IFERROR(MATCH($H$1,Sayfa2!D:D,0),IFERROR(MATCH($H$1,Sayfa2!B:B,0),MATCH($H$1,Sayfa2!C:C,0)))))),"")', 'IFERROR(INDEX(Sayfa2!D:D,IFERROR(MATCH($H$1,Sayfa2!A:A,0),IFERROR(MATCH(TRIM($H$1),Sayfa2!A:A,0),IFERROR(MATCH($H$1,Sayfa2!D:D,0),IFERROR(MATCH($H$1,Sayfa2!B:B,0),MATCH($H$1,Sayfa2!C:C,0)))))),"")'], f); } eq(val(wb, 'I1'), '', 'boş arama hücresi → boş sonuç'); }
   wb = mkb(); r = await mustOk(wb, 'lookup H1 in Sayfa2 get all name A1, A2, A3 with list'); eq([val(wb, 'I1'), val(wb, 'K1'), fml(wb, 'I2') != null, wb.sheets[0].dv.length], ['A1', 'A3', true, 1]); has(r.messages.join(' '), 'açılır liste');
   wb.undo(); eq([val(wb, 'I1'), fml(wb, 'I2'), (wb.sheets[0].dv || []).length], [null, null, 0], 'tek geri al');
-  wb = mkb(); await mustOk(wb, 'lookup H1 in Sayfa2 get Fiyat to Sayfa2!G2'); eq(fml(wb, 'G2', 'Sayfa2'), 'IFERROR(INDEX($C$2:$C$4,MATCH(Sayfa1!$H$1,$A$2:$A$4,0)),"")', 'formül kaynakla aynı sayfada: tablo aralığı (bütün sütun kendini kapsayabilir)');
+  wb = mkb(); await mustOk(wb, 'lookup H1 in Sayfa2 get Fiyat to Sayfa2!G2'); eq(fml(wb, 'G2', 'Sayfa2'), 'IFERROR(INDEX($C$2:$C$4,IFERROR(MATCH(Sayfa1!$H$1,$A$2:$A$4,0),IFERROR(MATCH(TRIM(Sayfa1!$H$1),$A$2:$A$4,0),IFERROR(MATCH(Sayfa1!$H$1,$D$2:$D$4,0),IFERROR(MATCH(Sayfa1!$H$1,$B$2:$B$4,0),MATCH(Sayfa1!$H$1,$C$2:$C$4,0)))))),"")', 'formül kaynakla aynı sayfada: tablo aralığı (bütün sütun kendini kapsayabilir)');
   for (const [t, m] of [['lookup H1 in Sayfa2', 'getirilecek'], ['lookup H1 in Sayfa2 get Yok', 'bulunamadı'], ['lookup H1 in Sayfa7 get Fiyat', 'sayfası yok']]) { const b = await run(mkb(), t); ok(!b.ok, t); has(b.error, m); ok(XCMD.isCommand(t, mkb()), 'hatalı lookup da komut sayılır: ' + t); }
   wb = mkb(); const c = await run(wb, 'lookup H1 in Sayfa2 get Fiyat to A2'); ok(!c.ok && c.needConfirm, 'dolu hücre: onay');
   await mustOk(wb, 'lookup H1 in Sayfa2 get Fiyat to A2', { confirm: async () => true }); ok(fml(wb, 'A2') != null);
@@ -1515,13 +1515,60 @@ test('sütun boyu lookup: lookup Ürün in Sayfa2 get Kategori to C — her sat�
   }
   ok(XCMD.CARDS.some(c => /lookup Ürün in Sayfa2/.test(c.template || '')), 'sözlük kartı');
 });
+test('lookup kutusu tabloya bitişik: H2 get B,D,F → I2:K2; büyük / küçük harf, boşluk, öteki sütun, küçük harfli adres', async () => {
+  const rows = () => [['No', 'Ad Soyad', 'Şehir', 'Maaş', 'Bölüm', 'Prim', 'Not'], [1, 'Ali Işık', 'İzmir', 10, 'Satış', 1, 'x'], [2, 'İpek Çağlar', 'Iğdır', 20, 'Üretim', 2, 'y'], [3, 'Şule Öz', 'Uşak', 30, 'Depo', 3, 'z']];
+  const row2 = w => [val(w, 'I2'), val(w, 'J2'), val(w, 'K2')];
+  const put = (w, v) => { w.patchCell(0, 1, 7, { v, f: null }); w.recalc(); };
+  let wb = mk({ Sayfa1: rows() }); await mustOk(wb, 'lookup H2 get B,D,F');
+  for (const [v, want] of [['Ali Işık', ['Ali Işık', 10, 1]], ['ali ışık', ['Ali Işık', 10, 1]], ['ALİ IŞIK', ['Ali Işık', 10, 1]], ['ipek çağlar', ['İpek Çağlar', 20, 2]], [' Şule Öz ', ['Şule Öz', 30, 3]], ['uşak', ['Şule Öz', 30, 3]], [2, ['İpek Çağlar', 20, 2]], ['yok', ['', '', '']]]) { put(wb, v); eq(row2(wb), want, JSON.stringify(v)); }
+  // kutu önceden dolu (küçük harf) + tabloya bitişik: kendi sütununda aramaz
+  wb = mk({ Sayfa1: rows() }); put(wb, 'şule öz'); let r = await mustOk(wb, 'lookup H2 get B,D,F'); eq(row2(wb), ['Şule Öz', 30, 3]); has(r.messages.join(' '), '«Ad Soyad» sütununda');
+  // ikinci kutu alt satırda: önceki kutunun sütunu (H) aranacak sütun olmaz
+  r = await mustOk(wb, 'lookup H3 get B,D,F'); ok(!/«H» sütununda/.test(r.messages.join(' ')), r.messages.join(' ')); wb.patchCell(0, 2, 7, { v: 'ali ışık', f: null }); wb.recalc(); eq([val(wb, 'I3'), val(wb, 'J3'), val(wb, 'K3')], ['Ali Işık', 10, 1]);
+  // küçük harfli adres ve sütun harfi
+  wb = mk({ Sayfa1: rows() }); await mustOk(wb, 'lookup h2 get b,d,f'); put(wb, 'İPEK ÇAĞLAR'); eq(row2(wb), ['İpek Çağlar', 20, 2]);
+  // by yazılınca yalnız o sütun
+  wb = mk({ Sayfa1: rows() }); await mustOk(wb, 'lookup H2 by Ad_Soyad get B,D,F'); put(wb, 'uşak'); eq(row2(wb), ['', '', '']); put(wb, 'şule öz'); eq(row2(wb), ['Şule Öz', 30, 3]);
+});
+test('hesap + them / also / except / hücreye hesap (30.11 kullanıcı)', async () => {
+  const rows = () => [['Kod', 'Ürün', 'Adet', 'Fiyat', 'Renk', 'Oran'], ['K1', 'Kalem', 3, 10, 'Mavi', 2], ['K2', 'Defter', 5, 25, 'Sarı', 4], ['K3', 'Silgi', 2, 5, 'Ak', 10]];
+  const W = () => mk({ Sayfa1: rows() }, 'def Carp(a, b, c): return a * b * c');
+  const colJ = w => [val(w, 'J1'), val(w, 'J2'), val(w, 'J3'), val(w, 'J4')];
+  // hesap + send them: them = hesabın kendisi (bütün tablo değil)
+  for (const [c, want] of [['d*f send them to J', ['d*f', 20, 100, 50]], ['D*F send it to J', ['D*F', 20, 100, 50]], ['d*f send to J', ['d*f', 20, 100, 50]], ['(d+c)*f send them to J', ['(d+c)*f', 26, 120, 70]],
+    ['((d+c)*(f-1))/2 send them to J', ['((d+c)*(f-1))/2', 6.5, 45, 31.5]], ['(Fiyat+Adet)*Oran send them to J name Tutar', ['Tutar', 26, 120, 70]], ['(d*f)^2 to J', ['(d*f)**2', 400, 10000, 2500]],
+    ['d*%10 send them to J', ['d*(10/100)', 1, 2.5, 0.5]], ['multiply c, d and f to J', ['c*d*f', 60, 500, 100]], ['d*f if c > 2 send them to J', ['d*f', 20, 100, null]]]) {
+    const w = W(); await mustOk(w, c); eq(colJ(w), want, c); eq(val(w, 'K1'), null, c + ': yalnız J');
+  }
+  // also / and ile sürdürme
+  let w = W(); await mustOk(w, 'd*f send them to J name Tutar also color green'); eq([val(w, 'J1'), val(w, 'J3'), bg(w, 'J2'), bg(w, 'A2')], ['Tutar', 100, '#c6efce', null]);
+  w = W(); await mustOk(w, '(d+c)*f send them to J and also color red also sum them to J6'); eq([val(w, 'J2'), bg(w, 'J4'), val(w, 'J6')], [26, '#ffc7ce', 216]);
+  w = W(); await mustOk(w, 'd*f send them to J also list c to L'); eq([val(w, 'J2'), val(w, 'L1'), val(w, 'L2')], [20, 'Adet', 3]);
+  // hücreler: tek değer, başka hücreye
+  for (const c of ['A4*C5*D6 to H1', 'H1 = A4*C5*D6', 'h1 = (A4+C5)*D6/5*6', 'A4*C5*D6 send them to H1', 'multiply A4, C5 and D6 to H1', 'Carp(A4, C5, D6) to H1', 'H1 = Carp(A4, C5, D6)']) {
+    w = mk({ Sayfa1: [['S1', 'S2', 'S3', 'S4'], [1, 2, 3, 4], [5, 6, 7, 8], [2, 2, 2, 2], [3, 3, 3, 3], [4, 4, 5, 4]] }, 'def Carp(a, b, c): return a * b * c');
+    await mustOk(w, c); eq([val(w, 'H1'), val(w, 'H2')], [24, null], c);
+  }
+  // except: yerinde işte hücre / satır / sütun dışarıda kalır
+  w = W(); await mustOk(w, 'all color green except D3'); eq([bg(w, 'D2'), bg(w, 'D3'), bg(w, 'C3'), bg(w, 'A4')], ['#c6efce', null, '#c6efce', '#c6efce']);
+  w = W(); await mustOk(w, 'color green all except A3, rows 4 and F'); eq([bg(w, 'A2'), bg(w, 'A3'), bg(w, 'B3'), bg(w, 'B4'), bg(w, 'F2'), bg(w, 'E2')], ['#c6efce', null, '#c6efce', null, null, '#c6efce']);
+  w = W(); await mustOk(w, 'all except A2:B3 color red'); eq([bg(w, 'A2'), bg(w, 'B3'), bg(w, 'C2'), bg(w, 'A4')], [null, null, '#ffc7ce', '#ffc7ce']);
+  w = W(); await mustOk(w, 'clear D except D3'); eq([val(w, 'D2'), val(w, 'D3'), val(w, 'D4')], [null, 25, null]);
+  w = W(); await mustOk(w, 'all color green hariç D3'); eq([bg(w, 'D3'), bg(w, 'D2')], [null, '#c6efce']);
+  // except: listede sütun / satır çıkar; tek hücre açık hata
+  w = W(); await mustOk(w, 'list all to H except B'); eq([val(w, 'H1'), val(w, 'I1'), val(w, 'L1'), val(w, 'M1')], ['Kod', 'Adet', 'Oran', null]);
+  w = W(); await mustOk(w, 'list A, D to H except rows 3'); eq([val(w, 'H2'), val(w, 'H3'), val(w, 'H4')], ['K1', 'K3', null]);
+  const b = await run(W(), 'list A to H except A3'); ok(!b.ok); has(b.error, 'except rows 3');
+  // wot A (eski anlam) bozulmadı
+  w = W(); await mustOk(w, 'list all wot B to H'); eq([val(w, 'H1'), val(w, 'I1')], ['Kod', 'Adet']);
+});
 test('aynı sayfada lookup: in yazılmazsa etkin sayfa; tablo aralığı ($A$2:$A$5); döngüsel hedef reddedilir', async () => {
-  let wb = siparis(); await mustOk(wb, 'lookup H1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")');
+  let wb = siparis(); await mustOk(wb, 'lookup H1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,IFERROR(MATCH($H$1,$A$2:$A$5,0),IFERROR(MATCH(TRIM($H$1),$A$2:$A$5,0),MATCH($H$1,$B$2:$B$5,0)))),"")');
   wb.begin(); wb.patchCell(0, 0, 7, { v: 'Silgi', f: null }); wb.end(); wb.recalc(); eq(val(wb, 'I1'), 4);
-  wb = siparis(); await mustOk(wb, 'lookup H1 by Ürün get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")');
-  wb = siparis(); await mustOk(wb, 'lookup H1 in Sayfa1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")', 'in EtkinSayfa = in yazmamak');
+  wb = siparis(); await mustOk(wb, 'lookup H1 by Ürün get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,IFERROR(MATCH($H$1,$A$2:$A$5,0),MATCH(TRIM($H$1),$A$2:$A$5,0))),"")');
+  wb = siparis(); await mustOk(wb, 'lookup H1 in Sayfa1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,IFERROR(MATCH($H$1,$A$2:$A$5,0),IFERROR(MATCH(TRIM($H$1),$A$2:$A$5,0),MATCH($H$1,$B$2:$B$5,0)))),"")', 'in EtkinSayfa = in yazmamak');
   // arama hücresi tablonun altında, aranan sütunda (A8): bütün sütun kendini bulurdu; tablo aralığıyla doğru
-  wb = siparis(); wb.begin(); wb.patchCell(0, 7, 0, { v: 'Klavye', f: null }); wb.end(); wb.recalc(); await mustOk(wb, 'lookup A8 get Adet to B8'); eq([fml(wb, 'B8'), val(wb, 'B8')], ['IFERROR(INDEX($B$2:$B$5,MATCH($A$8,$A$2:$A$5,0)),"")', 1]);
+  wb = siparis(); wb.begin(); wb.patchCell(0, 7, 0, { v: 'Klavye', f: null }); wb.end(); wb.recalc(); await mustOk(wb, 'lookup A8 get Adet to B8'); eq([fml(wb, 'B8'), val(wb, 'B8')], ['IFERROR(INDEX($B$2:$B$5,IFERROR(MATCH($A$8,$A$2:$A$5,0),MATCH(TRIM($A$8),$A$2:$A$5,0))),"")', 1]);
   // sütun boyu, aynı sayfa
   wb = siparis(); await mustOk(wb, 'lookup Ürün get Adet to E name Stok'); eq([val(wb, 'E1'), val(wb, 'E3'), fml(wb, 'E3')], ['Stok', 1, 'IFERROR(INDEX($B$2:$B$5,MATCH(A3,$A$2:$A$5,0)),"")']);
   // döngüsel: hedef aranan / getirilen sütunda
