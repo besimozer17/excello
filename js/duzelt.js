@@ -2,12 +2,16 @@
 // KOPYASINDA gerçekten çalıştırıp doğrular (çalışmayan aday gösterilmez). İkinci katman (niyet): çalışan ama sonucu şüpheli
 // kodda (hiç satır tutmayan koşul, son satırı kaçıran aralık, tam eşleşmesiz DÜŞEYARA, tırnaklı sayı…) daha anlamlı sonuç
 // veren öneri. Kendiliğinden uygulama yok. cmd.js / formula.js / model.js'ten sonra yüklenir; DOM bölümü yalnız tarayıcıda.
+// Niyet sınıfları (v45): komutta and/or önceliği · EĞER+TOPLA→ETOPLA, TOPLA(EĞER(…;1))→EĞERSAY · iç içe 3+ EĞER→ÇOKEĞER (sırasız eşik)
+// · TOPLA/SAY→ORTALAMA · ÇOKETOPLA/ÇOKEĞERSAY aralık boyu · metin olarak saklanmış sayı · yüzde 20↔0,2 · lookup / DÜŞEYARA anahtar
+// sütunu · `sum X` metin / tarih sütunu · `rule` başlığı boyuyor · hiç çalışmayan elif · formülde and/or→VE/YADA. Aynı sonucu veren
+// kısa yazım önerisi `tip: true` taşır. 5000+ satırda niyet denetimi ilk 5000 satırlık kopyada; "hiç / hepsi" tam veride doğrulanır.
 (function (G) {
 'use strict';
 const XC = () => G.XCMD, XF = () => G.XF, XM = () => G.XM;
 const fold = s => XC().fold(s);
 const LIM = 400;          // doğrulama kopyası: her sayfanın ilk 400 satırı (10 000 satırlı tabloda da hızlı)
-const FULL_MAX = 5000;    // niyet denetimi tam kopyada; bundan büyük tabloda yalnız istekle (deep)
+const FULL_MAX = 5000;    // niyet denetimi tam kopyada; bundan büyük tabloda ilk 5000 satırlık kopyada (deep: tam kopya)
 const MAXRUN = 14;        // aday doğrulama başına en çok çalıştırma
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAYAAAD+Bd/7AAAAE0lEQVR42mP8z8DwnwEJMDIwAAAiNgYBVlJd8QAAAABJRU5ErkJggg==';
 
@@ -84,7 +88,9 @@ function trimBook(wb, lim) {
 }
 // fromJSON(toJSON()) sayfa dizilerini (cf / dv / charts / merges …) asıl kitapla PAYLAŞIR: kopyada çalışan `rule` asıl kitabın kurallarını değiştiriyordu
 function isolate(c) { for (const s of c.sheets) { for (const k of ['cf', 'dv', 'charts', 'merges', 'lives']) if (Array.isArray(s[k])) { try { s[k] = JSON.parse(JSON.stringify(s[k])); } catch (e) { s[k] = s[k].slice(); } } if (Array.isArray(s.images)) s.images = s.images.map(im => Object.assign({}, im)); s.colW = Object.assign({}, s.colW); s.rowH = Object.assign({}, s.rowH); if (s.filter && typeof s.filter === 'object') s.filter = JSON.parse(JSON.stringify(s.filter)); } return c; }
-function fullCopy(wb) { const c = XM().Workbook.fromJSON(wb.toJSON()); c.active = wb.active; c.format = wb.format; c.code = wb.code || ''; return isolate(c); }
+function fullCopy(wb) { if (wb._xfMid) return Object.assign(trimBook(wb, FULL_MAX), { _xfMid: true }); const c = XM().Workbook.fromJSON(wb.toJSON()); c.active = wb.active; c.format = wb.format; c.code = wb.code || ''; return isolate(c); }
+// 5000+ satırlı kitapta niyet denetimi bu kopyada (her sayfanın ilk 5000 satırı) yapılır: hız bütçesi aşılmaz
+function midOf(B, wb) { return B.mid || (B.mid = Object.assign(trimBook(wb, FULL_MAX), { _xfMid: true })); }
 function rowsOf(wb) { let n = 0; for (const s of wb.sheets) for (const k of s.cells.keys()) { const r = XM().kr(k); if (r > n) n = r; } return n + 1; }
 function bookOf(wb) {
   let b = BK.get(wb); const st = stamp(wb), now = Date.now();
@@ -163,7 +169,15 @@ function genCmd(t, d, ctx, B) {
   let defs = []; try { defs = Object.keys(XC().parseDefs(wb.code || '').defs); } catch (e) { }
   const info = { defs };
   // 1) motorun kendi önerileri (konumlu)
-  for (const er of d.errs || []) if (er.fix && er.s != null && t.slice(er.s, er.e) === er.word) add(er.s, er.e, er.fix, 0.3, `\`${er.word}\` bir komut sözcüğü değil; \`${er.fix}\` olmalı.`, 'kw');
+  // (çalışma anı hataları da konumlu gelir: rt = sütun / sayfa / def bulunamadı; renk ayrıştırmada)
+  for (const er of d.errs || []) if (er.fix && er.s != null && t.slice(er.s, er.e) === er.word) {
+    const fx = String(er.fix).replace(/^["`]|["`]$/g, '');
+    if (er.sheet) add(er.s, er.e, er.fix, 0.3, `«${er.word}» adında sayfa yok; en yakını «${fx}».`, 'sheet');
+    else if (/rengi tanınmıyor/.test(er.msg || '')) add(er.s, er.e, er.fix, 0.3, `\`${er.word}\` rengi yok; \`${fx}\` olmalı.`, 'color');
+    else if (/\(def\)/.test(er.msg || '')) add(er.s, er.e, er.fix, 0.3, `\`${er.word}\` adında fonksiyon (def) yok; en yakını \`${fx}\`.`, 'def');
+    else if (er.rt) add(er.s, er.e, er.fix, 0.3, `\`${er.word}\` bulunamadı; en yakını \`${fx}\`.`, 'name');
+    else add(er.s, er.e, er.fix, 0.3, `\`${er.word}\` bir komut sözcüğü değil; \`${er.fix}\` olmalı.`, 'kw');
+  }
   const msg = d.all || d.msg || '';
   for (const m of msg.matchAll(/`([^`\n]+)`[^`\n]*?;\s*`([^`\n]+)` mı\?/g)) spotsOf(t, m[1]).forEach(p => add(p.s, p.e, m[2], 0.35, `\`${m[1]}\` bulunamadı; en yakını \`${m[2]}\`.`, 'name'));
   for (const m of msg.matchAll(/«([^»\n]+)»[^«\n]*?;\s*`([^`\n]+)` mı\?/g)) spotsOf(t, m[1]).forEach(p => add(p.s, p.e, sheetIns(m[2]), 0.5, `«${m[1]}» adında sayfa yok; en yakını «${m[2]}».`, 'sheet'));
@@ -276,14 +290,17 @@ function cmdPreview(res) {
 // --- komut niyet denetimi (komut çalıştı; tam kopyadaki sonuç) ---
 const CMP_RE = /(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)\s*(==|!=|<>|>=|<=|=|>|<)\s*("([^"]*)"|'([^']*)'|-?\d+(?:[.,]\d+)?|[\p{L}_][\p{L}\p{N}_]*)/gu;
 function stepCounts(res) { return (res.steps || []).map(s => ({ kind: s.kind, count: s.count, step: s.step || 0 })); }
-async function intentCmd(t, ctx, B, res, wb) {
+// wb: niyet kitabı (5000+ satırda ilk 5000 satırlık kopya, _xfMid) · orig: o durumda asıl kitap ("hiç / hepsi" kesin konuşmadan önce tam veriyle doğrulanır)
+async function intentCmd(t, ctx, B, res, wb, orig) {
   if (!res || !res.ok) return null;
   let P; try { P = XC().parse(t); } catch (e) { return null; }
   const st0 = stepCounts(res), si = ctx.si;
   const Tt = T(wb, si); if (!Tt) return null;
-  const zero = res.list ? res.list.rows.length === 0 : st0.some(s => s.count === 0 && ['list', 'color', 'del', 'move', 'agg', 'copy'].includes(s.kind));
+  let zero = res.list ? res.list.rows.length === 0 : st0.some(s => s.count === 0 && ['list', 'color', 'del', 'move', 'agg', 'copy'].includes(s.kind));
   const hasCond = P.steps.some(s => s.conds && s.conds.length);
   const out = [];
+  { const r1 = await intentAndOr(t, P, ctx, wb, res); if (r1) return r1; }
+  if (zero && hasCond && orig) { const rF = await tryRun(fullCopy(orig), t, ctx); zero = !!rF.ok && (rF.list ? rF.list.rows.length === 0 : stepCounts(rF).some(s => s.count === 0 && ['list', 'color', 'del', 'move', 'agg', 'copy'].includes(s.kind))); }
   if (zero && hasCond) {
     const counts = async t2 => { const r = await tryRun(fullCopy(wb), t2, ctx); if (!r.ok) return -1; return r.list ? r.list.rows.length : Math.max(0, ...stepCounts(r).map(s => s.count || 0)); };
     for (const m of t.matchAll(CMP_RE)) {
@@ -308,10 +325,11 @@ async function intentCmd(t, ctx, B, res, wb) {
       }
     }
     if (out.length) return { level: 'warn', msg: 'Komut çalışıyor ama koşul hiçbir satırı tutmuyor.', span: [out[0].edits[0].s, out[0].edits[0].e], word: t.slice(out[0].edits[0].s, out[0].edits[0].e), cands: out.slice(0, 3).map(o => ({ fixed: o.fixed, why: o.why, preview: '' })), unsure: true };
-    return null;   // somut açıklama yok (ör. koşul boş bir arama hücresine bakıyor): yanlış alarm verilmez
+    // somut açıklama yok (ör. koşul boş bir arama hücresine bakıyor): bu konuda yanlış alarm verilmez; öteki denetimler sürer
   }
-  const del = st0.find(s => (s.kind === 'del' || s.kind === 'move') && s.count && s.count >= Tt.rows.length && Tt.rows.length > 1);
-  if (del && hasCond) return { level: 'warn', msg: `Koşul bütün satırları (${Tt.rows.length}) tutuyor: hepsi ${del.kind === 'del' ? 'silinecek' : 'taşınacak'}.`, span: null, word: '', cands: [], unsure: true };
+  let del = st0.find(s => (s.kind === 'del' || s.kind === 'move') && s.count && s.count >= Tt.rows.length && Tt.rows.length > 1);
+  if (del && hasCond && orig) { const rF = await tryRun(fullCopy(orig), t, ctx), TF = T(orig, si); if (!(rF.ok && TF && stepCounts(rF).some(s => (s.kind === 'del' || s.kind === 'move') && s.count >= TF.rows.length))) del = null; }
+  if (del && hasCond) return { level: 'warn', msg: `Koşul bütün satırları (${orig ? T(orig, si).rows.length : Tt.rows.length}) tutuyor: hepsi ${del.kind === 'del' ? 'silinecek' : 'taşınacak'}.`, span: null, word: '', cands: [], unsure: true };
   for (const st of P.steps) if (st.top && st.top.col) {
     const c = XC().resolveColumn(wb, si, st.top.col); if (!c) continue;
     const vs = Tt.rows.slice(0, 2000).map(r => wb.value(si, r, c.index)).filter(v => v != null && v !== '');
@@ -322,6 +340,100 @@ async function intentCmd(t, ctx, B, res, wb) {
       const sp = spotsOf(t, st.top.col).pop();
       return { level: 'warn', msg: `\`${st.top.dir} ${st.top.n} ${st.top.col}\`: ${st.top.col} sayı sütunu değil; sıralama anlamsız olabilir.`, span: sp ? [sp.s, sp.e] : null, word: st.top.col, cands, unsure: true };
     }
+  }
+  return intentAggCol(t, P, ctx, wb).then(r => r || intentLookupKey(t, P, ctx, wb, res)).then(r => r || intentRuleHead(t, P, ctx, wb, res));
+}
+// ---- niyet sınıfları (komut) ----
+const cntOf = r => !r || !r.ok ? -1 : r.list ? r.list.rows.length : Math.max(0, ...stepCounts(r).map(s => s.count || 0));
+const colVals = (wb, si, Tt, c, n) => Tt.rows.slice(0, n || FULL_MAX).map(r => wb.value(si, r, c)).filter(v => v != null && v !== '');
+const isDateCol = (wb, si, Tt, c) => { const nf = Tt.rows.length && wb.numFmt ? wb.numFmt(si, Tt.rows[0], c) : null; return !!nf && /[dy]/i.test(nf) && !/[#0]/.test(nf); };
+const numText = v => typeof v === 'string' && (X().parseNumLoose(v) != null || !!(X().parseDateLoose && X().parseDateLoose(v)));
+// adım öğesinin metindeki yeri (konumlar adım başına göre de gelebilir)
+function posOf(t, st, it) {
+  if (!it || it.v == null) return null; const o = st.s || 0;
+  if (it.s != null && t.slice(it.s, it.e) === it.v) return [it.s, it.e];
+  if (it.s != null && t.slice(o + it.s, o + it.e) === it.v) return [o + it.s, o + it.e];
+  const p = spotsOf(t, it.v).find(x => x.s >= o); return p ? [p.s, p.e] : null;
+}
+// 1) koşulda `and` / `or` karışık ve parantezsiz: `and` önce işlenir (A or B and C = A or (B and C)); çoğu kişi soldan sağa okur
+function regroup(src) {
+  const toks = scan(src); let dep = 0; const cn = [];
+  for (const x of toks) {
+    if (x.k === 'op') { if (x.v === '(') dep++; else if (x.v === ')') dep--; continue; }
+    if (dep || x.k !== 'w') continue;
+    const k = /^(and|ve|AND|VE)$/.test(x.v) ? 'and' : /^(or|veya|OR|VEYA)$/.test(x.v) ? 'or' : null; if (k) cn.push({ s: x.s, e: x.e, k, v: x.v });
+  }
+  if (!cn.some(c => c.k === 'and') || !cn.some(c => c.k === 'or')) return null;
+  const terms = []; let p = 0; for (const c of cn) { terms.push(src.slice(p, c.s).trim()); p = c.e; } terms.push(src.slice(p).trim());
+  if (terms.some(x => !x)) return null;
+  const build = grp => { let o = '', i = 0; while (i < terms.length) { let j = i; while (j < cn.length && cn[j].k === grp) j++; const run = terms.slice(i, j + 1).map((x, q) => q ? cn[i + q - 1].v + ' ' + x : x).join(' '); o += (o ? ' ' + cn[i - 1].v + ' ' : '') + (j > i ? '(' + run + ')' : run); i = j + 1; } return o; };
+  return { cur: build('and'), alt: build('or'), andW: cn.find(c => c.k === 'and').v, orW: cn.find(c => c.k === 'or').v };
+}
+async function intentAndOr(t, P, ctx, wb, res) {
+  for (const st of P.steps) for (const c of st.conds || []) {
+    const src = c.src, at = src ? t.indexOf(src) : -1; if (at < 0) continue;
+    const g = regroup(src); if (!g) continue;
+    const put = s => t.slice(0, at) + s + t.slice(at + src.length), n0 = cntOf(res);
+    const r2 = await tryRun(fullCopy(wb), put(g.alt), ctx), n2 = cntOf(r2); if (n2 < 0 || n2 === n0) continue;
+    const cands = [{ fixed: put(g.alt), why: `Soldan sağa okunuşu: önce \`${g.orW}\`, sonra \`${g.andW}\` (${n2} satır tutar).`, preview: cmdPreview(r2) }];
+    const r3 = await tryRun(fullCopy(wb), put(g.cur), ctx); if (runOk(r3)) cands.push({ fixed: put(g.cur), why: 'Şimdiki anlamı parantezle açıkça yazılır (sonuç aynı).', preview: cmdPreview(r3) });
+    return { level: 'warn', msg: `\`${g.andW}\`, \`${g.orW}\`'dan önce işlenir: koşul «${g.cur}» diye okunuyor (${n0} satır).`, span: [at, at + src.length], word: src, cands, unsure: true };
+  }
+  return null;
+}
+// 9) `sum X if …` / `avg X`: X metin (ya da tarih) sütunu → sonuç 0 / anlamsız; sayı sütunları önerilir · 6) X'te metin olarak saklanmış sayı → toplam onları atlar
+async function intentAggCol(t, P, ctx, wb) {
+  const si = ctx.si, Tt = T(wb, si); if (!Tt || !Tt.rows.length) return null;
+  for (const st of P.steps) for (const ag of st.agg || []) for (const it of ag.items || []) {
+    if (it.kind !== 'col' || !['sum', 'avg', 'min', 'max'].includes(ag.kind)) continue;
+    const c = XC().resolveColumn(wb, si, it.v); if (!c || c.index == null) continue;
+    const vs = colVals(wb, si, Tt, c.index); if (!vs.length) continue;
+    const nums = vs.filter(v => typeof v === 'number').length, tn = vs.filter(numText), date = nums && isDateCol(wb, si, Tt, c.index);
+    const sp = posOf(t, st, it);
+    if (tn.length && nums + tn.length >= vs.length * 0.8) {   // sayı sütunu ama bazı hücreler metin olarak saklanmış
+      const ex = [...new Set(tn.map(String))].slice(0, 2).map(v => '«' + v + '»').join(', ');
+      return { level: 'warn', msg: `${c.header} sütununda ${tn.length} hücre metin olarak saklanmış sayı (${ex}); \`${ag.word}\` bunları atlıyor. Hücreleri sayı olarak yeniden yazın.`, span: sp, word: it.v, cands: [], unsure: true };
+    }
+    if (!['sum', 'avg'].includes(ag.kind) || (!date && nums >= vs.length / 2)) continue;
+    const numCols = heads(wb, si).filter(h => h.index !== c.index && !isDateCol(wb, si, Tt, h.index) && (v => v.length && v.every(x => typeof x === 'number'))(colVals(wb, si, Tt, h.index, 50)));
+    const cands = [];
+    if (sp) for (const h of numCols.slice(-2).reverse()) { const t2 = t.slice(0, sp[0]) + identOf(h.header) + t.slice(sp[1]); const r = await tryRun(fullCopy(wb), t2, ctx); if (r.ok) cands.push({ fixed: t2, why: `${h.header} sayı sütunu; \`${ag.word}\` sayıları ${ag.kind === 'sum' ? 'toplar' : 'ortalar'}.`, preview: cmdPreview(r) }); }
+    return { level: 'warn', msg: date ? `\`${ag.word} ${it.v}\`: ${c.header} tarih sütunu; tarihleri ${ag.kind === 'sum' ? 'toplamak' : 'ortalamak'} anlamsız.` : `\`${ag.word} ${it.v}\`: ${c.header} sayı sütunu değil (metin); sonuç 0 olur.`, span: sp, word: it.v, cands, unsure: true };
+  }
+  return null;
+}
+// 8) sütun boyu `lookup X in Sayfa2 get …`: X'in değerlerinin çoğu kaynakta yok → anahtar sütunu yanlış; değerleri kaynakta bulunan sütun önerilir
+async function intentLookupKey(t, P, ctx, wb, res) {
+  const si = ctx.si, rs = (res.steps || []).find(s => s.kind === 'lookup' && s.mode === 'column');
+  if (!rs || !rs.miss || rs.miss < rs.count * 0.5) return null;
+  for (const st of P.steps) for (const L of st.extras || []) {
+    if (L.kind !== 'lookup' || !L.col || L.cell) continue;
+    const S = L.sheet != null ? wb.sheetIndex(String(L.sheet).trim()) : si, Tt = T(wb, si), Ts = S >= 0 ? T(wb, S) : null; if (!Tt || !Ts) continue;
+    const src = new Set(); for (const r of Ts.rows.slice(0, FULL_MAX)) for (const h of Ts.cols) { const v = wb.value(S, r, h.index); if (v != null && v !== '') src.add(typeof v === 'string' ? fold(v.trim()) : v); }
+    const cur = XC().resolveColumn(wb, si, L.col.v), sp = posOf(t, st, L.col); if (!sp) continue;
+    let score = heads(wb, si).filter(h => !cur || h.index !== cur.index).map(h => { const vs = colVals(wb, si, Tt, h.index, 200); return { h, txt: vs.filter(v => typeof v === 'string').length >= vs.length / 2, n: vs.length ? vs.filter(v => src.has(typeof v === 'string' ? fold(v.trim()) : v)).length / vs.length : 0 }; }).filter(x => x.n >= 0.5).sort((a, b) => b.n - a.n);
+    if (score.some(x => x.txt)) score = score.filter(x => x.txt);   // metin anahtar (ad / kod) varken sayı sütunu (fiyat) önerilmez
+    const cands = [];
+    for (const x of score.slice(0, 2)) {
+      const t2 = t.slice(0, sp[0]) + identOf(x.h.header) + t.slice(sp[1]), r = await tryRun(fullCopy(wb), t2, ctx), s2 = r.ok ? (r.steps || []).find(s => s.kind === 'lookup') : null;
+      if (s2 && (s2.miss || 0) < rs.miss) cands.push({ fixed: t2, why: `${x.h.header} değerleri kaynakta var (${s2.count - (s2.miss || 0)}/${s2.count} satır bulunur).`, preview: cmdPreview(r) });
+    }
+    return { level: 'warn', msg: `${L.col.v} değerlerinin ${rs.miss}/${rs.count} tanesi «${wb.sheets[S].name}» tablosunda yok: arama (anahtar) sütunu yanlış olabilir.`, span: sp, word: L.col.v, cands, unsure: true };
+  }
+  return null;
+}
+// 10) `rule I1:I15 …`: aralık başlık satırından başlıyor ve başlık hücresi de koşula uyuyor → başlık boyanıyor; veri satırından başlayan aralık önerilir
+async function intentRuleHead(t, P, ctx, wb, res) {
+  const si = ctx.si, Tt = T(wb, si); if (!Tt || Tt.hr < 0) return null;
+  const painted = r => { const m = /şu an (\d+) hücre/.exec((r.messages || []).join('\n')); return m ? +m[1] : null; };
+  const n0 = painted(res); if (n0 == null) return null;
+  for (const rs of res.steps || []) if (rs.kind === 'rule' && rs.range) for (const part of String(rs.range).split(/,\s*/)) {
+    const m = /^(\$?[A-Z]{1,3})\$?(\d+)(:\$?([A-Z]{1,3})\$?(\d+))$/.exec(part); if (!m || +m[2] - 1 !== Tt.hr || +m[5] - 1 <= Tt.hr) continue;
+    const at = t.toUpperCase().indexOf(part.toUpperCase()); if (at < 0) continue;
+    const t2 = t.slice(0, at) + m[1] + (Tt.hr + 2) + m[3] + t.slice(at + part.length);
+    const r2 = await tryRun(fullCopy(wb), t2, ctx), n2 = r2.ok ? painted(r2) : null; if (n2 == null || n2 >= n0) continue;
+    const hd = heads(wb, si).find(h => h.index === X().colIndex(m[1].replace('$', '')));
+    return { level: 'warn', msg: `Kural başlık satırını da boyuyor (${hd ? '«' + hd.header + '» başlığı' : 'başlık hücresi'} koşula uyuyor).`, span: [at, at + part.length], word: t.slice(at, at + part.length), cands: [{ fixed: t2, why: `Aralık veri satırından (${Tt.hr + 2}. satır) başlar; başlık boyanmaz.`, preview: cmdPreview(r2) }], unsure: true };
   }
   return null;
 }
@@ -428,6 +540,10 @@ function genF(t, d, ctx, B) {
     if (rg && n > 0) { const hor = X().lookupFn(x.v) === 'HLOOKUP', w = hor ? +rg[4] - +rg[2] + 1 : X().colIndex(rg[3].replace('$', '')) - X().colIndex(rg[1].replace('$', '')) + 1; if (n > w) add(A[2].s, A[2].e, String(w), 0.7, `${x.v}: ${hor ? 'satır' : 'sütun'} numarası (${n}) aralığın genişliğinden (${w}) büyük.`, 'arg'); }
   }
   const tl = /([+\-*/&^;,])\s*(\)*)\s*$/.exec(t); if (tl && tl.index > 1) add(tl.index, tl.index + 1, '', 0.8, `Sondaki \`${tl[1]}\` yarım kalmış.`, 'drop');
+  // niyet sınıfları (hata veren biçimleri): and/or → VE/YADA · aralık boyları farklı · DÜŞEYARA yanlış anahtar sütunu
+  { const a2 = andOrF(t); if (a2) { const mm = /(^|[^\p{L}])(and|or|ve|veya)(?=[^\p{L}]|$)|&&|\|\|/iu.exec(t.replace(/"[^"]*"/g, m => ' '.repeat(m.length))), w = mm ? mm[2] || mm[0] : 'and', tr = trLang(a2); add(0, t.length, a2, 0.3, `Formülde \`${w}\` yazılmaz; ${FNM('AND', tr)}(…) / ${FNM('OR', tr)}(…) kullanılır.`, 'fn'); } }
+  { const sz = sizeFix(t); if (sz) add(0, t.length, sz.f2, 0.5, sz.why, 'range'); }
+  vlookKey(t, d, ctx, B, add);
   return E;
 }
 function fPreview(B, ctx, t) { const { f } = fBody(t), r = evalF(B.trim, ctx.si, f, fCell(ctx, B)); return r.ok ? '→ ' + fmtV(r.v) : ''; }
@@ -472,7 +588,9 @@ function intentF(t, ctx, B, wb) {
       if (b0 > b2) out.push({ fixed: f2 + rest, why: `${x.v} tablonun dışında tek hücre; aşağı doldurunca ${X().colName(a.c)}${a.r + 2}, ${X().colName(a.c)}${a.r + 3}… olur. Sabit kalması için $${X().colName(a.c)}$${a.r + 1}.`, span: [x.s, x.e], cost: 0.4, preview: `${b0} boş / hatalı satır → ${b2}` });
     }
   }
-  if (out.length) { out.sort((a, b) => a.cost - b.cost); return { level: 'warn', msg: 'Formül çalışıyor ama sonuç şüpheli: ' + out[0].why, span: out[0].span, word: f.slice(out[0].span[0], out[0].span[1]), cands: out.slice(0, 3), unsure: true, now: cur.ok ? fmtV(cur.v) : '' }; }
+  const solo = intentF2(f, rest, toks, ctx, wb, si, Tt, cur, ev, out);
+  if (out.length) { out.sort((a, b) => a.cost - b.cost); return { level: 'warn', msg: (out[0].tip ? 'Aynı sonuç, daha kolay yazılır: ' : 'Formül çalışıyor ama sonuç şüpheli: ') + out[0].why, span: out[0].span, word: f.slice(out[0].span[0], out[0].span[1]), cands: out.slice(0, 3), unsure: true, tip: !!out[0].tip, now: cur.ok ? fmtV(cur.v) : '' }; }
+  if (solo) return solo;
   // toplam / ortalama metin sütununda → 0
   for (const x of toks) if (x.k === 'fn' && /^(SUM|AVERAGE)$/.test(X().lookupFn(x.v) || '') && (cur.v === 0 || cur.code === '#DIV/0!')) {
     const m = /\(\s*\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)\s*\)/.exec(f.slice(x.e)); if (!m) continue;
@@ -482,8 +600,183 @@ function intentF(t, ctx, B, wb) {
   return null;
 }
 
+// ---- niyet sınıfları (formül) ----
+const RNG_RE = /^\s*((?:'[^']+'|[\p{L}_][\p{L}\p{N}_]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+):(\$?)([A-Z]{1,3})(\$?)(\d+)\s*$/u;
+function rngOf(s) { const m = RNG_RE.exec(s || ''); return m ? { pre: m[1] || '', d: [m[2], m[4], m[6], m[8]], L1: m[3], L2: m[7], c1: X().colIndex(m[3]), c2: X().colIndex(m[7]), r1: +m[5] - 1, r2: +m[9] - 1, text: s.trim() } : null; }
+const rngTxt = (g, r1, r2) => g.pre + g.d[0] + g.L1 + g.d[1] + (r1 + 1) + ':' + g.d[2] + g.L2 + g.d[3] + (r2 + 1);
+const sizeOf = g => g.r2 - g.r1;
+const enOf = n => X().lookupFn(n) || '';
+// öneri, kullanıcının yazdığı dilde (TR adlar ya da `;` ayraç → TR); adlar formula.js eşlemesinden
+function trLang(f) { if (/;/.test(f)) return true; return fscan(f).some(x => { if (x.k !== 'fn') return false; const en = enOf(x.v), tr = en && X().FN[en] && X().FN[en].tr; return !!tr && tr !== en && tr === x.v.toLocaleUpperCase('tr-TR'); }); }
+const FNM = (en, tr) => tr ? ((X().FN[en] || {}).tr || en) : en;
+const inStr = (f, p) => (f.slice(0, p).match(/"/g) || []).length % 2 === 1;
+// x konumundaki işlev çağrısı (kapanmışsa): { name, en, s, close, args: [{ s, e, t }] }
+function callAt(f, x) { const op = f.indexOf('(', x.e); if (op < 0 || f.slice(x.e, op).trim()) return null; const A = argsOf(f, op); if (A.close < 0) return null; return { name: x.v, en: enOf(x.v), s: x.s, close: A.close, args: A.args.map(a => ({ s: a.s, e: a.e, t: f.slice(a.s, a.e).trim() })) }; }
+// argümanın tamamı tek bir çağrı mı (EĞER(…))
+function wholeCall(f, a, en) {
+  const raw = f.slice(a.s, a.e), lead = a.s + raw.length - raw.trimStart().length, m = /^([\p{L}_][\p{L}\p{N}_.]*)\s*\(/u.exec(f.slice(lead, a.e));
+  if (!m || (en && enOf(m[1]) !== en)) return null;
+  const c = callAt(f, { v: m[1], s: lead, e: lead + m[1].length }); return c && !f.slice(c.close + 1, a.e).trim() ? c : null;
+}
+const COND_RE = /^\s*((?:(?:'[^']+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)\s*(<>|>=|<=|=|>|<)\s*("(?:[^"]|"")*"|-?\d+(?:[.,]\d+)?|(?:(?:'[^']+'|[\p{L}_][\p{L}\p{N}_]*)!)?\$?[A-Z]{1,3}\$?\d+)\s*$/u;
+const critOf = (op, rhs) => /^"/.test(rhs) ? (op === '=' ? rhs : '"' + op + rhs.slice(1)) : /^-?\d/.test(rhs) ? (op === '=' ? rhs : '"' + op + rhs + '"') : (op === '=' ? rhs : '"' + op + '"&' + rhs);
+const PCT_RE = /(^|[^a-z])(kdv|vergi|indirim|iskonto|oran|yuzde|komisyon|prim|faiz|stopaj|otv)|(^|[^a-z])zam(i|li)?($|[^a-z])|%/;
+// 5) ÇOKETOPLA / ÇOKEĞERSAY / ETOPLA …: aralık boyları farklı → hepsi en uzun aralığın satırlarına (Excel'de #DEĞER! ya da kaymış sonuç)
+function sizeFix(f) {
+  for (const x of fscan(f)) if (x.k === 'fn') {
+    const en = enOf(x.v); if (!/^(SUMIFS|AVERAGEIFS|MAXIFS|MINIFS|COUNTIFS|SUMIF|AVERAGEIF)$/.test(en)) continue;
+    const c = callAt(f, x); if (!c) continue;
+    const pos = c.args.map((a, i) => i).filter(i => en === 'COUNTIFS' ? i % 2 === 0 : /^(SUMIF|AVERAGEIF)$/.test(en) ? i === 0 || i === 2 : i === 0 || i % 2 === 1);
+    const gs = pos.map(i => ({ i, g: rngOf(c.args[i].t) })).filter(o => o.g);
+    if (gs.length < 2 || gs.every(o => sizeOf(o.g) === sizeOf(gs[0].g))) continue;
+    const big = gs.slice().sort((a, b) => sizeOf(b.g) - sizeOf(a.g))[0].g;
+    let f2 = f; for (const o of gs.slice().sort((a, b) => c.args[b.i].s - c.args[a.i].s)) { const a = c.args[o.i]; f2 = f2.slice(0, a.s) + f2.slice(a.s, a.e).replace(o.g.text, rngTxt(o.g, big.r1, big.r2)) + f2.slice(a.e); }
+    return { f2, why: `${x.v}: aralıkların boyu farklı (${gs.map(o => o.g.text).join(', ')}); hepsi ${big.r1 + 1}–${big.r2 + 1}. satırlar olmalı.`, span: [x.s, c.close + 1] };
+  }
+  return null;
+}
+// 12) formülde `and` / `or` (ve / veya, && / ||) → VE(…) / YADA(…); `and` önce gruplanır (Excel / Python önceliği)
+function andOrF(t) {
+  const m0 = /^\s*=/.exec(t); if (!m0) return null;
+  const tr = trLang(t) || /(^|[^\p{L}])(ve|veya)([^\p{L}]|$)/iu.test(t.replace(/"[^"]*"/g, '')), AND = FNM('AND', tr), OR = FNM('OR', tr);
+  let s = t, changed = false;
+  for (let pass = 0; pass < 6; pass++) {
+    const sep = /;/.test(s) ? ';' : /,/.test(s.replace(/"[^"]*"/g, '')) ? ',' : tr ? ';' : ',';
+    const segs = [{ s: m0[0].length, e: null, d: 0, cn: [] }], stack = [0];
+    for (const x of fscan(s)) {
+      const cur = segs[stack[stack.length - 1]];
+      if (x.k === 'op' && x.v === '(') { segs.push({ s: x.e, e: null, d: stack.length, cn: [] }); stack.push(segs.length - 1); continue; }
+      if (x.k === 'op' && x.v === ')') { if (stack.length > 1) { cur.e = x.s; stack.pop(); } continue; }
+      if (x.k === 'op' && (x.v === ';' || x.v === ',') && stack.length > 1) { cur.e = x.s; segs.push({ s: x.e, e: null, d: cur.d, cn: [] }); stack[stack.length - 1] = segs.length - 1; continue; }
+      if ((x.k === 'name' && /^(and|or|ve|veya)$/i.test(x.v)) || x.v === '&&' || x.v === '||') cur.cn.push({ s: x.s, e: x.e, k: /^(and|ve|&&)$/i.test(x.v) ? 'and' : 'or' });
+    }
+    const sg = segs.filter(g => g.cn.length).sort((a, b) => b.d - a.d)[0]; if (!sg) break;
+    const e = sg.e == null ? s.length : sg.e, body = s.slice(sg.s, e), terms = []; let p = sg.s;
+    for (const c of sg.cn) { terms.push(s.slice(p, c.s).trim()); p = c.e; } terms.push(s.slice(p, e).trim());
+    if (terms.some(x => !x)) return null;
+    const groups = [[terms[0]]]; sg.cn.forEach((c, i) => { if (c.k === 'or') groups.push([terms[i + 1]]); else groups[groups.length - 1].push(terms[i + 1]); });
+    const parts = groups.map(g => g.length > 1 ? AND + '(' + g.join(sep) + ')' : g[0]), rep = parts.length > 1 ? OR + '(' + parts.join(sep) + ')' : parts[0];
+    s = s.slice(0, sg.s) + /^\s*/.exec(body)[0] + rep + /\s*$/.exec(body)[0] + s.slice(e); changed = true;
+  }
+  return changed ? s : null;
+}
+// 8) DÜŞEYARA #YOK: aranan hücrenin değeri tablonun ilk sütununda yok ama aynı satırın başka bir hücresi var → yanlış anahtar sütunu
+function vlookKey(t, d, ctx, B, add) {
+  if (d.code !== '#N/A') return;
+  const wb = B.trim, si = ctx.si, Tt = T(wb, si); if (!Tt) return;
+  const key = v => typeof v === 'string' ? fold(v.trim()) : v;
+  for (const x of fscan(t)) if (x.k === 'fn' && enOf(x.v) === 'VLOOKUP') {
+    const c = callAt(t, x); if (!c || c.args.length < 3) continue;
+    const km = /^(\$?)([A-Z]{1,3})(\$?)(\d+)$/.exec(c.args[0].t), tm = /^(?:('?)([^'!]+)\1!)?\$?([A-Z]{1,3})\$?(\d+)?:\$?([A-Z]{1,3})\$?(\d+)?$/.exec(c.args[1].t); if (!km || !tm) continue;
+    const S = tm[2] ? wb.sheetIndex(tm[2]) : si; if (S < 0) continue;
+    const kc = X().colIndex(tm[3]), r1 = tm[4] ? +tm[4] - 1 : 0, r2 = tm[6] ? +tm[6] - 1 : LIM, set = new Set();
+    for (let r = r1; r <= r2 && r < r1 + LIM; r++) { const v = wb.value(S, r, kc); if (v != null && v !== '') set.add(key(v)); }
+    const kr = +km[4] - 1, k0 = X().colIndex(km[2]), v0 = wb.value(si, kr, k0); if (v0 != null && v0 !== '' && set.has(key(v0))) continue;
+    const a = c.args[0], raw = t.slice(a.s, a.e), s0 = a.s + raw.length - raw.trimStart().length; let n = 0;
+    for (let col = Tt.c0; col <= Tt.c1 && n < 2; col++) {
+      const v = wb.value(si, kr, col); if (col === k0 || v == null || v === '' || !set.has(key(v))) continue;
+      const ref = km[1] + X().colName(col) + km[3] + km[4]; n++;
+      add(s0, s0 + a.t.length, ref, 0.5, `${a.t} («${fmtV(v0)}») aranan tablonun ilk sütununda yok; ${ref} («${fmtV(v)}») var.`, 'ref');
+    }
+  }
+}
+function intentF2(f, rest, toks, ctx, wb, si, Tt, cur, ev, out) {
+  const tr = trLang(f), sep = sepOf(f), TRUEW = tr ? 'DOĞRU' : 'TRUE', FALSEW = tr ? 'YANLIŞ' : 'FALSE';
+  let solo = null;
+  // whySame yoksa yalnız sonuç değişince; force: sonuç aynı olsa da hata sayılır (kayıtlı ama gizli hata)
+  const offer = (f2, whyDiff, whySame, span, cost, force) => {
+    if (!f2 || f2 === f) return; const r = ev(f2); if (!r.ok) return; const sm = same(r.v, cur.v);
+    if (sm && !whySame) return; if (!sm && !whyDiff) return;
+    const tip = sm && !force; out.push(Object.assign({ fixed: f2 + rest, why: sm ? whySame : whyDiff, span, cost: tip ? 0.95 : cost, preview: '→ ' + fmtV(r.v), now: fmtV(cur.v) }, tip ? { tip: true } : {}));
+  };
+  for (const x of toks) if (x.k === 'fn') {
+    const c = callAt(f, x); if (!c) continue; const span = [x.s, c.close + 1], put = s => f.slice(0, x.s) + s + f.slice(c.close + 1);
+    // 2a) TOPLA(EĞER(aralık="x"; değer)) → ETOPLA · TOPLA(EĞER(…; 1)) / BAĞ_DEĞ_SAY(EĞER(…)) → EĞERSAY · ORTALAMA(EĞER(…)) → EĞERORTALAMA
+    if (/^(SUM|COUNT|COUNTA|AVERAGE)$/.test(c.en) && c.args.length === 1) {
+      const ic = wholeCall(f, c.args[0], 'IF'), cm = ic && ic.args.length >= 2 ? COND_RE.exec(ic.args[0].t) : null;
+      if (cm) {
+        const val = ic.args[1].t, els = ic.args[2] ? ic.args[2].t : null, cr = rngOf(cm[1]), vg = rngOf(val), crit = critOf(cm[2], cm[3]);
+        const blank = els == null || els === '""' || /^(FALSE|YANLIŞ)$/i.test(els); let en2 = '', A = null;
+        if (c.en === 'SUM' && (blank || els === '0')) { if (vg && cr && sizeOf(vg) === sizeOf(cr)) { en2 = 'SUMIF'; A = [cm[1], crit, val]; } else if (val === '1') { en2 = 'COUNTIF'; A = [cm[1], crit]; } }
+        else if ((c.en === 'COUNT' || c.en === 'COUNTA') && blank && (c.en === 'COUNTA' || vg || /^-?\d/.test(val))) { en2 = 'COUNTIF'; A = [cm[1], crit]; }
+        else if (c.en === 'AVERAGE' && blank && vg && cr && sizeOf(vg) === sizeOf(cr)) { en2 = 'AVERAGEIF'; A = [cm[1], crit, val]; }
+        if (A) { const N = FNM(en2, tr); offer(put(N + '(' + A.join(sep) + ')'), `${x.v}(${ic.name}(…)) yerine koşullu ${en2 === 'COUNTIF' ? 'sayım' : en2 === 'SUMIF' ? 'toplam' : 'ortalama'} için ${N} yazılır.`, `${x.v}(${ic.name}(…)) yerine ${N} (tek işlev, her Excel sürümünde çalışır).`, span, 0.5); }
+      }
+    }
+    // 2b) EĞER(aralık="x"; TOPLA(…)) → ETOPLA (koşul aralığın yalnız ilk hücresine bakıyordu)
+    if (c.en === 'IF' && c.args.length >= 2 && c.args.length <= 3) {
+      const cm = COND_RE.exec(c.args[0].t), ac = cm ? wholeCall(f, c.args[1]) : null, els = c.args[2] ? c.args[2].t : null;
+      if (ac && /^(SUM|COUNT|COUNTA|AVERAGE)$/.test(ac.en) && ac.args.length === 1 && (els == null || els === '0' || els === '""')) {
+        const cr = rngOf(cm[1]), vg = rngOf(ac.args[0].t), crit = critOf(cm[2], cm[3]), en2 = ac.en === 'SUM' ? 'SUMIF' : ac.en === 'AVERAGE' ? 'AVERAGEIF' : 'COUNTIF';
+        if (cr && (en2 === 'COUNTIF' || (vg && sizeOf(vg) === sizeOf(cr)))) { const N = FNM(en2, tr); offer(put(N + '(' + (en2 === 'COUNTIF' ? [cm[1], crit] : [cm[1], crit, ac.args[0].t]).join(sep) + ')'), `${x.v} koşulu ${cm[1]} aralığının yalnız ilk hücresine bakar; koşullu ${en2 === 'COUNTIF' ? 'sayım' : en2 === 'SUMIF' ? 'toplam' : 'ortalama'} için ${N}.`, null, span, 0.4); }
+      }
+    }
+    // 3) iç içe 3+ EĞER → ÇOKEĞER (eşik sırası yanlışsa: hiç çalışmayan dal → sıralı ÇOKEĞER)
+    if (c.en === 'IF' && enclosingFn(f, x.s) !== 'IF') {
+      const pairs = []; let cc = c, fin = null;
+      while (cc && cc.args.length >= 2) { pairs.push([cc.args[0].t, cc.args[1].t]); if (cc.args.length < 3) break; const nx = wholeCall(f, cc.args[2], 'IF'); if (!nx) { fin = cc.args[2].t; break; } cc = nx; }
+      if (pairs.length >= 3 && pairs.every(p => p[0] && p[1])) {
+        const IFS = FNM('IFS', tr), build = ps => IFS + '(' + ps.map(p => p[0] + sep + p[1]).join(sep) + sep + TRUEW + sep + (fin != null && fin !== '' ? fin : FALSEW) + ')';
+        const th = pairs.map(p => /^(\$?[A-Z]{1,3}\$?\d+)\s*(>=|>|<=|<)\s*(-?\d+(?:[.,]\d+)?)$/.exec(p[0])); let done = false;
+        if (th.every(Boolean) && th.every(m => m[1].replace(/\$/g, '') === th[0][1].replace(/\$/g, '') && m[2][0] === th[0][2][0])) {
+          const up = th[0][2][0] === '>', k = th.map(m => +m[3].replace(',', '.'));
+          const iBad = k.findIndex((v, i) => i && k.slice(0, i).some(u => up ? u <= v : u >= v));
+          if (iBad > 0 && new Set(k).size === k.length) {
+            const i0 = k.slice(0, iBad).findIndex(u => up ? u <= k[iBad] : u >= k[iBad]);
+            const ord = pairs.map((p, i) => ({ p, v: k[i] })).sort((a, b) => up ? b.v - a.v : a.v - b.v).map(o => o.p);
+            const W = `İç içe ${x.v}: \`${pairs[iBad][0]}\` hiç çalışmaz (üstteki \`${pairs[i0][0]}\` önce yakalıyor); ${up ? 'büyükten küçüğe' : 'küçükten büyüğe'} sıralı ${IFS}.`;
+            offer(put(build(ord)), W, W, span, 0.35, true); done = true;
+          }
+        }
+        if (!done) offer(put(build(pairs)), null, `${pairs.length} iç içe ${x.v} yerine tek ${IFS}.`, span, 0.9);
+      }
+    }
+    // 4) TOPLA(R)/BAĞ_DEĞ_SAY(R) · TOPLA(R)/14 → ORTALAMA(R)
+    if (c.en === 'SUM' && c.args.length === 1 && rngOf(c.args[0].t) && !/[/^]\s*$/.test(f.slice(0, x.s))) {
+      const dm = /^\s*\/\s*/.exec(f.slice(c.close + 1));
+      if (dm) {
+        const p0 = c.close + 1 + dm[0].length, nm = /^\d+(?:[.,]\d+)?(?![\d(.,])/.exec(f.slice(p0)); let end = -1, dn = '';
+        if (nm) { end = p0 + nm[0].length; dn = nm[0]; }
+        else { const dt = toks.find(y => y.s === p0 && y.k === 'fn'), dc = dt ? callAt(f, dt) : null; if (dc && /^(COUNT|COUNTA|ROWS)$/.test(dc.en) && dc.args.length === 1 && rngOf(dc.args[0].t)) { end = dc.close + 1; dn = dc.name + '(…)'; } }
+        if (end > 0 && !/^\s*\^/.test(f.slice(end))) { const AV = FNM('AVERAGE', tr), R = c.args[0].t; offer(f.slice(0, x.s) + AV + '(' + R + ')' + f.slice(end), `${x.v}(…)/${dn} ortalama değil: bölen ${R} içindeki sayı adedi değil; gerçek ortalama ${AV}(${R}).`, `${x.v}(…)/${dn} yerine ${AV}(${R}).`, [x.s, end], 0.45); }
+      }
+    }
+    // 6) metin olarak saklanmış sayı / tarih: TOPLA / ORTALAMA … onları atlar
+    if (/^(SUM|AVERAGE|MIN|MAX|COUNT|SUMIF|SUMIFS|AVERAGEIF|AVERAGEIFS|MAXIFS|MINIFS)$/.test(c.en)) for (const a of c.args) {
+      const g = rngOf(a.t); if (!g || g.pre || g.c1 !== g.c2) continue;
+      let nums = 0, txt = 0; const tn = [];
+      for (let r = g.r1; r <= g.r2 && r < g.r1 + FULL_MAX; r++) { const v = wb.value(si, r, g.c1); if (typeof v === 'number') nums++; else if (numText(v)) tn.push(v); else if (typeof v === 'string' && v.trim()) txt++; }
+      if (!tn.length || txt > (nums + tn.length) * 0.2) continue;
+      const W = `${X().colName(g.c1)} sütununda ${tn.length} hücre metin olarak saklanmış sayı (${[...new Set(tn.map(String))].slice(0, 2).map(v => '«' + v + '»').join(', ')}); ${x.v} bunları atlıyor.`;
+      if (c.en === 'SUM' && c.args.length === 1) { const SP = FNM('SUMPRODUCT', tr), f2 = put(SP + '(--' + a.t + ')'), r = ev(f2); if (r.ok && !same(r.v, cur.v)) { out.push({ fixed: f2 + rest, why: W + ` ${SP}(--…) onları da sayar.`, span: [a.s, a.e], cost: 0.45, preview: '→ ' + fmtV(r.v), now: fmtV(cur.v) }); continue; } }
+      if (!solo) solo = { level: 'warn', msg: W + ' Hücreleri sayı olarak yeniden yazın.', span: [x.s, x.e], word: x.v, cands: [], unsure: true };
+    }
+  }
+  // 5) koşullu toplam / sayım aralıkları farklı boyda
+  { const sz = sizeFix(f); if (sz) offer(sz.f2, sz.why, sz.why, sz.span, 0.4, true); }
+  // 7) yüzde: (1+20) → (1+20%) · «KDV» sütununda *20 → *20% · 0,2% → 0,2
+  for (const m of f.matchAll(/\(\s*1\s*([+-])\s*(\d{1,3})\s*\)/g)) {
+    const n = +m[2]; if (n < 2 || n > 100 || inStr(f, m.index)) continue; const p = m.index + m[0].lastIndexOf(m[2]) + m[2].length;
+    offer(f.slice(0, p) + '%' + f.slice(p), `(1${m[1]}${n}) = ${m[1] === '+' ? 1 + n : 1 - n}; yüzde ${n} için (1${m[1]}${n}%).`, null, [m.index, m.index + m[0].length], 0.4);
+  }
+  if (Tt) {
+    const hh = heads(wb, si), hd = []; if (ctx.cell) { const h = hh.find(q => q.index === ctx.cell.c); if (h) hd.push(String(h.header)); }
+    const tm = /\bto\s+(?:([A-Z]{1,3})\b|([\p{L}_][\p{L}\p{N}_]*))/u.exec(rest || ''); if (tm) { const h = tm[1] ? hh.find(q => q.index === X().colIndex(tm[1])) : null; hd.push(tm[1] ? (h ? String(h.header) : '') : tm[2]); }
+    const ph = hd.find(h => PCT_RE.test(fold(h)));
+    if (ph) for (let i = 0; i < toks.length; i++) {
+      const x = toks[i], pv = toks[i - 1], nx = toks[i + 1]; if (x.k !== 'num' || !/^\d{1,3}$/.test(x.v) || +x.v < 2 || +x.v > 100 || (nx && nx.v === '%')) continue;
+      if ((pv && pv.v === '*') || (nx && nx.v === '*')) offer(f.slice(0, x.e) + '%' + f.slice(x.e), `«${ph}» bir oran; ${x.v} ile çarpmak ${x.v} kat demek, yüzde ${x.v} için ${x.v}%.`, null, [x.s, x.e], 0.45);
+    }
+  }
+  for (let i = 0; i < toks.length - 1; i++) {
+    const x = toks[i], nx = toks[i + 1]; if (x.k !== 'num' || nx.v !== '%' || nx.s !== x.e || (/,/.test(x.v) && !/;/.test(f) && enclosingFn(f, x.s))) continue;   // `0,2` ayraç da olabilir
+    const v = +x.v.replace(',', '.'); if (v > 0 && v < 1) offer(f.slice(0, x.e) + f.slice(nx.e), `${x.v}% = ${String(+(v / 100).toFixed(8)).replace('.', ',')}; ${x.v} zaten oran (yüzde ${String(+(v * 100).toFixed(6)).replace('.', ',')}).`, null, [x.s, nx.e], 0.45);
+  }
+  return solo;
+}
+
 // ================= def kodu =================
-const PYKW = ['return', 'if', 'elif', 'else', 'and', 'or', 'not', 'in', 'def', 'True', 'False', 'None', 'pass'];
+const PYKW =['return', 'if', 'elif', 'else', 'and', 'or', 'not', 'in', 'def', 'True', 'False', 'None', 'pass'];
 function lineSpan(code, n) { const L = code.split('\n'); let s = 0; for (let i = 0; i < n - 1 && i < L.length; i++) s += L[i].length + 1; return { s, e: s + (L[n - 1] || '').length, text: L[n - 1] || '' }; }
 function defAt(code, caret) { const re = /^def\s+([\p{L}_][\p{L}\p{N}_]*)/gmu; let m, best = null; while ((m = re.exec(code))) { if (caret == null || m.index <= caret) best = { name: m[1], s: m.index }; else break; } if (!best) { re.lastIndex = 0; m = re.exec(code); if (m) best = { name: m[1], s: m.index }; } return best; }
 function defBlock(code, s) { const rest = code.slice(s), m = /\n(?=\S)/.exec(rest.slice(1)); return { s, e: m ? s + 1 + m.index : code.length }; }
@@ -551,6 +844,65 @@ async function intentDef(code, ctx, B, wb, name) {
   }
   return { level: 'warn', msg: `${name}() bütün satırlarda ${allE ? 'boş (None) döndü' : 'aynı sonucu (' + fmtV(v0[0]) + ') verdi'}.`, span: cands[0] ? cands[0].span : null, word: cands[0] ? code.slice(cands[0].span[0], cands[0].span[1]) : '', cands, unsure: true };
 }
+// 11) hiç çalışmayan `elif`: üstteki koşul aynı değerleri önce yakalıyor (if Adet > 10 … elif Adet > 50 · aynı == iki kez). Durağan
+// denetim (çalıştırmadan); eşikler tek sütunda ve aynı yöndeyse dallar sıralanmış hali önerilir (kopyada ayrıştırılıp çalıştırılır).
+async function intentElif(code, ctx, B, name) {
+  const L = code.split('\n'), offs = []; let o = 0; for (const l of L) { offs.push(o); o += l.length + 1; }
+  const HR = /^(\s*)(if|elif)\s+(.+?)\s*:\s*(#.*)?$/, CR = /^([\p{L}_][\p{L}\p{N}_]*)\s*(>=|>|<=|<|==)\s*(-?\d+(?:\.\d+)?|"[^"]*"|'[^']*')$/u;
+  const chains = [], open = [];   // open: indent sırasıyla açık zincirler
+  const ind = l => /^\s*/.exec(l)[0].length;
+  L.forEach((l, i) => {
+    if (!l.trim() || /^\s*#/.test(l)) return;
+    const n = ind(l), h = HR.exec(l), isElse = /^\s*else\s*:/.test(l);
+    while (open.length && open[open.length - 1].ind > n) { const ch = open.pop(); if (ch.end == null) ch.end = i; }
+    const top = open.length && open[open.length - 1].ind === n ? open[open.length - 1] : null;
+    if (h && h[2] === 'elif' && top && !top.closed) { top.br.push({ i, cond: h[3], kw: 'elif', cs: offs[i] + l.indexOf(h[3], h[1].length + 4) }); return; }
+    if (top) { open.pop(); if (top.end == null) top.end = i; }
+    if (h && h[2] === 'if') { const ch = { ind: n, br: [{ i, cond: h[3], kw: 'if', cs: offs[i] + l.indexOf(h[3], h[1].length + 2) }], end: null }; chains.push(ch); open.push(ch); return; }
+    if (isElse && top) { top.end = i; }
+  });
+  for (const ch of open) if (ch.end == null) ch.end = L.length;
+  for (const ch of chains) {
+    if (ch.br.length < 2) continue;
+    const P = ch.br.map(b => CR.exec(b.cond.trim()));
+    for (let j = 1; j < ch.br.length; j++) {
+      const pj = P[j]; if (!pj) continue;
+      const i0 = P.slice(0, j).findIndex(pi => {
+        if (!pi || pi[1] !== pj[1]) return false;
+        const a = pi[3], b = pj[3];
+        if (pi[2] === '==' && pj[2] === '==') return a.replace(/'/g, '"') === b.replace(/'/g, '"');
+        if (!/^-?\d/.test(a) || !/^-?\d/.test(b) || pi[2] === '==' || pj[2] === '==' || pi[2][0] !== pj[2][0]) return false;
+        const x = +a, y = +b; return pi[2][0] === '>' ? (y > x || (y === x && !(pi[2] === '>' && pj[2] === '>='))) : (y < x || (y === x && !(pi[2] === '<' && pj[2] === '<=')));
+      });
+      if (i0 < 0) continue;
+      const bj = ch.br[j], bi = ch.br[i0], cands = [];
+      // aday: bütün dallar aynı sütunda aynı yönde eşikse büyükten küçüğe (ya da küçükten büyüğe) sıralanır
+      if (P.every(p => p && p[1] === pj[1] && p[2] !== '==' && p[2][0] === pj[2][0] && /^-?\d/.test(p[3])) && new Set(P.map(p => +p[3])).size === P.length) {
+        const up = pj[2][0] === '>', blocks = ch.br.map((b, k) => { const e = k + 1 < ch.br.length ? ch.br[k + 1].i : ch.end; const ls = L.slice(b.i, e); const tail = []; while (ls.length > 1 && !ls[ls.length - 1].trim()) tail.unshift(ls.pop()); return { ls, tail, v: +P[k][3] }; });
+        const tail = blocks.flatMap(b => b.tail), ord = blocks.slice().sort((a, b) => up ? b.v - a.v : a.v - b.v);
+        const out = ord.flatMap((b, k) => [b.ls[0].replace(/^(\s*)(if|elif)\b/, '$1' + (k ? 'elif' : 'if'))].concat(b.ls.slice(1)));
+        const c2 = L.slice(0, ch.br[0].i).concat(out, tail, L.slice(ch.end)).join('\n');
+        const d2 = await diagDef(c2, ctx, B, name); if (d2.ok) cands.push({ fixed: c2, why: `Koşullar ${up ? 'büyükten küçüğe' : 'küçükten büyüğe'} sıralanır; her dal çalışabilir.`, preview: d2.res ? cmdPreview(d2.res) : '' });
+      }
+      return { level: 'warn', msg: `Satır ${bj.i + 1}: \`${bj.kw} ${bj.cond.trim()}\` hiç çalışmaz; üstteki \`${bi.cond.trim()}\` (satır ${bi.i + 1}) bu değerleri önce yakalıyor.`, span: [bj.cs, bj.cs + bj.cond.length], word: bj.cond, cands, unsure: true, line: bj.i + 1 };
+    }
+  }
+  return null;
+}
+// 7) def adı oran gibi (KDV, İndirim, Oran…) ama gövdede `* 20`: yüzde 20 için 0.2
+async function intentPctDef(code, ctx, B, name) {
+  if (!name || !PCT_RE.test(fold(name))) return null;
+  const m = new RegExp('^def\\s+' + name + '\\b', 'mu').exec(code); if (!m) return null;
+  const b = defBlock(code, m.index), body = code.slice(b.s, b.e);
+  for (const q of body.matchAll(/(\*\s*)(\d{1,3})(?![\d.\p{L}_])|(?<![\p{L}\p{N}_.])(\d{1,3})(?=\s*\*)/gu)) {
+    const raw = q[2] || q[3], n = +raw; if (n < 2 || n > 100) continue;
+    const pos = b.s + q.index + (q[2] ? q[1].length : 0), ls = code.lastIndexOf('\n', pos - 1) + 1, before = code.slice(ls, pos);
+    if (/#/.test(before) || (before.match(/["']/g) || []).length % 2 || /^\s*\/\s*100/.test(code.slice(pos + raw.length))) continue;
+    const c2 = code.slice(0, pos) + String(n / 100) + code.slice(pos + raw.length), d2 = await diagDef(c2, ctx, B, name); if (!d2.ok) continue;
+    return { level: 'warn', msg: `${name} bir oran (yüzde) gibi; ${n} ile çarpmak ${n} kat demek.`, span: [pos, pos + raw.length], word: raw, cands: [{ fixed: c2, why: `Yüzde ${n} için ${n / 100} ile çarpılır.`, preview: d2.res ? cmdPreview(d2.res) : '' }], unsure: true };
+  }
+  return null;
+}
 
 // ================= ana giriş =================
 function kindOf(t, ctx) { if (ctx.mode === 'def' || (XC().isDef && XC().isDef(t))) return 'def'; if (/^\s*=/.test(t)) return 'formula'; return 'command'; }
@@ -586,7 +938,9 @@ async function check0(t, ctx, kind, B, wb) {
   }
   if (kind === 'def') {
     const name = defName(t, ctx), d0 = await diagDef(t, ctx, B, name);
-    if (d0.ok) { const ret = genDef(t, { all: '' }, ctx, B, name).filter(e => e.kind === 'return'); if (ret.length) { const f2 = t.slice(0, ret[0].s) + ret[0].ins + t.slice(ret[0].e), d2 = await diagDef(f2, ctx, B, name); if (d2.ok) return fin({ level: 'error', msg: ret[0].why, span: [ret[0].s, ret[0].s], word: '', cands: [{ fixed: f2, why: ret[0].why, preview: cmdPreview(d2.res) }] }); } return big ? null : fin(await intentDef(t, ctx, B, wb, name)); }
+    if (d0.ok) { const ret = genDef(t, { all: '' }, ctx, B, name).filter(e => e.kind === 'return'); if (ret.length) { const f2 = t.slice(0, ret[0].s) + ret[0].ins + t.slice(ret[0].e), d2 = await diagDef(f2, ctx, B, name); if (d2.ok) return fin({ level: 'error', msg: ret[0].why, span: [ret[0].s, ret[0].s], word: '', cands: [{ fixed: f2, why: ret[0].why, preview: cmdPreview(d2.res) }] }); }
+      const r2 = (await intentElif(t, ctx, B, name)) || (await intentPctDef(t, ctx, B, name)); if (r2) return fin(r2);
+      return fin(await intentDef(t, ctx, B, big ? midOf(B, wb) : wb, name)); }
     const found = await search(t, d0, (x, d) => genDef(x, d, ctx, B, name), async x => diagDef(x, ctx, B, name), 12, ctx.stale);
     const cands = found.slice(0, 3).map(n => ({ fixed: n.t, why: n.edits[0].why + (n.edits.length > 1 ? ` (+${n.edits.length - 1} düzeltme)` : ''), preview: n.d.res ? cmdPreview(n.d.res) : '' }));
     const loc = found[0] ? locOf(t, found[0].t) : d0.line ? (l => [l.s + /^\s*/.exec(l.text)[0].length, l.e])(lineSpan(t, d0.line)) : null;
@@ -596,9 +950,10 @@ async function check0(t, ctx, kind, B, wb) {
   let d0 = await diagCmd(t, ctx, B);
   if (!d0.ok && B.rows > LIM) { const r = await tryRun(fullCopy(wb), t, ctx); if (runOk(r)) d0 = { ok: true, res: r }; }
   if (d0.ok) {
-    if (big) return null;
-    const res = d0.trimmed ? await tryRun(fullCopy(wb), t, ctx) : d0.res;
-    return fin(await intentCmd(t, ctx, B, res, wb));
+    // 5000+ satır: niyet denetimi ilk 5000 satırlık kopyada (hız bütçesi); "hiç / hepsi" iddiası asıl kitapta doğrulanır
+    const wbI = big ? midOf(B, wb) : wb;
+    const res = big ? await tryRun(fullCopy(wbI), t, ctx) : d0.trimmed ? await tryRun(fullCopy(wb), t, ctx) : d0.res;
+    return fin(await intentCmd(t, ctx, B, res, wbI, big ? wb : null));
   }
   const found = await search(t, d0, (x, d) => genCmd(x, d, ctx, B), x => diagCmd(x, ctx, B), MAXRUN, ctx.stale);
   if (!found.length && like < 2) return null;

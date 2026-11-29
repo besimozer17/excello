@@ -458,6 +458,13 @@ body:has(.xf-strip.xf-float) .xp-hint { display: none !important; }
 .xi-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .xi-capm { font-weight: 700; }
 @media (max-width: 640px) { .xi-two { grid-template-columns: minmax(0, 1fr); } .xf-tip { display: none; } }
+/* dokunmatik (iPad): şeridin düğmeleri / öneri satırları en az 44 px dokunma hedefi; dokunmak odağı girdiden almaz (düğmelerde mousedown engelli) */
+@media (hover: none), (pointer: coarse) {
+  .xf-acts .xp-btn.sm { min-height: 44px; height: auto; padding: 0 14px; }
+  .xf-x { width: 44px; height: 44px; }
+  .xf-opt { min-height: 44px; justify-content: center; }
+  .xf-kbd, .xf-tip { display: none; }
+}
 html.dark .xf-card { background: var(--surface, #18181b); }
 html.dark .xf-new { background: #14532d; color: #bbf7d0; }
 html.dark .xf-bad { text-decoration-color: #f87171; }

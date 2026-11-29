@@ -35,7 +35,7 @@ const norm = s => XC().norm(s);
 const EN = new Set(['rows', 'wot', 'only', 'all', 'if', 'new', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'without', 'delete', 'colour', 'average',
   'name', 'link', 'unique', 'sort', 'top', 'bottom', 'apply', 'with']);
 // İngilizce sayılan öteki komut sözcükleri (yalnız «Türkçe mi yazıyor?» kararı için; alanı kendiliğinden açtırmazlar)
-const EN_X = new Set(['graph', 'chart', 'pic', 'picture', 'image', 'img', 'from', 'lookup', 'add', 'set']);
+const EN_X = new Set(['graph', 'chart', 'pic', 'picture', 'image', 'img', 'from', 'lookup', 'add', 'set', 'rule', 'rules', 'live', 'lives']);
 // Türkçe yazan kullanıcıya eklenen parçalar da Türkçe yazılır (motor `fold` ile tanır: eğer → eger)
 const TRW = { name: 'ad', link: 'bağla', unique: 'benzersiz', sort: 'sırala', apply: 'uygula', if: 'eğer', new: 'yeni', copy: 'kopyala', duplicate: 'çoğalt', choose: 'seç', append: 'ekle', color: 'renk', del: 'sil', move: 'taşı', list: 'listele', sum: 'topla', avg: 'ortalama', count: 'say', all: 'tümü', wot: 'hariç', only: 'sadece' };
 const COLOR_EN = ['red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'gray', 'white'];
@@ -51,7 +51,10 @@ const KIND = {
   color: ['Boya', 'act'], del: ['Sil', 'act'], move: ['Taşı', 'act'], list: ['Liste', 'act'],
   sum: ['Toplam', 'agg'], avg: ['Ortalama', 'agg'], count: ['Sayı', 'agg'], min: ['En küçük', 'agg'], max: ['En büyük', 'agg'],
   graph: ['Grafik', 'act'], gaxis: ['Grafik parçası', 'act'], pic: ['Görsel', 'act'], from: ['Kaynak sayfa', 'sel'], lookup: ['Bul ve getir', 'act'],
-  raw: ['Anlaşılmadı', 'raw'], formula: ['Formül', 'fx'], fto: ['Sütuna', 'out'], frows: ['Satırlar', 'sel'], def: ['def', 'fn']
+  raw: ['Anlaşılmadı', 'raw'], formula: ['Formül', 'fx'], fto: ['Sütuna', 'out'], frows: ['Satırlar', 'sel'], def: ['def', 'fn'],
+  // canlı kural / canlı liste adımları (motorun extras türleri): şeritte «?» yerine adıyla görünür
+  rule: ['Kural', 'act'], rules: ['Kurallar', 'act'], delrule: ['Kural sil', 'act'], copyrule: ['Kural kopyala', 'act'],
+  live: ['Canlı', 'out'], lives: ['Canlı listeler', 'act'], dellive: ['Canlı liste sil', 'act'], same: ['Aynı satır', 'sel']
 };
 const AGGK = new Set(['sum', 'avg', 'count', 'min', 'max']);
 // aynı adımda bir kez anlamlı parçalar: ikinci kez eklenmez, var olan düzenlenir
@@ -137,7 +140,7 @@ function parseLine(text) {
       // `append to E`: tek kutu (hedefin altına ekle)
       if (b.kw === 'append' && nx && nx.kw === 'to' && !src.slice(b.e, nx.s).trim() && /^\s*\S+\s*$/.test(src.slice(b.s, b.e))) { box.kind = 'to'; box.appendTo = true; box.appendWord = b.word; box.word = nx.word; box.e = nx.e; k++; }
       box.text = src.slice(box.s, box.e);
-      if (box.kind !== 'fn' && box.word && !EN.has(fold(box.word)) && !EN_X.has(fold(box.word)) && !(box.appendTo && EN.has(fold(box.appendWord)))) M.tr = true;
+      if (box.kind !== 'fn' && box.word && !EN.has(fold(box.word.split(/\s+/)[0])) && !EN_X.has(fold(box.word.split(/\s+/)[0])) && !(box.appendTo && EN.has(fold(box.appendWord)))) M.tr = true;
       S.boxes.push(box); pos = box.e;
     }
     raw(pos, S.e);
@@ -349,7 +352,8 @@ const CARD_OF = { fn: 'w-call', defnew: 'w-def', def: 'w-def', rows: 'w-rows', i
   'g-src': 'w-list', 'g-copy': 'w-copy', 'g-expr': 'w-expr', 'g-apply': 'w-apply', 'g-pick': 'w-choose-n', 'g-pickask': 'w-choose', 'g-chooseif': 'w-choose-if', 'g-unique': 'w-unique', 'g-sort': 'w-sort', 'g-top': 'w-top', 'g-bottom': 'w-bottom',
   'g-tocol': 'g-to-col', 'g-tocell': 'g-to-cell', 'g-append': 'w-append', 'g-name': 'w-name', 'g-link': 'w-link', name: 'w-name', link: 'w-link', unique: 'w-unique', sort: 'w-sort', top: 'w-top', bottom: 'w-bottom', apply: 'w-apply',
   graph: 'w-graph', gaxis: 'w-graph-xy', pic: 'w-pic', from: 'w-from', lookup: 'w-lookup', 'x-graph': 'w-graph', 'x-scatter': 'w-graph-n', 'x-gfrom': 'w-graph-from', 'x-pic': 'w-pic', 'x-from': 'w-from', 'x-sheetcol': 'w-sheetcol', 'x-lookup': 'w-lookup',
-  formula: 'w-formula', fto: 'w-formula-to', frows: 'w-formula-rows' };
+  formula: 'w-formula', fto: 'w-formula-to', frows: 'w-formula-rows',
+  rule: 'w-rule', rules: 'w-rules', delrule: 'w-delrule', copyrule: 'w-copyrule', live: 'w-live', lives: 'w-lives', dellive: 'w-dellive' };
 const PAL_CMD = [
   ['Fonksiyon (def)', [['fn', 'fn', 'Ad()'], ['defnew', 'def', 'def yaz']]],
   ['Satır seçimi', [['rows', 'rows', 'rows'], ['if', 'if', 'if'], ['all', 'all', 'all']]],
@@ -1287,6 +1291,7 @@ function attach0(input, host, opts) {
       case 'fto': return edFto(b, ctx, commit);
       case 'raw': return edRaw(b.text, commit, 'Anlaşılmayan parça — düzeltin ya da silin');
       case 'formula': return edRaw(b.text, commit, 'Formül');
+      case 'rule': return edRule(b, sctx, commit, tr);
       default: return el('p', { class: 'xb-muted', text: cardInfo(boxCard(b)).desc || 'Bu parçanın ayarı yok.' });
     }
   }
@@ -1423,6 +1428,65 @@ function attach0(input, host, opts) {
     paint();
     return el('div', null, row(lab('Renk'), sws, lab('özel'), pick), row(lab('Boyama'), ms, el('small', { class: 'xb-muted', text: 'Fonksiyonla yazılırsa otomatik: yalnız o sütunun hücresi.' })));
   }
+  // `rule` kutusu: koşul (if kutusuyla aynı satır düzenleyicisi) · boyanacak yer · renk. Değişiklik motorun anladığı kalıpla metne yazılır:
+  // rule [live] KOŞUL color RENK [HEDEF] [row] [bold] [text RENK] [in …] [rows a:b] [as …]. Bu kalıba geri yazılınca anlamı değişecek
+  // kural (dup / top 3 / scale / Sayfa2!F … gibi özel yazım) yapısal düzenlenmez: metin kutusu + renk seçimi (yalnız renk sözcüğü değişir).
+  function edRule(b, sctx, commit, tr) {
+    const C = XC().COLORS, KW = XC().KEYWORDS || {};
+    const ruleOf = t => { const L = localStep(t); return L && (L.extras || []).find(x => x.kind === 'rule') || null; };
+    const sig = R => R ? JSON.stringify([R.pred && R.pred.expr, (R.apply || []).map(a => a.v), R.style, !!R.row, R.sheets, R.sheet, R.inRange, R.rows, R.as, R.target && R.target.v]) : '';
+    const errN = t => { try { return (XC().parse(t).errors || []).length; } catch (e) { return 99; } };
+    const isRange = v => /^\$?[A-Za-z]{1,3}\$?\d+:\$?[A-Za-z]{1,3}\$?\d+$/.test(v);
+    const R = ruleOf(b.text), toks = b.text.trim().split(/\s+/);
+    const cw0 = toks.find(w => KW[fold(w)] === 'color');
+    const colorWord = n => tr && COLOR_TR[n] ? COLOR_TR[n] : n;
+    const swatches = (cur, onPick) => {
+      const sws = el('div', { class: 'xb-sws', role: 'group', 'aria-label': 'Kural rengi' });
+      const curHex = cur ? (C[fold(cur)] || (/^#[0-9a-f]{3,6}$/i.test(cur) ? cur.toLowerCase() : null)) : null;
+      const paint = hex => sws.querySelectorAll('.xb-sw').forEach(x => x.classList.toggle('on', !!hex && C[x.dataset.c] === hex));
+      for (const n of COLOR_EN) sws.append(el('button', { type: 'button', class: 'xb-sw', 'data-c': n, title: n + ' / ' + COLOR_TR[n], 'aria-label': n + ' / ' + COLOR_TR[n], style: { background: C[n] }, onclick: () => { paint(C[n]); onPick(colorWord(n)); } }));
+      const pick = el('input', { type: 'color', class: 'xb-colorpick', value: /^#[0-9a-f]{6}$/i.test(curHex || '') ? curHex : '#c6efce', 'aria-label': 'Özel renk' });
+      pick.addEventListener('input', () => { paint(null); onPick(pick.value); });
+      paint(curHex);
+      return [sws, lab('özel'), pick];
+    };
+    const o = R && R.pred && R.bgName && cw0 ? {
+      word: toks[0], live: (/^\s*\S+\s+(live|canl[ıi])(?=\s)/iu.exec(b.text) || [])[1] || '',
+      cond: R.pred.expr, cw: cw0, color: R.bgName,
+      target: (R.apply || []).map(a => isRange(a.v) ? a.v : identRef(a.v)).join(', '),
+      row: !!R.row, bold: !!(R.style && R.style.b), fc: R.fcName || '',
+      inTxt: R.sheets && R.sheets.length ? 'in ' + (R.inRange ? sheetRef(R.sheets[0]) + '!' + R.inRange : R.sheets.map(sheetRef).join(', ')) : '',
+      rows: R.rows ? 'rows ' + R.rows.a + (R.rows.b === R.rows.a ? '' : ':' + (isFinite(R.rows.b) ? R.rows.b : '')) : '',
+      as: R.as && R.as.length ? 'as ' + R.as.map(identRef).join(', ') : ''
+    } : null;
+    const gen = x => [x.word, x.live, x.cond, x.cw, x.color, x.target, x.row ? (tr ? 'satır' : 'row') : '', x.bold ? (tr ? 'kalın' : 'bold') : '', x.fc ? (tr ? 'yazı ' : 'text ') + x.fc : '', x.inTxt, x.rows, x.as].filter(Boolean).join(' ');
+    // yapısal düzenleyici ancak kalıba geri yazmak kuralın anlamını değiştirmiyorsa
+    const exact = !!o && (() => { const t = gen(o); return sig(ruleOf(t)) === sig(R) && errN(t) <= errN(b.text); })();
+    if (!exact) {
+      const swap = c => { const parts = b.text.split(/(\s+)/); const k = parts.findIndex(w => KW[fold(w)] === 'color'); if (k < 0 || k + 2 >= parts.length) return; parts[k + 2] = c; commit(parts.join('')); };
+      return el('div', { class: 'xb-rule' }, el('p', { class: 'xb-muted', text: 'Bu kural özel bir kalıpla yazılmış (ör. dup · top 3 · scale · başka sayfa); metni burada düzeltin' + (cw0 ? ', rengi aşağıdan seçin.' : '.') }),
+        edRaw(b.text, commit, 'Kural'), cw0 ? row(lab('Renk'), ...swatches(R && R.bgName, swap)) : null);
+    }
+    const out = () => commit(gen(o));
+    // boyanacak yer: koşuldaki hücre (otomatik) · satırın tamamı · şu sütun(lar) / aralık
+    const mode = o.row ? 'row' : o.target ? 'cols' : '';
+    const lid = 'xb-rl-' + id + '-' + i0();
+    const tgtI = el('input', { class: 'xb-in xb-wide', value: o.target, spellcheck: 'false', list: lid, placeholder: 'ör. Ürün, Fiyat · K2:K15', 'aria-label': 'Boyanacak sütunlar ya da aralık', disabled: mode !== 'cols' });
+    const dl = el('datalist', { id: lid }, ...(sctx && sctx.cols ? sctx.cols : []).map(c => el('option', { value: c.ref, label: c.header ? `${c.header} (${c.letter})` : c.letter })));
+    const ms = el('select', { class: 'xb-in', 'aria-label': 'Boyanacak yer' }, el('option', { value: '', text: 'koşuldaki hücre', selected: mode === '' }), el('option', { value: 'row', text: 'satırın tamamı', selected: mode === 'row' }), el('option', { value: 'cols', text: 'şu sütun(lar) / aralık', selected: mode === 'cols' }));
+    ms.addEventListener('change', () => {
+      o.row = ms.value === 'row'; tgtI.disabled = ms.value !== 'cols';
+      if (ms.value !== 'cols') o.target = ''; else { o.target = tgtI.value.trim() || ((sctx && sctx.cols && sctx.cols[0]) ? sctx.cols[0].ref : ''); tgtI.value = o.target; try { tgtI.focus(); } catch (e) { } }
+      out();
+    });
+    tgtI.addEventListener('input', () => { o.target = tgtI.value.trim().replace(/\s*,\s*/g, ', '); out(); });
+    const condBox = edCond(o.cond, sctx, c => { if (c && c.trim()) { o.cond = c; out(); } }, tr);
+    return el('div', { class: 'xb-rule' },
+      row(lab('Koşul'), el('small', { class: 'xb-muted', text: 'koşulu tutan satırlar boyanır; veri değişince kendiliğinden güncellenir' })), condBox,
+      row(lab('Yer'), ms, tgtI, dl),
+      row(lab('Renk'), ...swatches(o.color, c => { o.color = c; out(); })));
+  }
+  let ruleSeq = 0; function i0() { return ++ruleSeq; }
   function edSheet(cur, ctx, onPick, o) {
     o = o || {};
     let name = cur || '';

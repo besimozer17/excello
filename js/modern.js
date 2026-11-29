@@ -1181,9 +1181,40 @@ class Modern {
     td.textContent = ''; td.classList.add('editing'); td.append(inp); inp.focus();
     if (startText == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     let done = false;
+    // çubuktakiyle AYNI kod yolu: düzeltme şeridi (XFIX.attach: susma süreleri, Düzelt Ctrl+., Ctrl+Z, Alt+↑↓, Esc sırası, "Bu sefer sorma")
+    // ve blok paneli (XBLOK.attach). Sıra: formül listesi → şerit → blok → hücrenin kendi Enter / Esc'i (Esc: liste → şerit → blok → düzenleme)
+    const XP = G.XP, cellAt = () => ({ r, c: col.c });
+    const xf = G.XFIX && G.XFIX.attach ? G.XFIX.attach(inp, this.host, { cell: cellAt }) : null;
+    const xb = G.XBLOK && G.XBLOK.attach ? G.XBLOK.attach(inp, this.host, { toggle: false }) : null;
+    // şeride / blok paneline dokunmak (iPad: relatedTarget boş gelebilir) ya da şeridin "Nasıl yazılır?" penceresi düzenlemeyi bitirmez
+    let keepT = 0;
+    const onPd = e => { if (e.target && e.target.closest && e.target.closest('.xf-strip, .xb-root')) keepT = Date.now(); };
+    document.addEventListener('pointerdown', onPd, true);
+    const inBlok = a => !!(a && a.closest && a.closest('.xb-root'));
+    const cleanup = () => { clearInterval(watch); document.removeEventListener('pointerdown', onPd, true); try { if (xf) xf.detach(); } catch (e) { } try { if (xb) xb.detach(); } catch (e) { } };
+    // tablo düzenleme sürerken yeniden çizilirse (girdi DOM'dan düştü) ya da odak pencereden sonra başka yere gittiyse bağlar bırakılır
+    const watch = setInterval(() => {
+      if (done) return cleanup();
+      if (!inp.isConnected) { done = true; cleanup(); return; }
+      const a = document.activeElement;
+      if (a !== inp && !U.topDialog() && !inBlok(a) && !(a && a.closest && a.closest('.xf-strip')) && Date.now() - keepT > 800) finish(true);
+    }, 600);
     // bitince odağı hemen bırak: tablo bir sonraki karede yeniden çizilene kadar bu (artık ölü) alanda kalan odak,
     // Enter'dan hemen sonra yazılan tuşları yutuyordu
-    const finish = ok => { if (done) return; done = true; if (document.activeElement === inp) inp.blur(); if (ok && inp.value !== old) { const t = inp.value; if (!this.commitInput(si, r, col.c, t, true)) this.render(); else this.afterFormula(si, r, col.c, t); } else this.render(); };
+    const finish = ok => {
+      if (done) return; done = true; cleanup();
+      if (document.activeElement === inp) inp.blur();
+      if (ok && inp.value !== old) {
+        const t = inp.value;
+        // komut / tek satır def: hücreye metin olarak yazılmaz, çubuktaki gibi çalışır (klasik hücre ve çubukla aynı karar: XP.classify(…, enter));
+        // hatalı komutta çubuğun hata kutusu + düzeltme kartı çıkar
+        const k = XP && XP.classify && XP.submit && t[0] !== '=' && t[0] !== "'" ? XP.classify(t, this.wb, true) : null;
+        // komutun yazıldığı hücre etkin hücredir (boş ve tablo dışındaysa sonuç oraya yazılır; klasikteki gibi)
+        if (k === 'command') { this.render(); const at = si === this.wb.active ? { active: { r, c: col.c } } : {}; setTimeout(() => { try { XP.runCommand(this.host, t, at); } catch (e) { console.error(e); } }, 0); return; }
+        if (k === 'def' && /:\s*\S/.test(t)) { this.render(); setTimeout(() => { try { XP.submit(this.host, t); } catch (e) { console.error(e); } }, 0); return; }
+        if (!this.commitInput(si, r, col.c, t, true)) this.render(); else this.afterFormula(si, r, col.c, t);
+      } else this.render();
+    };
     // Ctrl+Enter: girdiyi seçili bütün hücrelere yaz (tek hücre seçiliyse normal Enter)
     inp.addEventListener('keydown', e => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing || this.selCells().length < 2) return;
@@ -1192,7 +1223,16 @@ class Modern {
       this.fillSelection(si, r, col.c, t);
     }, true);
     inp.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); finish(true); if (this.msel) { const a = this.msel.a; const n = e.key === 'Tab' ? { ri: a.ri, ci: Math.min(this._vc.length - 1, a.ci + 1) } : { ri: Math.min(this._vr.length - 1, a.ri + 1), ci: a.ci }; this.msel = { si: this.msel.si, a: n, b: { ...n } }; } } else if (e.key === 'Escape') finish(false); });
-    inp.addEventListener('blur', () => finish(true));
+    inp.addEventListener('blur', e => {
+      if (done) return;
+      const rt = e.relatedTarget, top = U.topDialog();
+      // şerit düğmesi / blok paneli (dokunmada odak boş kalabilir) ya da şeridin açtığı pencere: düzenleme sürer, odak hücreye döner
+      if ((rt && rt.closest && rt.closest('.xf-strip')) || (!rt && Date.now() - keepT < 600) || (top && rt && top.back && top.back.contains(rt))) {
+        if (!top) setTimeout(() => { if (!done && inp.isConnected && !inBlok(document.activeElement) && !U.topDialog()) try { inp.focus({ preventScroll: true }); } catch (er) { } }, 0);
+        return;
+      }
+      finish(true);
+    });
   }
   errHint(si, r, c) {
     const wb = this.wb, v = wb.value(si, r, c), cell = wb.cell(si, r, c);

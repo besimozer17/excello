@@ -1316,7 +1316,7 @@ function segment(tk, src, errs) {
         i++;
         let hex;
         if (x.t === 'hex') { let h = x.v.toLowerCase(); if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; hex = h; }
-        else { const f = fold(x.v); if (Object.prototype.hasOwnProperty.call(COLORS, f)) hex = COLORS[f]; else { const s = closest(x.v, Object.keys(COLORS)); err(`\`${x.v}\` rengi tanınmıyor` + (s ? `; \`${s}\` mı?` : ' (red green blue yellow orange purple pink gray white, kırmızı yeşil mavi…, #hex, none)'), x); break; } }
+        else { const f = fold(x.v); if (Object.prototype.hasOwnProperty.call(COLORS, f)) hex = COLORS[f]; else { const s = closest(x.v, Object.keys(COLORS)); err(`\`${x.v}\` rengi tanınmıyor` + (s ? `; \`${s}\` mı?` : ' (red green blue yellow orange purple pink gray white, kırmızı yeşil mavi…, #hex, none)'), x, s || undefined); break; } }
         b.value = x.v; b.hex = hex; b.vs = x.s;
         const m = tk[i]; const mf = m && m.t === 'id' ? fold(m.v) : '';
         if (mf === 'row' || mf === 'satir') { b.mode = 'row'; i++; } else if (mf === 'cell' || mf === 'hucre') { b.mode = 'cell'; i++; }
@@ -3145,6 +3145,14 @@ async function execStepCore(ctx, st) {
 }
 // ================= `from Sayfa` (başka sayfadan kaynak) · `lookup` (bir hücreyi arama kutusu yapma) =================
 const LOOKUP_W = new Set(['lookup', 'bul']);
+// adımın ilk sözcüğü `lookup`un yazım hatası mı (lokup · lookp · loookup): yerine lookup yazılınca adım lookup olarak okunuyorsa
+function lookupTypo(src) {
+  let tk; try { tk = lex(src, true); } catch (e) { return null; }
+  const t = tk[0]; if (!t || t.t !== 'id' || !tk[1]) return null;
+  const f = fold(t.v); if (f.length < 4 || LOOKUP_W.has(f) || kwOf(t) || Object.prototype.hasOwnProperty.call(COLORS, f)) return null;
+  if (!(lev(f, 'lookup') <= (f.length >= 5 ? 2 : 1) || swapped(f, 'lookup'))) return null;
+  return parseLookup('lookup' + src.slice(t.e)) ? t : null;
+}
 const FROM_W = new Set(['from', 'kaynak']);
 // `lookup K1 in Sayfa2 get Fiyat, Kategori to L1 [by Ürün] [name A, B] [with list]` — adımın tamamıdır, parça sırası serbest
 function parseLookup(src) {
@@ -4252,7 +4260,7 @@ async function doColLookup(ctx, L) {
   res.messages.push(`«${colLabel(T, sc)}» sütununun her satırı ${S === home ? 'bu sayfanın' : '«' + wb.sheets[S].name + '» sayfasının'} «${colLabel(Ts, key)}» sütununda aranır; ${gets.map(g => colLabel(Ts, g)).join(', ')} → ${ti !== home ? '«' + wb.sheets[ti].name + '» ' : ''}${rng} (${rows.length} satır, canlı formül).` +
     (hdr.length ? ` Başlık: ${hdr.map(h => '«' + h.v + '»').join(', ')}.` : '') + (miss ? ` ${miss} satırın değeri kaynakta yok (boş kaldı).` : '') + (over.length ? ` ${over.length} dolu hücrenin üzerine yazıldı.` : ''));
   const cells = []; for (const r of rows) for (const c of tcs) cells.push([r, c]);
-  res.steps.push({ kind: 'lookup', mode: 'column', sheet: wb.sheets[ti].name, range: rng, cells, count: rows.length, rows: rows.map(r => r + 1), header: hr != null ? hr + 1 : null });
+  res.steps.push({ kind: 'lookup', mode: 'column', sheet: wb.sheets[ti].name, range: rng, cells, count: rows.length, miss, rows: rows.map(r => r + 1), header: hr != null ? hr + 1 : null });
   ctx.chain = null;
 }
 function doLookup(ctx, L) {
@@ -4667,6 +4675,9 @@ function parseStepX(src, off, index, errors) {
     st.blocks.push({ kw: 'lookup', word: LK.L.word, s: off + (src.length - src.trimStart().length), e: off + src.trimEnd().length, extra: true });
     return st;
   }
+  // `lokup A2 in Sayfa2`: lookup yazım hatası → hata ilk sözcükte (eskiden `in` işaretleniyordu), öneri `lookup`
+  const LT = lookupTypo(src);
+  if (LT) { errors.push({ step: index, msg: `\`${LT.v}\` anlaşılmadı; \`lookup\` mı?`, s: off + LT.s, e: off + LT.e, fix: 'lookup', word: LT.v }); return emptyStep(index, src, off); }
   const SP = sheetPrefix(src); let impl = null;
   if (SP) {
     const other = SP.hits.find(h => fold(h.sheet) !== fold(SP.hits[0].sheet));
@@ -5076,6 +5087,24 @@ function rollback(wb) {
   if (t && (t.cells.size || t.sheets.size || t.list)) wb._swap(t);
   wb.recalc(); wb.emit();
 }
+// çalışma anı hatası (sütun / sayfa / def / renk bulunamadı) → konumlu hata { step, msg, s, e, word, fix?, rt }: düzeltme şeridi ve blok
+// paneli sözcüğün altını çizer, ileti «`X` mı?» diyorsa öneriyi yazar. Sözcük adımın metninde (tırnak dışı, tam sözcük) aranır.
+function rtErrors(line, P, k, msg) {
+  const st = P && P.steps[k]; if (!st || !line || typeof msg !== 'string') return [];
+  const m = /`([^`\n]+)`(?:\s+adında fonksiyon \(def\))?(?:\s+(?:sütunu|rengi))?\s+(?:bulunamadı|tanınmıyor|yok)|«([^»\n]+)»\s+(?:sayfası|adında sütun ya da sayfa)\s+yok/.exec(msg);
+  if (!m) return [];
+  const word = m[1] != null ? m[1] : m[2], sheet = m[1] == null;
+  const a = st.s || 0, b = P.steps[k + 1] && P.steps[k + 1].s > a ? P.steps[k + 1].s : line.length;
+  const re = new RegExp('(?<![\\p{L}\\p{N}_])' + word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_])', 'gu');
+  let pos = -1; re.lastIndex = a; let x;
+  while ((x = re.exec(line)) && x.index < b) { if ((line.slice(a, x.index).match(/"/g) || []).length % 2 === 0) { pos = x.index; break; } }
+  if (pos < 0) return [];
+  const out = { step: k, msg, s: pos, e: pos + word.length, word, rt: true };
+  if (sheet) out.sheet = true;
+  const h = /^;\s*`([^`\n]+)` mı\?/.exec(msg.slice(m.index + m[0].length));
+  if (h) { const f = h[1]; out.fix = RE_PARAM.test(f) ? f : sheet ? '"' + f + '"' : '`' + f + '`'; }
+  return [out];
+}
 async function run(wb, line, opts) {
   opts = opts || {};
   const res = { ok: true, messages: [], steps: [] };
@@ -5113,7 +5142,8 @@ async function run(wb, line, opts) {
   } catch (e) {
     rollback(wb);
     const msg = e && e.cmd ? e.message : 'Beklenmeyen hata: ' + (e && e.message || e);
-    return bad((P.steps.length > 1 ? `${ctx.stepNo + 1}. adım: ` : '') + msg, { cancelled: !!(e && e.cancelled), needConfirm: !!(e && e.needConfirm) });
+    const errors = e && e.cmd && !e.cancelled && !e.needConfirm ? rtErrors(ctx.line, P, ctx.stepNo, msg) : [];
+    return bad((P.steps.length > 1 ? `${ctx.stepNo + 1}. adım: ` : '') + msg, Object.assign({ cancelled: !!(e && e.cancelled), needConfirm: !!(e && e.needConfirm) }, errors.length ? { errors } : {}));
   }
   if (D.errors.length && P.steps.some(s => s.fns.length)) res.warnings = D.errors.map(e => `Fonksiyonlar, satır ${e.line}: ${e.msg}`);
   return res;

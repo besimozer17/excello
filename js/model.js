@@ -559,8 +559,8 @@ class Workbook {
       name: this.name, active: this.active, code: this.code || '',
       sheets: this.sheets.map(s => ({
         name: s.name, cells: Array.from(s.cells, ([k, c]) => [k, c.v, c.f, c.s]),
-        colW: s.colW, rowH: s.rowH, hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
-        merges: s.merges, cf: s.cf, dv: s.dv, charts: s.charts, images: s.images, lives: s.lives && s.lives.length ? s.lives : undefined, filter: s.filter, freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
+        colW: dcopy(s.colW), rowH: dcopy(s.rowH), hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
+        merges: dcopy(s.merges), cf: dcopy(s.cf), dv: dcopy(s.dv), charts: dcopy(s.charts), images: dcopy(s.images), lives: s.lives && s.lives.length ? dcopy(s.lives) : undefined, filter: dcopy(s.filter), freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
       }))
     };
   }
@@ -569,7 +569,7 @@ class Workbook {
     for (const so of o.sheets) {
       const s = new Sheet(so.name);
       for (const [k, v, f, st] of so.cells) s.cells.set(k, { v: v == null ? null : v, f: f == null ? null : f, s: st || null });
-      Object.assign(s, { colW: so.colW || {}, rowH: so.rowH || {}, merges: so.merges || [], cf: so.cf || [], dv: so.dv || [], charts: so.charts || [], images: so.images || [], lives: Array.isArray(so.lives) ? so.lives : [], filter: so.filter || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
+      Object.assign(s, { colW: dcopy(so.colW) || {}, rowH: dcopy(so.rowH) || {}, merges: dcopy(so.merges) || [], cf: dcopy(so.cf) || [], dv: dcopy(so.dv) || [], charts: dcopy(so.charts) || [], images: dcopy(so.images) || [], lives: Array.isArray(so.lives) ? dcopy(so.lives) : [], filter: dcopy(so.filter) || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
       s.hiddenR = new Set(so.hiddenR || []); s.hiddenC = new Set(so.hiddenC || []); s.filterR = new Set(so.filterR || []);
       wb.sheets.push(s);
     }
@@ -579,6 +579,15 @@ class Workbook {
   }
 }
 
+// toJSON / fromJSON sayfa dizileri (merges, cf, dv, charts, images, lives, filter, colW, rowH) derin kopya: kopya kitap asıl kitapla
+// nesne paylaşmaz (ön izlemede çalışan `rule` asıl kitabın kuralını değiştiriyordu). Yalnız düz nesne / dizi kopyalanır; dizeler
+// (görsel dataURL'leri) değişmez olduğundan kopyalanmaz, yalnız kabuk yenilenir; sınıf örnekleri / işlevler olduğu gibi kalır.
+function dcopy(x) {
+  if (x == null || typeof x !== 'object') return x;
+  if (Array.isArray(x)) return x.map(dcopy);
+  const p = Object.getPrototypeOf(x); if (p !== null && Object.getPrototypeOf(p) !== null) return x;   // düz nesne (her pencerede / bağlamda)
+  const o = {}; for (const k of Object.keys(x)) o[k] = dcopy(x[k]); return o;
+}
 function hex(c) { c = c.replace('#', ''); if (c.length === 3) c = c.split('').map(x => x + x).join(''); return [0, 2, 4].map(i => parseInt(c.substr(i, 2), 16)); }
 function mix(a, b, t, mid) {
   if (mid) { if (t < 0.5) return mix(a, mid, t * 2); return mix(mid, b, (t - 0.5) * 2); }

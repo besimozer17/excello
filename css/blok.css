@@ -173,7 +173,11 @@ select.xb-in { padding-right: 4px; }
   .xb-box.xb-on .xb-ctl { display: inline-flex; }
   .xb-chip, .xb-btn { height: 34px; }
   .xb-in { height: 34px; }
+  .xb-rule .xb-sw { width: 44px; height: 44px; }
+  .xb-rule .xb-colorpick { width: 44px; height: 44px; }
 }
+/* kural düzenleyicisi: hedef kutusu satırda kalan yeri alır */
+.xb-rule .xb-crow .xb-in.xb-wide { flex: 1 1 160px; min-width: 0; }
 
 /* boru hattı: satır içi seçim listesi (yalın choose) + düzelt düğmesi */
 .xb-pk { margin: 6px 0; }
