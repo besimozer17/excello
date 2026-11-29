@@ -889,6 +889,12 @@ def('HEX2DEC', 'HEX2DEC', M, 'Onaltılık sayıyı ondalığa çevirir.', [A('On
 def('ASIN', 'ASİN', M, 'Ark sinüs.', [A('Sayı', '', 'num')], x => Math.asin(N(x)));
 def('ACOS', 'ACOS', M, 'Ark kosinüs.', [A('Sayı', '', 'num')], x => Math.acos(N(x)));
 def('ATAN', 'ATAN', M, 'Ark tanjant.', [A('Sayı', '', 'num')], x => Math.atan(N(x)));
+def('SINH', 'SİNH', M, 'Hiperbolik sinüs.', [A('Sayı', '', 'num')], x => { const r = Math.sinh(N(x)); if (!isFinite(r)) throw NUM; return r; });
+def('COSH', 'COSH', M, 'Hiperbolik kosinüs.', [A('Sayı', '', 'num')], x => { const r = Math.cosh(N(x)); if (!isFinite(r)) throw NUM; return r; });
+def('TANH', 'TANH', M, 'Hiperbolik tanjant.', [A('Sayı', '', 'num')], x => Math.tanh(N(x)));
+def('ASINH', 'ASİNH', M, 'Ters hiperbolik sinüs.', [A('Sayı', '', 'num')], x => Math.asinh(N(x)));
+def('ACOSH', 'ACOSH', M, 'Ters hiperbolik kosinüs (sayı 1 ya da büyük).', [A('Sayı', '', 'num')], x => { x = N(x); if (x < 1) throw NUM; return Math.acosh(x); });
+def('ATANH', 'ATANH', M, 'Ters hiperbolik tanjant (sayı -1 ile 1 arasında).', [A('Sayı', '', 'num')], x => { x = N(x); if (x <= -1 || x >= 1) throw NUM; return Math.atanh(x); });
 def('ATAN2', 'ATAN2', M, 'x, y koordinatının açısı.', [A('x', '', 'num'), A('y', '', 'num')], (x, y) => Math.atan2(N(y), N(x)));
 alias('CEILING.MATH', 'TAVANAYUVARLA.MATEMATİK', 'CEILING');
 alias('FLOOR.MATH', 'TABANAYUVARLA.MATEMATİK', 'FLOOR');

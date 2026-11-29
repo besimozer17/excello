@@ -1562,6 +1562,33 @@ test('hesap + them / also / except / hücreye hesap (30.11 kullanıcı)', async 
   // wot A (eski anlam) bozulmadı
   w = W(); await mustOk(w, 'list all wot B to H'); eq([val(w, 'H1'), val(w, 'I1')], ['Kod', 'Adet']);
 });
+test('matematik işlevleri (math.) + metni yerinde biçimle: title B (30.11 kullanıcı)', async () => {
+  const nums = () => [['S1', 'S2', 'S3', 'S4'], [1, 2, 3, 4], [5, 6, 7, 8], [2, 2, 2, 2], [3, 3, 3, 3], [4, 4, 5, 4]];
+  for (const [code, want, f] of [
+    ['import math\ndef F(a): return math.sqrt(a * 8)', 4, 'SQRT($A$4*8)'],
+    ['def F(a): return round(sqrt(a * 8) + math.pi, 4)', 7.1416, 'ROUND(SQRT($A$4*8)+PI(),4)'],
+    ['from math import *\ndef F(a):\n    return math.floor(7.8) + math.ceil(7.2) + pow(a, 3) + math.trunc(-2.7)', 21, null],
+    ['def F(a): return round(math.log(math.e) + math.log10(1000) + math.log2(8) + math.log(8, 2), 4)', 10, null],
+    ['def F(a): return round(math.sin(math.radians(30)) + math.degrees(math.pi), 4)', 180.5, null],
+    ['def F(a): return math.factorial(5) + math.gcd(12, 18) + math.lcm(4, 6) + math.hypot(3, 4)', 143, null],
+    ['def F(a): return round(math.sinh(a) + math.cosh(a) + math.tanh(a) + math.asinh(a) + math.acosh(a) + math.atanh(a / 4), 4)', 11.663, 'ROUND(((((SINH($A$4)+COSH($A$4))+TANH($A$4))+ASINH($A$4))+ACOSH($A$4))+ATANH($A$4/4),4)'],
+    ['def F(a): return round(math.cbrt(a * 4) + math.cbrt(0 - 27) + math.exp2(a) + math.expm1(0) + math.log1p(0), 4)', 3, null],
+    ['def F(a): return math.fmod(0 - 7, a) + math.copysign(5, 0 - a) + sign(0 - a) + math.fmod(7.5, a)', -5.5, null],
+    ['def F(a): return math.comb(5, a) + math.perm(5, a) + math.perm(4)', 54, '(IF($A$4>5,0,COMBIN(5,$A$4))+IF($A$4>5,0,PERMUT(5,$A$4)))+FACT(4)'],
+    ['def F(a): return math.comb(a, 5) + math.perm(a, 5) + 7', 7, null],
+    ['def F(a): return math.prod([a, 3, 4]) + math.fsum([0.5, a, 1.5]) + math.dist([0, 0], [3, 4])', 33, null]]) {
+    let w = mk({ Sayfa1: nums() }, code); await mustOk(w, 'H1 = F(A4)'); eq(val(w, 'H1'), want, code);
+    w = mk({ Sayfa1: nums() }, code); await mustOk(w, 'F(A4) to H1 link'); eq(val(w, 'H1'), want, 'link: ' + code); if (f) eq(fml(w, 'H1'), f);
+  }
+  let w = mk({ Sayfa1: nums() }, 'def F(a): return math.sqrt(0 - a)'); await mustOk(w, 'H1 = F(A4)'); eq(w.display(0, 0, 7), '#NUM!');
+  w = mk({ Sayfa1: nums() }); await mustOk(w, 'list round(math.sqrt(S4), 2) to H'); eq([val(w, 'H2'), val(w, 'H3')], [2, 2.83]);
+  const names = () => [['No', 'Ad Soyad', 'Şehir'], [1, 'ali ışık', 'izmir'], [2, 'İPEK ÇAĞLAR', 'IĞDIR'], [3, 'şule öz-kaya', 'uşak']];
+  for (const c of ['title B', 'capitalize B', 'B title', 'make B title case', 'title(B) to B', 'title Ad_Soyad']) { w = mk({ Sayfa1: names() }); await mustOk(w, c, { overwrite: true }); eq([val(w, 'B1'), val(w, 'B2'), val(w, 'B3'), val(w, 'B4'), val(w, 'C2')], ['Ad Soyad', 'Ali Işık', 'İpek Çağlar', 'Şule Öz-Kaya', 'izmir'], c); }
+  w = mk({ Sayfa1: names() }); await mustOk(w, 'title B, C', { overwrite: true }); eq([val(w, 'B2'), val(w, 'C2'), val(w, 'C3'), val(w, 'C1')], ['Ali Işık', 'İzmir', 'Iğdır', 'Şehir']);
+  w = mk({ Sayfa1: names() }); await mustOk(w, 'upper C', { overwrite: true }); eq([val(w, 'C2'), val(w, 'C4')], ['İZMİR', 'UŞAK']);
+  w = mk({ Sayfa1: names() }); await mustOk(w, 'lower B', { overwrite: true }); eq(val(w, 'B3'), 'ipek çağlar');
+  const r = await run(mk({ Sayfa1: names() }), 'title B'); ok(!r.ok && r.needConfirm, 'üzerine yazmadan önce onay ister');
+});
 test('aynı sayfada lookup: in yazılmazsa etkin sayfa; tablo aralığı ($A$2:$A$5); döngüsel hedef reddedilir', async () => {
   let wb = siparis(); await mustOk(wb, 'lookup H1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,IFERROR(MATCH($H$1,$A$2:$A$5,0),IFERROR(MATCH(TRIM($H$1),$A$2:$A$5,0),MATCH($H$1,$B$2:$B$5,0)))),"")');
   wb.begin(); wb.patchCell(0, 0, 7, { v: 'Silgi', f: null }); wb.end(); wb.recalc(); eq(val(wb, 'I1'), 4);

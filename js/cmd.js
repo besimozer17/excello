@@ -295,8 +295,13 @@ function walkExpr(n, f) {
   }
 }
 
+// Python yazımı: `import math` satırı atlanır; math.sqrt(x) → sqrt(x) · math.pi → pi() (satır sayısı korunur)
+function mathPy(code) {
+  return code.replace(/^[ \t]*(?:import[ \t]+math\b|from[ \t]+math[ \t]+import\b)[^\n]*$/gm, '')
+    .replace(/\bmath\.(pi|e|tau)\b(?![ \t]*\()/g, '$1()').replace(/\bmath\.([A-Za-z_]\w*)(?=[ \t]*\()/g, '$1');
+}
 function parseDefs(code) {
-  code = cleanText(code).replace(/\r\n?/g, '\n');
+  code = mathPy(cleanText(code).replace(/\r\n?/g, '\n'));
   const phys = code.split('\n');
   const L = []; let buf = null;
   for (let i = 0; i < phys.length; i++) {
@@ -488,8 +493,56 @@ const BUILTINS = {
   upper: { a: [1, 1], fn: a => text(a[0]).toLocaleUpperCase('tr-TR') },
   lower: { a: [1, 1], fn: a => lcTR(text(a[0])) },
   title: { a: [1, 1], fn: a => lcTR(text(a[0])).replace(/(^|[^\p{L}])(\p{L})/gu, (m, x, y) => x + y.toLocaleUpperCase('tr-TR')) },
-  strip: { a: [1, 1], fn: a => text(a[0]).trim() }
+  strip: { a: [1, 1], fn: a => text(a[0]).trim() },
+  // matematik (Python math): sqrt(x) · math.sqrt(x) · pi() · math.pi — ikisi de yazılabilir
+  sqrt: { a: [1, 1], fn: a => { const x = num(a[0]); return x < 0 ? mathErr('sqrt: eksi sayının karekökü olmaz') : Math.sqrt(x); } },
+  pow: { a: [2, 2], fn: a => mathNum(Math.pow(num(a[0]), num(a[1])), 'pow') },
+  floor: { a: [1, 1], fn: a => Math.floor(num(a[0])) },
+  ceil: { a: [1, 1], fn: a => Math.ceil(num(a[0])) },
+  trunc: { a: [1, 1], fn: a => Math.trunc(num(a[0])) },
+  fabs: { a: [1, 1], fn: a => Math.abs(num(a[0])) },
+  exp: { a: [1, 1], fn: a => mathNum(Math.exp(num(a[0])), 'exp') },
+  log: { a: [1, 2], fn: a => { const x = num(a[0]); if (x <= 0) return mathErr('log: sayı sıfırdan büyük olmalı'); if (a.length < 2) return Math.log(x); const b = num(a[1]); return b <= 0 || b === 1 ? mathErr('log: taban sıfırdan büyük ve 1 dışında olmalı') : Math.log(x) / Math.log(b); } },
+  log10: { a: [1, 1], fn: a => { const x = num(a[0]); return x <= 0 ? mathErr('log10: sayı sıfırdan büyük olmalı') : Math.log10(x); } },
+  log2: { a: [1, 1], fn: a => { const x = num(a[0]); return x <= 0 ? mathErr('log2: sayı sıfırdan büyük olmalı') : Math.log2(x); } },
+  sin: { a: [1, 1], fn: a => Math.sin(num(a[0])) },
+  cos: { a: [1, 1], fn: a => Math.cos(num(a[0])) },
+  tan: { a: [1, 1], fn: a => Math.tan(num(a[0])) },
+  asin: { a: [1, 1], fn: a => mathNum(Math.asin(num(a[0])), 'asin (değer -1 ile 1 arasında olmalı)') },
+  acos: { a: [1, 1], fn: a => mathNum(Math.acos(num(a[0])), 'acos (değer -1 ile 1 arasında olmalı)') },
+  atan: { a: [1, 1], fn: a => Math.atan(num(a[0])) },
+  atan2: { a: [2, 2], fn: a => Math.atan2(num(a[0]), num(a[1])) },
+  degrees: { a: [1, 1], fn: a => num(a[0]) * 180 / Math.PI },
+  radians: { a: [1, 1], fn: a => num(a[0]) * Math.PI / 180 },
+  hypot: { a: [1, 255], fn: a => Math.hypot(...numsOf(a)) },
+  factorial: { a: [1, 1], fn: a => { const x = num(a[0]); if (x < 0 || x !== Math.floor(x)) return mathErr('factorial: eksi olmayan tam sayı gerekli'); if (x > 170) return mathErr('factorial: sayı çok büyük'); let r = 1; for (let i = 2; i <= x; i++) r *= i; return r; } },
+  gcd: { a: [1, 255], fn: a => numsOf(a).map(x => Math.abs(Math.trunc(x))).reduce((x, y) => { while (y) { const t = x % y; x = y; y = t; } return x; }, 0) },
+  lcm: { a: [1, 255], fn: a => { const g = (x, y) => { while (y) { const t = x % y; x = y; y = t; } return x; }; return numsOf(a).map(x => Math.abs(Math.trunc(x))).reduce((x, y) => x && y ? x / g(x, y) * y : 0, 1); } },
+  isqrt: { a: [1, 1], fn: a => { const x = num(a[0]); return x < 0 ? mathErr('isqrt: eksi sayının karekökü olmaz') : Math.floor(Math.sqrt(x)); } },
+  sinh: { a: [1, 1], fn: a => mathNum(Math.sinh(num(a[0])), 'sinh') },
+  cosh: { a: [1, 1], fn: a => mathNum(Math.cosh(num(a[0])), 'cosh') },
+  tanh: { a: [1, 1], fn: a => Math.tanh(num(a[0])) },
+  asinh: { a: [1, 1], fn: a => Math.asinh(num(a[0])) },
+  acosh: { a: [1, 1], fn: a => mathNum(Math.acosh(num(a[0])), 'acosh (değer 1 ya da büyük olmalı)') },
+  atanh: { a: [1, 1], fn: a => mathNum(Math.atanh(num(a[0])), 'atanh (değer -1 ile 1 arasında olmalı)') },
+  cbrt: { a: [1, 1], fn: a => Math.cbrt(num(a[0])) },
+  exp2: { a: [1, 1], fn: a => mathNum(Math.pow(2, num(a[0])), 'exp2') },
+  expm1: { a: [1, 1], fn: a => mathNum(Math.expm1(num(a[0])), 'expm1') },
+  log1p: { a: [1, 1], fn: a => { const x = num(a[0]); return x <= -1 ? mathErr('log1p: sayı -1 değerinden büyük olmalı') : Math.log1p(x); } },
+  fmod: { a: [2, 2], fn: a => { const x = num(a[0]), y = num(a[1]); return y === 0 ? mathErr('fmod: bölen sıfır olamaz') : x % y; } },
+  copysign: { a: [2, 2], fn: a => { const x = Math.abs(num(a[0])), y = num(a[1]); return y < 0 || Object.is(y, -0) ? -x : x; } },
+  sign: { a: [1, 1], fn: a => Math.sign(num(a[0])) },
+  comb: { a: [2, 2], fn: a => { const n = num(a[0]), k = num(a[1]); if (n < 0 || k < 0 || n !== Math.floor(n) || k !== Math.floor(k)) return mathErr('comb: eksi olmayan tam sayılar gerekli'); if (k > n) return 0; let r = 1; const m = Math.min(k, n - k); for (let i = 1; i <= m; i++) r = r * (n - m + i) / i; return mathNum(Math.round(r), 'comb'); } },
+  perm: { a: [1, 2], fn: a => { const n = num(a[0]), k = a.length > 1 ? num(a[1]) : n; if (n < 0 || k < 0 || n !== Math.floor(n) || k !== Math.floor(k)) return mathErr('perm: eksi olmayan tam sayılar gerekli'); if (k > n) return 0; let r = 1; for (let i = 0; i < k; i++) r *= n - i; return mathNum(r, 'perm'); } },
+  prod: { a: [1, 255], fn: a => { const n = numsOf(a); return n.length ? n.reduce((s, x) => s * x, 1) : 1; } },
+  fsum: { a: [1, 255], fn: a => numsOf(a).reduce((s, x) => s + x, 0) },
+  dist: { a: [2, 2], fn: a => { const p = numsOf([a[0]]), q = numsOf([a[1]]); if (!p.length || p.length !== q.length) return mathErr('dist: iki nokta aynı sayıda değer içermeli, ör. dist([x1, y1], [x2, y2])'); return Math.hypot(...p.map((x, i) => x - q[i])); } },
+  pi: { a: [0, 0], fn: () => Math.PI },
+  e: { a: [0, 0], fn: () => Math.E },
+  tau: { a: [0, 0], fn: () => 2 * Math.PI }
 };
+function mathErr(msg) { throw new RtErr('#NUM!', msg); }
+function mathNum(v, what) { return typeof v === 'number' && isFinite(v) ? v : mathErr(what + ': sonuç sayı değil'); }
 const METHODS = {
   upper: { a: 0, fn: s => text(s).toLocaleUpperCase('tr-TR') },
   lower: { a: 0, fn: s => lcTR(text(s)) },
@@ -748,7 +801,7 @@ function compileExpr(env, n, sc) {
       if (!b) {
         const fx = env.D.failed && env.D.failed[norm(n.name)];
         if (fx) fail(`\`${n.name}\` fonksiyonunda hata var (satır ${fx.line}): ${fx.msg}`);
-        const ex = X.lookupFn(n.name) ? ` (Excel fonksiyonu; burada \`round abs min max sum avg product len str int float year month day today date datestr\` kullanılabilir)` : '';
+        const ex = X.lookupFn(n.name) ? ` (Excel fonksiyonu; burada \`round abs min max sum avg product len str int float year month day today date datestr\` ve matematik \`sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau()\` kullanılabilir)` : '';
         fail(`\`${n.name}\` adında fonksiyon yok` + (ex || hint(n.name, Object.keys(env.D.defs).concat(Object.keys(BUILTINS)))));
       }
       if (n.args.length < b.a[0] || n.args.length > b.a[1]) fail(`\`${n.name}\` ${b.a[0] === b.a[1] ? b.a[0] : b.a[0] + '–' + b.a[1]} değer alır`);
@@ -837,6 +890,32 @@ function trExpr(env, n, sc) {
         case 'lower': return fnT('LOWER', [tr(A[0])], 'text');
         case 'title': return fnT('PROPER', [tr(A[0])], 'text');
         case 'strip': return fnT('TRIM', [tr(A[0])], 'text');
+        case 'sqrt': case 'exp': case 'log10': case 'sin': case 'cos': case 'tan': case 'asin': case 'acos': case 'atan': case 'degrees': case 'radians': case 'trunc': case 'gcd': case 'lcm':
+          if (!A.length) U(); return fnT(b.toUpperCase(), A.map(tr), 'num');
+        case 'pow': return fnT('POWER', A.map(tr), 'num');
+        case 'sinh': case 'cosh': case 'tanh': case 'asinh': case 'acosh': case 'atanh': case 'sign': return fnT(b.toUpperCase(), [tr(A[0])], 'num');
+        case 'cbrt': { const x = tr(A[0]); return TT([...fnT('SIGN', [x]).p, '*', ...fnT('POWER', [fnT('ABS', [x], 'num'), litT('1/3', 'num')]).p], 'num', false); }
+        case 'exp2': return fnT('POWER', [litT('2', 'num'), tr(A[0])], 'num');
+        case 'expm1': return TT([...fnT('EXP', [tr(A[0])]).p, '-1'], 'num', false);
+        case 'log1p': { const x = tr(A[0]); return fnT('LN', [TT(['1+', ...par(x)], 'num', false)], 'num'); }
+        case 'fmod': { const x = tr(A[0]), y = tr(A[1]); return TT([...par(x), '-', ...par(y), '*', ...fnT('TRUNC', [TT([...par(x), '/', ...par(y)], 'num', false)]).p], 'num', false); }
+        case 'copysign': return TT([...fnT('ABS', [tr(A[0])]).p, '*', ...fnT('IF', [TT([...par(tr(A[1])), '<0'], 'bool', false), litT('-1', 'num'), litT('1', 'num')]).p], 'num', false);
+        // Python: k > n → 0 (Excel #SAYI! verir) → IF ile aynı sonuca getirilir
+        case 'comb': case 'perm': { if (A.length < 2) return fnT('FACT', [tr(A[0])], 'num'); const n2 = tr(A[0]), k2 = tr(A[1]); return fnT('IF', [binT(k2, '>', n2, 'bool'), litT('0', 'num'), fnT(b === 'comb' ? 'COMBIN' : 'PERMUT', [n2, k2], 'num')], 'num'); }
+        case 'prod': { const as = listArgs(); if (!as.length || TR_ARR) U(); return fnT('PRODUCT', as.map(tr), 'num'); }
+        case 'fsum': { const as = listArgs(); if (!as.length || TR_ARR) U(); return fnT('SUM', as.map(tr), 'num'); }
+        case 'floor': return fnT('INT', [tr(A[0])], 'num');
+        case 'ceil': return fnT('CEILING', [tr(A[0]), litT('1', 'num')], 'num');
+        case 'fabs': return fnT('ABS', [tr(A[0])], 'num');
+        case 'log': return A.length > 1 ? fnT('LOG', A.map(tr), 'num') : fnT('LN', [tr(A[0])], 'num');
+        case 'log2': return fnT('LOG', [tr(A[0]), litT('2', 'num')], 'num');
+        case 'atan2': return fnT('ATAN2', [tr(A[1]), tr(A[0])], 'num');   // Excel sırası: x, y
+        case 'hypot': if (!A.length) U(); return fnT('SQRT', [fnT('SUMSQ', A.map(tr), 'num')], 'num');
+        case 'factorial': return fnT('FACT', [tr(A[0])], 'num');
+        case 'isqrt': return fnT('INT', [fnT('SQRT', [tr(A[0])], 'num')], 'num');
+        case 'pi': return litT('PI()', 'num');
+        case 'e': return fnT('EXP', [litT('1', 'num')], 'num');
+        case 'tau': return litT('2*PI()', 'num');
         case 'datestr': { const dl = dateLit(A[0]); const x = dl ? dateT(dl) : tr(A[0]); const t2 = fnT('TEXT', [fnT('DAY', [x]), litT('"00"')], 'text'), t3 = fnT('TEXT', [fnT('MONTH', [x]), litT('"00"')], 'text');
           return fnT('IF', [binT(x, '=', litT('""'), 'bool'), litT('""', 'text'), TT([...t2.p, '&"."&', ...t3.p, '&"."&', ...fnT('YEAR', [x]).p], 'text', false)], 'text'); }
       }
@@ -4723,6 +4802,7 @@ function exceptApply(ctx, st) {
   return { st, keep };
 }
 function parseStep(src, off, index, errors) {
+  if (/\bmath\./.test(src)) src = mathPy(src);
   // H1 = A4*C5*D6 → A4*C5*D6 to H1 (hücreye hesap yaz)
   { const m = /^(\s*)(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})\s*=(?!=)\s*(\S.*?)\s*$/u.exec(src); if (m && !/(^|\s)(to|if|then)(\s|$)/i.test(m[3]) && !/->/.test(m[3])) src = m[1] + (/^(list|get|copy|sum|avg|average|count|min|max|link)/i.test(m[3]) ? '' : 'list ') + m[3] + ' to ' + m[2].toUpperCase(); }
   // Carp(A4, C5, D6) to H1: yalnız hücre alan fonksiyon çağrısı tek değerdir (her satıra yazılmaz)
@@ -5430,6 +5510,11 @@ function speak(line, wb, si) {
       if (m) { const it = m[1].split(/\s*(?:,|\band\b|\bve\b|\bby\b|\bwith\b|\bx\b)\s*/i).filter(Boolean); if (it.length > 1) s = it.join('*') + m[2]; }
       else if ((m = /^(?:divide|böl|bol)\s+(\S+)\s+(?:by|with)\s+(\S+)(.*)$/iu.exec(s))) s = m[1] + '/' + m[2] + m[3];
       else if ((m = /^(?:subtract|çıkar|cikar)\s+(\S+)\s+from\s+(\S+)(.*)$/iu.exec(s))) s = m[2] + '-' + m[1] + m[3]; }
+    // metni yerinde biçimle: title B · capitalize B, C · upper Ad · lower C · trim B (ilk harfler büyük / hepsi büyük / hepsi küçük / boşlukları kırp)
+    { const TXT = { title: 'title', capitalize: 'title', proper: 'title', titlecase: 'title', upper: 'upper', uppercase: 'upper', lower: 'lower', lowercase: 'lower', trim: 'strip', strip: 'strip' };
+      const W = 'title|capitalize|proper|titlecase|upper|uppercase|lower|lowercase|trim|strip';
+      const m = new RegExp('^(' + W + ')(?:\\s+case)?\\s+(' + COLS + ')$', 'iu').exec(s) || (x => x ? [x[0], x[2], x[1]] : null)(new RegExp('^(?:make\\s+)?(' + COLS + ')\\s+(' + W + ')(?:\\s*case)?$', 'iu').exec(s));
+      if (m && !/^(?:list|copy|get|color|sum|count|min|max|avg)$/i.test(m[2].split(/\s*,\s*/)[0])) s = m[2].split(/\s*,\s*/).filter(Boolean).map(c => 'list ' + TXT[m[1].toLowerCase()] + '(' + c + ') to ' + c).join(' then '); }
     // hesap + send to J (them yazılmadan): d*f copy to J → d*f to J
     if (!/^copy\b/i.test(s)) s = s.replace(/\s+copy\s+(?=to\s)/i, ' ');
     // parantezle başlayan hesap: (d+c)*f to J → list (d+c)*f to J
@@ -5815,7 +5900,7 @@ function buildCards() {
   W('max', SO, 'max', '', 'Sütunun altına en büyük değeri veren formülü yazar.', 'max Fiyat');
   W('def', SF, 'def', '', 'Fonksiyon tanımlar: adı = hedef sütun, parametreler = girdi sütunları. Fonksiyonlar sekmesinde yazılır.', 'def Tutar(Adet, Fiyat): return Adet * Fiyat', { kind: 'def' });
   W('call', SF, 'Fonksiyon()', '', 'Tanımlı fonksiyonu çalıştırır; her satıra uygulanır ve kendi sütununa yazar.', 'Tutar()', { ex2: 'Tutar() rows 5:15 if Adet > 10' });
-  W('builtins', SF, 'Hazır işlevler', '', 'def ve satır içi hesapta: round abs min max sum avg product len str int float year month day today date datestr · metin: .upper() .lower() .strip() .title() .replace("a","b") .startswith("x")', 'list round(Fiyat * 1.2, 2) to K');
+  W('builtins', SF, 'Hazır işlevler', '', 'def ve satır içi hesapta: round abs min max sum avg product len str int float year month day today date datestr · matematik (math. ile de yazılır): sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau() · metin: .upper() .lower() .strip() .title() .replace("a","b") .startswith("x")', 'list round(Fiyat * 1.2, 2) to K');
   W('formula', SM, '= formül', '', 'Klasik Excel formülü; hücreye yazılır. Türkçe ya da İngilizce: =TOPLA(D2:D15) = =SUM(D2:D15).', '=TOPLA(D2:D15)', { kind: 'formula', en: '=SUM(D2:D15)' });
   W('formula-to', SM, '= … to Sütun', '', 'Formülü tek seferde sütunun bütün satırlarına yazar; satır numarası kendiliğinden kayar. rows ile yalnız bazı satırlar.', '=D2*E2 to Net', { kind: 'word', ex2: '=D2*E2 to Net rows 5:15 · =F2+G2 to Yeni_Ad' });
   W('formula-rows', SM, '= … to Sütun rows', '', 'Formülü sütunun yalnız yazdığınız satırlarına yazar (rows 5:15 · rows 2, 7 · rows first 10).', '=D2*E2 to Net rows 5:15', { kind: 'word' });
