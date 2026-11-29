@@ -1787,6 +1787,107 @@ test('canlı liste hızı: 10 000 satırlık kaynakta bir hücre değişince yen
   ok(ms < 3000, 'yavaş: ' + ms + ' ms');
 });
 
+// =================== Kutu görünümü: cmdSlots / slotSet / slotAdd / slotDel ===================
+// kutulardan sırayla yazılan metin: [k, 'set'|'add'|'del', değer, i] adımları; imleç (cur) verilmezse metin sonu
+function kutu(wb, t, ops, cur) {
+  for (const [k, op, v, i] of ops) {
+    const K = XCMD.cmdSlots(t, cur == null ? t.length : cur(t), wb, 0); const o = K.slots.find(s => s.k === k);
+    if (!o) throw new Error(`«${t}» metninde ${k} kutusu yok (${K.cmd || K.mode})`);
+    const val = XCMD.slotText(o, v);
+    t = (op === 'add' ? XCMD.slotAdd(t, o, val) : op === 'del' ? XCMD.slotDel(t, o, i || 0) : XCMD.slotSet(t, o, i || 0, val)).text;
+  }
+  return t;
+}
+test('kutu: her şema kutulardan yazılır ve motorda çalışır (round-trip)', async () => {
+  const cases = [
+    ['lookup ', [['main', 'set', 'B19'], ['get', 'set', 'Ad'], ['get', 'add', 'Fiyat'], ['to', 'set', 'C19'], ['to', 'add', 'D19'], ['by', 'set', 'Ad']], 'lookup B19 by Ad get Ad, Fiyat to C19 and D19',
+      w => { put(w, 'Sayfa1', 'B19', 'Ayşe'); }, w => eq([val(w, 'C19'), val(w, 'D19')], ['Ayşe', 20])],
+    ['lookup ', [['main', 'set', 'Ad'], ['in', 'set', 'Sayfa2'], ['get', 'set', 'Fiyat'], ['to', 'set', 'G']], 'lookup Ad in Sayfa2 get Fiyat to G', null, w => ok(fml(w, 'G2'), 'G2 formül')],
+    ['list ', [['main', 'set', 'Ad'], ['main', 'add', 'Adet'], ['if', 'set', 'Adet > 20'], ['to', 'set', 'K1']], 'list Ad, Adet if Adet > 20 to K1', null, w => eq([val(w, 'K1'), val(w, 'K2'), val(w, 'K3')], ['Veli', 'Ayşe', 'Can'])],
+    ['list ', [['if', 'set', 'Durum == "Aktif"'], ['top', 'set', '2 Adet'], ['to', 'set', 'K1'], ['sort', 'set', 'Adet desc']], 'list if Durum == "Aktif" sort Adet desc top 2 Adet to K1', null, w => eq([val(w, 'K1'), val(w, 'K2'), val(w, 'K3')], ['Can', 'Ayşe', null])],
+    ['copy ', [['main', 'set', 'Ad'], ['main', 'add', 'Adet'], ['to', 'set', 'Arsiv']], 'copy Ad, Adet to Arsiv', null, w => eq(val(w, 'A2', 'Arsiv'), 'Ali')],
+    ['sum ', [['main', 'set', 'Adet'], ['to', 'set', 'K1'], ['if', 'set', 'Durum == "Aktif"']], 'sum Adet if Durum == "Aktif" to K1', null, w => eq(val(w, 'K1'), 160)],
+    ['rule ', [['main', 'set', 'Adet > 20'], ['color', 'set', 'red']], 'rule Adet > 20 color red', null, w => ok(w.sheets[0].cf && w.sheets[0].cf.length, 'kural')],
+    ['graph ', [['x', 'set', 'Ad'], ['y', 'set', 'Adet'], ['y', 'add', 'Fiyat'], ['to', 'set', 'H2']], 'graph x Ad y Adet, Fiyat to H2', null, w => ok((w.sheets[0].charts || []).length === 1, 'grafik')],
+    ['move ', [['main', 'set', 'Durum'], ['to', 'set', 'B']], 'move Durum to B', null, w => eq(val(w, 'B1'), 'Durum')]
+  ];
+  for (const [t0, ops, want, prep, check] of cases) {
+    const wb = base(); const t = kutu(wb, t0, ops); eq(t.trimEnd(), want, t0 + ' metni (sondaki boşluk korunur)');
+    const K = XCMD.cmdSlots(t, t.length, wb, 0); ok(K.ready, t + ' hazır olmalı');
+    if (prep) prep(wb);
+    await mustOk(wb, t, { overwrite: true, confirm: async () => true }); if (check) check(wb);
+  }
+});
+test('kutu: kw yokken ekleme yeri, öğe ekle / sil, son öğe silinince kw de gider, metnin geri kalanı bozulmaz', () => {
+  const wb = base();
+  eq(kutu(wb, 'lookup B19 get Adet', [['by', 'set', 'Ad']]), 'lookup B19 by Ad get Adet', 'by: get\'in önüne');
+  eq(kutu(wb, 'lookup B19 get Adet with list', [['to', 'set', 'C19']]), 'lookup B19 get Adet to C19 with list', 'to: with list\'in önüne');
+  eq(kutu(wb, 'lookup B19 get Adet', [['withlist', 'set', 'x']]), 'lookup B19 get Adet with list');
+  eq(kutu(wb, 'lookup B19 get Adet with list', [['withlist', 'del']]), 'lookup B19 get Adet');
+  eq(kutu(wb, 'lookup B19 get Ad, Adet, Fiyat to C19', [['get', 'del', null, 1]]), 'lookup B19 get Ad, Fiyat to C19', 'ortadaki öğe');
+  eq(kutu(wb, 'lookup B19 get Ad, Adet, Fiyat to C19', [['get', 'del', null, 0]]), 'lookup B19 get Adet, Fiyat to C19', 'ilk öğe');
+  eq(kutu(wb, 'lookup B19 get Adet to C19 and D19', [['to', 'del', null, 1], ['to', 'del', null, 0]]), 'lookup B19 get Adet', 'son öğe: to da silinir');
+  eq(kutu(wb, 'lookup B19 by Ad get Adet', [['by', 'del']]), 'lookup B19 get Adet');
+  eq(kutu(wb, 'lookup B19 get Adet', [['get', 'set', 'Birim Fiyat']]), 'lookup B19 get `Birim Fiyat`', 'boşluklu sütun tırnaklı');
+  eq(kutu(wb, 'lookup B19 get Adet', [['get', 'set', 'Müşteri Adı'], ['get', 'add', 'Şehir']]), 'lookup B19 get `Müşteri Adı`, Şehir', 'Türkçe karakter');
+  eq(kutu(wb, 'lookup ', [['get', 'set', 'Adet'], ['main', 'set', 'B19']]), 'lookup B19 get Adet ', 'arama hücresi komut sözcüğünün ardına');
+  eq(kutu(wb, 'lookup B19 get Adet', [['main', 'set', 'Sayfa2!B2']]), 'lookup Sayfa2!B2 get Adet');
+  eq(XCMD.cmdSlots('lookup Sayfa2!B2 get Adet', 99, wb, 0).slots.find(o => o.k === 'main').items.map(x => x.text), ['Sayfa2!B2'], 'Sayfa2!B2 tek öğe');
+  { const r = kutu(wb, 'sum Adet  ?? not', [['to', 'set', 'K1']]); ok(r.startsWith('sum Adet  ?? not') && r.endsWith(' to K1'), 'bilinmeyen parça bozulmaz: ' + r); }
+  eq(XCMD.slotShow({ type: 'col' }, '`Birim Fiyat`'), 'Birim Fiyat'); eq(XCMD.slotText({ type: 'cols' }, 'to'), '`to`', 'anahtar sözcük adlı sütun'); eq(XCMD.slotText({ type: 'text' }, 'Toplam Tutar'), '"Toplam Tutar"', 'başlık metni'); eq(XCMD.slotText({ type: 'cell' }, 'B19'), 'B19');
+  // boş / yarım metin: kutular bozulmaz
+  for (const t of ['', 'lookup', 'lookup B19 get', 'list if', 'lookup B19 get , to']) { const K = XCMD.cmdSlots(t, t.length, wb, 0); ok(K && Array.isArray(K.slots), JSON.stringify(t)); }
+  eq(XCMD.cmdSlots('', 0, wb, 0).choose.list.map(c => c.id).slice(0, 2), ['lookup', 'list'], 'boş: komut seçici');
+  eq(XCMD.cmdSlots('lis', 3, wb, 0).choose.list.map(c => c.id), ['list'], 'yarım sözcük süzülür');
+  eq(XCMD.cmdSlots('lookup B19 ', 11, wb, 0).next.k, 'get', 'sıradaki zorunlu');
+});
+test('kutu: ortadaki öğe silinip yeniden yazılınca kendi yerine döner (slotAdd sıra)', () => {
+  const wb = base(), S = t => XCMD.cmdSlots(t, t.length, wb, 0), G = t => S(t).slots.find(o => o.k === 'get');
+  let t = 'lookup B19 get Ad, Adet, Fiyat to C19';
+  t = XCMD.slotDel(t, G(t), 1).text; eq(t, 'lookup B19 get Ad, Fiyat to C19', 'boşaltılan öğe metinden çıkar');
+  t = XCMD.slotAdd(t, G(t), 'Durum', 1).text; eq(t, 'lookup B19 get Ad, Durum, Fiyat to C19', 'yeniden yazılan kendi yerinde');
+  eq(XCMD.slotAdd(t, G(t), 'Tarih', 0).text, 'lookup B19 get Tarih, Ad, Durum, Fiyat to C19', 'başa');
+  eq(XCMD.slotAdd(t, G(t), 'Tarih', 3).text, 'lookup B19 get Ad, Durum, Fiyat, Tarih to C19', 'sona (sıra = öğe sayısı)');
+  const T = s => S(s).slots.find(o => o.k === 'to');
+  let u = 'lookup B19 get Ad, Adet, Fiyat to C19 and D19 and E19'; u = XCMD.slotDel(u, T(u), 1).text; u = XCMD.slotAdd(u, T(u), 'F19', 1).text;
+  eq(u, 'lookup B19 get Ad, Adet, Fiyat to C19 and F19 and E19', 'and ayraçlı hedef');
+  let f = '=TOPLA(A1;B1;C1'; f = XCMD.slotDel(f, S(f).slots[0], 1).text; eq(f, '=TOPLA(A1;C1'); f = XCMD.slotAdd(f, S(f).slots[0], 'B2:B5', 1).text; eq(f, '=TOPLA(A1;B2:B5;C1', 'formülde de');
+});
+test('kutu: çok adımda (->) yalnız imlecin olduğu adım değişir', () => {
+  const wb = base(), t = 'list Ad if Adet > 5 to K1 -> lookup B19 get Adet';
+  const K1 = XCMD.cmdSlots(t, 3, wb, 0), K2 = XCMD.cmdSlots(t, t.length, wb, 0);
+  eq([K1.cmd, K1.step.index, K2.cmd, K2.step.index, K2.step.n], ['list', 0, 'lookup', 1, 2]);
+  eq(kutu(wb, t, [['sort', 'set', 'Adet desc']], () => 3), 'list Ad if Adet > 5 sort Adet desc to K1 -> lookup B19 get Adet');
+  eq(kutu(wb, t, [['to', 'set', 'C19']]), 'list Ad if Adet > 5 to K1 -> lookup B19 get Adet to C19');
+  eq(kutu(wb, 'sum Adet then lookup B19 get Ad', [['to', 'set', 'K1']], () => 2), 'sum Adet to K1 then lookup B19 get Ad');
+  eq(XCMD.cmdSlots('list Ad -> ', 11, wb, 0).choose.word, '', 'boş ikinci adım: komut seçici');
+});
+test('kutu: formül bağımsız değişkenleri (DÜŞEYARA, TOPLA çok, iç içe EĞER, ayraç)', () => {
+  const S = (t, c) => XCMD.cmdSlots(t, c == null ? t.length : c);
+  let K = S('=DÜŞEYARA(');
+  eq([K.mode, K.fn.en, K.slots.map(o => o.req)], ['fx', 'VLOOKUP', [true, true, true, false]], 'eşleşme isteğe bağlı');
+  let t = '=DÜŞEYARA(';
+  for (const [d, v] of [[0, 'B19'], [1, 'A2:C7'], [2, '3']]) { K = S(t); t = XCMD.slotSet(t, K.slots[d], 0, v).text; }
+  eq(t, '=DÜŞEYARA(B19;A2:C7;3', 'sırayla');
+  K = S('=DÜŞEYARA(B19'); eq(XCMD.slotSet('=DÜŞEYARA(B19', K.slots[2], 0, '2').text, '=DÜŞEYARA(B19;;2', 'atlanan değişken boş kalır');
+  K = S('=DÜŞEYARA(B19;A2:C7;3;YANLIŞ)', 12); eq(XCMD.slotDel('=DÜŞEYARA(B19;A2:C7;3;YANLIŞ)', K.slots[3], 0).text, '=DÜŞEYARA(B19;A2:C7;3)', 'son değişken ayracıyla silinir');
+  t = '=TOPLA('; K = S(t); eq([K.slots.length, K.slots[0].many], [1, true]);
+  t = XCMD.slotSet(t, K.slots[0], 0, 'B2:B7').text; t = XCMD.slotAdd(t, S(t).slots[0], 'C2').text; t = XCMD.slotAdd(t, S(t).slots[0], 'D2:D3').text;
+  eq(t, '=TOPLA(B2:B7;C2;D2:D3', 'sınırsız');
+  eq(XCMD.slotDel(t, S(t).slots[0], 1).text, '=TOPLA(B2:B7;D2:D3');
+  eq(XCMD.slotDel(t, S(t).slots[0], 0).text, '=TOPLA(C2;D2:D3');
+  const n = '=TOPLA(EĞER(A1>5;1;0);B2)';
+  K = S(n, n.length); eq(K.fn.en, 'SUM', 'kapanmış işlevin ardında'); eq(K.slots[0].items.map(x => [x.text, x.sub && x.sub.name]), [['EĞER(A1>5;1;0)', 'EĞER'], ['B2', undefined]]);
+  K = S(n, K.slots[0].items[0].sub.open + 1); eq([K.fn.en, K.path.map(p => p.name), K.slots.map(o => o.items.map(x => x.text))], ['IF', ['TOPLA', 'EĞER'], [['A1>5'], ['1'], ['0']]], '↳ aç: iç işlev');
+  eq(XCMD.slotSet(n, K.slots[2], 0, 'C1*2').text, '=TOPLA(EĞER(A1>5;1;C1*2);B2)', 'yalnız iç değişken değişir');
+  K = S('=SUM(A1,'); eq(K.sep, ',', 'virgül ayraç'); eq(XCMD.slotSet('=SUM(A1,', K.slots[0], 1, 'B1').text, '=SUM(A1,B1');
+  K = S('=A1+'); ok(K.choose && K.choose.fx && !K.fn, 'işlev yok: işlev seçici');
+  K = S('=BİLİNMEZ(A1;B2'); eq(K.slots.map(o => o.items.map(x => x.text)), [['A1'], ['B2']], 'bilinmeyen işlev: değişkenler yine kutu');
+  // yazılan formül hesaplanır
+  const wb = mk({ Sayfa1: [['A', 'B'], [1, 2], [3, 4], [null, null, '=TOPLA(A2:A3;B2)'], [null, null, '=EĞER(A2>0;"E";"H")']] });
+  eq([val(wb, 'C4'), val(wb, 'C5')], [6, 'E']);
+});
+
 // ---------- çalıştır ----------
 (async () => {
   let pass = 0, failN = 0; const t0 = Date.now();

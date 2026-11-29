@@ -1630,7 +1630,8 @@ function commandBar(host, opts) {
     const a = host.activeCell(); const wb = host.wb();
     if (!a || a.r == null) { name.textContent = '—'; return; }
     name.textContent = X.addr(a.r, a.c);
-    if (document.activeElement !== inp) { inp.value = wb.editText(host.si(), a.r, a.c); orig = inp.value; paintOv(); bar.update(); }
+    // kutu görünümü kullanılırken (kutu odakta, tablodan seçiliyor) çubuktaki komut etkin hücrenin metniyle değiştirilmez
+    if (document.activeElement !== inp && !(inp._xb && inp._xb.busy && inp._xb.busy())) { inp.value = wb.editText(host.si(), a.r, a.c); orig = inp.value; paintOv(); bar.update(); }
   };
   el.input = inp; el.bar = bar;
   setTimeout(() => el.update(), 0);

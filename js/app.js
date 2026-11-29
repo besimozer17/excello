@@ -129,7 +129,8 @@ class App {
   }
   switchSheet(i) {
     if (i === this.wb.active) return;
-    if (this.grid.editing && !this.grid.canInsertRef()) this.grid.commitEdit();
+    // kutu görünümünde başka sayfadan seçerken (Sayfa2!B2) çubuktaki komut çalıştırılmaz
+    if (this.grid.editing && !this.grid.canInsertRef() && !(this.fInput && this.fInput._xb && this.fInput._xb.busy && this.fInput._xb.busy())) this.grid.commitEdit();
     const sh = this.wb.sheet; sh._sel = this.sel; sh._sl = this.grid.scroller.scrollLeft; sh._st = this.grid.scroller.scrollTop;
     this.wb.active = i; this.refreshSheet(); this.grid.placeEditor();
   }
@@ -2112,6 +2113,8 @@ class App {
       preview: false,
       // geçici tablo vurgusu (blok şeridi / formül yardımcısı): marks(sahip, [{ si, r1, c1, r2, c2, color, label? }]) — boş liste kaldırır
       marks: (owner, list) => app.grid.setMarks(owner, list),
+      // kutu görünümü: tablodaki tık → { t: 'cell', r, c } · { t: 'col', c } (ızgara dışı / görsel: null)
+      pickAt: e => { const g = app.grid, t = e && e.target; if (!t || !g.scroller.contains(t) || (t.closest && t.closest('.chart'))) return null; const p = g.local(e), q = g.hit(p.x, p.y, true); if (q.t === 'col' || q.t === 'colB') return { t: 'col', c: q.c }; if (q.r != null && q.c != null && ['cell', 'handle', 'filter', 'dv'].includes(q.t)) return { t: 'cell', r: q.r, c: q.c }; return null; },
       theme: () => document.documentElement.classList.contains('dark') ? 'dark' : 'light',
       onLayout: () => { app.grid.resize(); app.positionCharts(); if (app.panel) $('#btnPanel').classList.toggle('on', app.panel.isOpen()); }
     };
