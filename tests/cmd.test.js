@@ -1,0 +1,1750 @@
+// Excello komut dili motoru birim testleri — çalıştırma: node tests/cmd.test.js
+'use strict';
+const { XF, XM, XCMD } = require('./yukle')();
+
+// ---------- küçük test altyapısı ----------
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+const J = x => JSON.stringify(x);
+function eq(a, b, msg) { if (J(a) !== J(b)) throw new Error((msg ? msg + ': ' : '') + 'beklenen ' + J(b) + ', gelen ' + J(a)); }
+function ok(c, msg) { if (!c) throw new Error(msg || 'koşul sağlanmadı'); }
+function has(s, part, msg) { if (!String(s).includes(part)) throw new Error((msg ? msg + ': ' : '') + J(part) + ' bekleniyordu, gelen: ' + J(s)); }
+
+// ---------- yardımcılar ----------
+const D = s => ({ d: s });
+function mk(sheets, code) {
+  const wb = new XM.Workbook(); wb.sheets = [];
+  for (const name of Object.keys(sheets)) {
+    const sh = new XM.Sheet(name);
+    sheets[name].forEach((row, r) => row.forEach((v, c) => {
+      if (v == null) return; const k = XM.key(r, c);
+      if (typeof v === 'string' && v[0] === '=') sh.cells.set(k, { v: null, f: XF.toStore(v.slice(1)), s: null });
+      else if (v && typeof v === 'object' && v.d) sh.cells.set(k, { v: XF.parseDateLoose(v.d).v, f: null, s: { nf: 'dd.mm.yyyy' } });
+      else sh.cells.set(k, { v, f: null, s: null });
+    }));
+    wb.sheets.push(sh);
+  }
+  wb.code = code || ''; wb.recalc(); return wb;
+}
+const addr = a => XF.parseAddr(a);
+function si(wb, name) { return name == null ? wb.active : wb.sheetIndex(name); }
+function val(wb, a, sheet) { const p = addr(a); return wb.value(si(wb, sheet), p.r, p.c); }
+function cell(wb, a, sheet) { const p = addr(a); return wb.cell(si(wb, sheet), p.r, p.c); }
+function fml(wb, a, sheet) { const c = cell(wb, a, sheet); return c ? c.f : null; }
+function bg(wb, a, sheet) { const c = cell(wb, a, sheet); return c && c.s ? c.s.bg || null : null; }
+function grid(wb, sheet) { const i = si(wb, sheet), d = wb.dims(i), out = []; for (let r = 0; r < d.rows; r++) { const row = []; for (let c = 0; c < d.cols; c++) row.push(wb.display(i, r, c)); out.push(row); } return out; }
+const run = (wb, cmd, opts) => XCMD.run(wb, cmd, opts);
+async function mustOk(wb, cmd, opts) { const r = await run(wb, cmd, opts); if (!r.ok) throw new Error(`«${cmd}» başarısız: ${r.error}`); return r; }
+
+// Ana deney tablosu: A Ad · B Adet · C Fiyat · D Sonuç · E Durum · F Tarih
+const CODE = [
+  'def D(B, C): return B + C',
+  'def Toplam(Adet, Fiyat): return Adet * Fiyat',
+  'def UygunMu(Durum, Adet):',
+  '    if Durum == "Aktif" and Adet > 5:',
+  '        return True',
+  '    return False'
+].join('\n');
+function base(extra) {
+  return mk(Object.assign({
+    Sayfa1: [
+      ['Ad', 'Adet', 'Fiyat', 'Sonuç', 'Durum', 'Tarih'],
+      ['Ali', 10, 5, null, 'Aktif', D('2026-11-28')],
+      ['Veli', 30, 40, null, 'Bitti', D('2026-11-27')],
+      ['Ayşe', 50, 20, null, 'Aktif', D('2026-11-28')],
+      ['Fatma', 0, 0, null, 'Bitti', D('2026-11-20')],
+      ['Can', 100, 1, null, 'Aktif', D('2026-11-28')],
+      ['Ece', 7, 8, null, 'Ödendi', D('2026-11-26')]
+    ],
+    Sayfa2: [
+      ['Ad', 'Adet', 'Fiyat', 'Kategori'],
+      ['Kulaklık', 2, 899, 'Elektronik'],
+      ['Kalem', 100, 12.5, 'Kırtasiye'],
+      ['Klavye', 1, 1250, 'Elektronik']
+    ],
+    Arsiv: []
+  }, extra || {}), CODE);
+}
+
+// =================== def ayrıştırma ===================
+test('parseDefs: tek satır, başlık adlı, çok satır if/elif/else, yorum', () => {
+  const P = XCMD.parseDefs([
+    '# yorum satırı',
+    'def D(B, C): return B + C  # satır sonu yorum',
+    'def Toplam(Adet, Fiyat): return Adet * Fiyat',
+    'def Seviye(Adet):',
+    '    x = Adet * 2',
+    '    if x >= 200:',
+    '        return "Toptan"',
+    '    elif x >= 20:',
+    '        return "Orta"',
+    '    else:',
+    '        return "Perakende"'
+  ].join('\n'));
+  eq(P.errors, []);
+  eq(Object.keys(P.defs), ['D', 'Toplam', 'Seviye']);
+  eq(P.defs.D.params, ['B', 'C']); eq(P.defs.D.line, 2);
+  eq(P.defs.Seviye.line, 4); has(P.defs.Seviye.src, 'Perakende');
+});
+test('parseDefs: hata satır numaralı ve diğer def\'leri engellemiyor', () => {
+  const P = XCMD.parseDefs([
+    'def A(B): return B + 1',
+    'def Bozuk(C):',
+    '    return C +',
+    'def E(F): return F * 2',
+    'def G(H) return H',
+    'def I(J):',
+    'return J'
+  ].join('\n'));
+  ok(P.defs.A && P.defs.E, 'sağlam def\'ler kaldı');
+  ok(!P.defs.Bozuk && !P.defs.G, 'bozuk def\'ler alınmadı');
+  const lines = P.errors.map(e => e.line);
+  ok(lines.includes(3), 'satır 3 hatası: ' + J(P.errors));
+  ok(lines.includes(5), 'satır 5 hatası');
+  ok(P.errors.some(e => /girintili/.test(e.msg)), 'girinti uyarısı: ' + J(P.errors));
+  ok(P.errors.every(e => typeof e.msg === 'string' && /[a-zçğıöşü]/i.test(e.msg)));
+});
+test('parseDefs: bilinmeyen fonksiyon / bozuk def çağıran def de hatalı', () => {
+  const P = XCMD.parseDefs('def A(B): return Yok(B)\ndef C(D): return A(D)\ndef E(F): return round(F, 1)');
+  ok(!P.defs.A && !P.defs.C && P.defs.E);
+  has(P.errors.map(e => e.msg).join('|'), '`Yok` adında fonksiyon yok');
+});
+
+// =================== çalıştırma: harf, başlık, Türkçe ad ===================
+test('def D(B, C): return B + C → D sütununa gerçek formül', async () => {
+  const wb = base();
+  const r = await mustOk(wb, 'D()');
+  eq(fml(wb, 'D2'), 'B2+C2'); eq(val(wb, 'D2'), 15); eq(val(wb, 'D6'), 101);
+  eq(r.steps[0].mode, 'formula');
+});
+test('def Toplam(Adet, Fiyat): return Adet * Fiyat → yeni "Toplam" sütunu açılır', async () => {
+  const wb = base();
+  await mustOk(wb, 'Toplam()');
+  eq(val(wb, 'G1'), 'Toplam'); eq(fml(wb, 'G2'), 'B2*C2'); eq(val(wb, 'G3'), 1200);
+});
+test('Türkçe ad eşleşmesi: büyük/küçük, İ/I/ı/i, ş ğ ü ö ç, boşluk ↔ _', async () => {
+  const wb = mk({ S: [['Ürün Adı', 'İl', 'Birim Fiyat', 'ŞUBE'], ['kalem', 'izmir', 10, 'a'], ['silgi', 'Iğdır', 20, 'b']] },
+    'def Etiket(urun_adi, IL, birim_fiyat, şube): return urun_adi.upper() + "-" + IL + "-" + str(birim_fiyat) + şube');
+  await mustOk(wb, 'Etiket()');
+  eq(val(wb, 'E1'), 'Etiket'); eq(val(wb, 'E2'), 'KALEM-izmir-10a'); eq(val(wb, 'E3'), 'SİLGİ-Iğdır-20b');
+});
+test('başlık önce: hem harf hem başlık olabilen ad', async () => {
+  const wb = mk({ S: [['B', 'A', 'X'], [1, 100, null], [2, 200, null]] }, 'def X(A): return A * 2');
+  await mustOk(wb, 'X()');
+  eq(val(wb, 'C2'), 200, '"A" başlığı (B sütunu) kullanılmalı');
+});
+test('başlıksız tablo: yalnız harfler', async () => {
+  const wb = mk({ S: [[1, 2], [3, 4]] }, 'def C(A, B): return A * B\ndef Ad(A): return A');
+  await mustOk(wb, 'C()');
+  eq(val(wb, 'C1'), 2); eq(val(wb, 'C2'), 12);
+  const r = await run(wb, 'Ad()'); ok(!r.ok); has(r.error, 'başlık satırı yok');
+});
+test('def başka def çağırır (argümanlı ve argümansız)', async () => {
+  const wb = base();
+  wb.code = CODE + '\ndef Net(Adet, Fiyat): return Toplam() - Indirim(Adet)\ndef Indirim(n): return n * 0.5';
+  const r = await mustOk(wb, 'Net()');
+  eq(val(wb, 'G2'), 45); eq(val(wb, 'G6'), 50);
+  eq(r.steps[0].mode, 'formula'); eq(fml(wb, 'G2'), '(B2*C2)-(B2*0.5)');
+});
+test('sonsuz özyineleme korumalı (hücreye hata, motor donmuyor)', async () => {
+  const wb = base(); wb.code = 'def Sonsuz(Adet): return Sonsuz(Adet) + 1';
+  const r = await mustOk(wb, 'Sonsuz()');
+  eq(val(wb, 'G2'), '#DÖNGÜ!'); has(r.messages.join(' '), 'hata');
+});
+
+// =================== rows biçimleri ===================
+test('rows: 1: · 3: · 3:5 · :3 · 2, 4, 6 · 2, 4:5, 7 · first · last', async () => {
+  const wb = base();
+  const nums = async c => (await mustOk(wb, c)).list.rowNumbers;
+  eq(await nums('list rows 1:'), [2, 3, 4, 5, 6, 7]);
+  eq(await nums('list rows 3:'), [3, 4, 5, 6, 7]);
+  eq(await nums('list rows 3:5'), [3, 4, 5]);
+  eq(await nums('list rows :3'), [2, 3]);
+  eq(await nums('list rows 2, 4, 6'), [2, 4, 6]);
+  eq(await nums('list rows 2, 4:5, 7'), [2, 4, 5, 7]);
+  eq(await nums('list rows first 2'), [2, 3]);
+  eq(await nums('list rows last 2'), [6, 7]);
+  eq(await nums('list rows 50'), []);
+  eq(grid(wb, 'Sayfa1').length, 7, 'list sayfayı değiştirmez');
+});
+
+// =================== sıradan bağımsızlık ===================
+test('aynı komutun 6 farklı sıralaması aynı sonucu verir', async () => {
+  const forms = [
+    'new D() rows 2: wot A, B if D > 50 and Tarih == "2026-11-28" color green',
+    'color green if D > 50 and Tarih == "2026-11-28" wot A, B rows 2: D() new',
+    'D() new color green rows 2: if D > 50 and Tarih == "2026-11-28" wot A, B',
+    'wot A, B new if D > 50 and Tarih == "2026-11-28" color green D() rows 2:',
+    'rows 2: if D > 50 and Tarih == "2026-11-28" D() wot A and B color green new',
+    'NEW d() ROWS 2: WOT A, B IF D > 50 AND Tarih == "2026-11-28" COLOR GREEN'
+  ];
+  let ref = null;
+  for (const f of forms) {
+    const wb = base(); await mustOk(wb, f);
+    const snap = J(wb.toJSON());
+    if (ref == null) {
+      ref = snap;
+      eq(grid(wb, 'Sonuç'), [['Fiyat', 'Sonuç', 'Durum', 'Tarih'], ['20', '70', 'Aktif', '28.11.2026'], ['1', '101', 'Aktif', '28.11.2026']]);
+      ok(bg(wb, 'D4', 'Sayfa1') && bg(wb, 'D6', 'Sayfa1') && !bg(wb, 'D3', 'Sayfa1') && !bg(wb, 'A4', 'Sayfa1'), 'yalnız D hücreleri yeşil');
+      eq(bg(wb, 'B2', 'Sonuç'), bg(wb, 'D4', 'Sayfa1'), 'yeni sayfaya renk gider');
+    } else eq(snap, ref, 'sıralama: ' + f);
+  }
+  const p1 = XCMD.parse(forms[0]).steps[0], p2 = XCMD.parse(forms[1]).steps[0];
+  const strip = x => JSON.stringify(x, (k, v) => k === 's' || k === 'e' || k === 'vs' ? undefined : v);
+  for (const k of ['rows', 'wot', 'new', 'color']) eq(strip(p1[k]), strip(p2[k]), k);
+  eq(p1.conds.map(c => c.src), p2.conds.map(c => c.src));
+});
+
+// =================== if süzgeçleri ===================
+test('if: metin, tarih (iki biçim), sayı, and / or / not, in, def çağrısı', async () => {
+  const wb = base();
+  const rn = async c => (await mustOk(wb, c)).list.rowNumbers;
+  eq(await rn('list if Durum == "Aktif"'), [2, 4, 6]);
+  eq(await rn('list if Durum == "  aktif "'), [2, 4, 6], 'kırp + harf duyarsız');
+  eq(await rn('list if Durum == "ODENDI"'), [7], 'Türkçe harf duyarsız');
+  eq(await rn('list if Tarih == "2026-11-28"'), [2, 4, 6]);
+  eq(await rn('list if Tarih == "28.11.2026"'), [2, 4, 6]);
+  eq(await rn('list if Tarih < "2026-11-27"'), [5, 7]);
+  eq(await rn('list if Adet > 50'), [6]);
+  eq(await rn('list if Adet >= 10 and Fiyat < 30'), [2, 4, 6]);
+  eq(await rn('list if Adet == 0 or Durum = "Ödendi"'), [5, 7]);
+  eq(await rn('list if not Durum == "Aktif"'), [3, 5, 7]);
+  eq(await rn('list if Durum != "Aktif" and Adet <> 0'), [3, 7]);
+  eq(await rn('list if Durum in ["Bitti", "Ödendi"]'), [3, 5, 7]);
+  eq(await rn('list if Durum not in ("Bitti", "Ödendi")'), [2, 4, 6]);
+  eq(await rn('list if UygunMu()'), [2, 4, 6]);
+  eq(await rn('list if Adet > 5 if Durum == "Aktif"'), [2, 4, 6], 'iki if → and');
+  eq(await rn('list if Adet ve Fiyat > 10'), [3, 4], 've = and');
+});
+
+// =================== zincir ===================
+test('-> zinciri: sonraki adım önceki adımın satırlarında çalışır', async () => {
+  const wb = base();
+  await mustOk(wb, 'list if Durum == "Aktif" -> color yellow -> D()');
+  ok(bg(wb, 'A2') && bg(wb, 'F4') && !bg(wb, 'A3'), 'yalnız aktifler sarı');
+  eq(val(wb, 'D2'), 15); eq(val(wb, 'D3'), null, 'zincir dışı satıra yazılmadı');
+  const r = await mustOk(wb, 'list if Adet > 1000 -> color red');
+  ok(!bg(wb, 'A5') || bg(wb, 'A5') !== '#ffc7ce', 'boş küme sonrası tüm tablo boyanmaz');
+  has(r.messages.join(' '), 'Boyanacak satır yok');
+});
+
+// =================== new ===================
+test('new D(): yalnız değeri değişen satırlar; ikinci çalıştırmada sayfa açılmaz', async () => {
+  const wb = base();
+  wb.sheets[0].cells.set(XM.key(1, 3), { v: 15, f: null, s: null }); wb.recalc(); // Ali zaten 15
+  const r = await mustOk(wb, 'new D()');
+  eq(r.newSheet, 'Sonuç'); eq(r.activate, 'Sonuç'); eq(wb.sheets[wb.active].name, 'Sonuç');
+  eq(grid(wb, 'Sonuç').length, 6, 'başlık + 5 değişen satır (Ali değişmedi)');
+  eq(val(wb, 'D2', 'Sonuç'), 70); eq(fml(wb, 'D2', 'Sonuç'), null, 'formül değil değer');
+  eq(val(wb, 'F2', 'Sonuç') > 40000, true); eq(cell(wb, 'F2', 'Sonuç').s.nf, 'dd.mm.yyyy', 'sayı biçimi korunur');
+  const n = wb.sheets.length;
+  const r2 = await mustOk(wb, 'new D()', { si: 0 });
+  eq(wb.sheets.length, n, 'değişen yok → sayfa açılmaz'); has(r2.messages.join(' '), 'değişen satır yok');
+});
+test('new D() all · new D() wot A, B · new D() only A, D', async () => {
+  let wb = base(); await mustOk(wb, 'D()');
+  await mustOk(wb, 'new D() all', { si: 0 });
+  eq(grid(wb, 'Sonuç').length, 7);
+  wb = base(); await mustOk(wb, 'new D() wot A, B');
+  eq(grid(wb, 'Sonuç')[0], ['Fiyat', 'Sonuç', 'Durum', 'Tarih']);
+  wb = base(); await mustOk(wb, 'new D() only A, D');
+  eq(grid(wb, 'Sonuç'), [['Ad', 'Sonuç'], ['Ali', '15'], ['Veli', '70'], ['Ayşe', '70'], ['Fatma', '0'], ['Can', '101'], ['Ece', '15']]);
+});
+test('new if / new rows (fonksiyonsuz) ve boş sonuç', async () => {
+  const wb = base();
+  await mustOk(wb, 'new if Durum == "Bitti"');
+  eq(grid(wb, 'Sonuç').map(r => r[0]), ['Ad', 'Veli', 'Fatma']);
+  await mustOk(wb, 'new rows 2, 3', { si: 0 });
+  eq(grid(wb, 'Sonuç 2').length, 3);
+  const n = wb.sheets.length; const r = await mustOk(wb, 'new if Adet > 9999', { si: 0 });
+  eq(wb.sheets.length, n); has(r.messages.join(' '), 'Uyan satır yok');
+});
+
+// =================== to / copy / duplicate ===================
+test('to SayfaAdi D(): yoksa başlıkla açar, varsa altına ekler; başlık adına göre eşler', async () => {
+  const wb = base();
+  await mustOk(wb, 'to Rapor D()');
+  eq(grid(wb, 'Rapor').length, 7); eq(val(wb, 'A1', 'Rapor'), 'Ad');
+  eq(wb.sheets[wb.active].name, 'Sayfa1', 'to etkin sayfayı değiştirmez');
+  // farklı sırada başlıkları olan hedef
+  wb.sheets.push(Object.assign(new XM.Sheet('Hedef'))); const h = wb.sheets[wb.sheets.length - 1];
+  h.cells.set(XM.key(0, 0), { v: 'Sonuç', f: null, s: null }); h.cells.set(XM.key(0, 1), { v: 'Ad', f: null, s: null }); h.cells.set(XM.key(1, 0), { v: 1, f: null, s: null }); h.cells.set(XM.key(1, 1), { v: 'eski', f: null, s: null }); wb.recalc();
+  await mustOk(wb, 'to Hedef if Adet > 50');
+  eq(grid(wb, 'Hedef'), [['Sonuç', 'Ad'], ['1', 'eski'], ['101', 'Can']]);
+  await mustOk(wb, 'to "Mart Satış" rows 2');
+  eq(grid(wb, 'Mart Satış')[1][0], 'Ali');
+});
+test('copy all to SayfaAdi: değer, formül, stil, genişlik, birleşim birebir; varsa içerik değişir', async () => {
+  const wb = base(); await mustOk(wb, 'D()');
+  wb.sheets[0].colW[1] = 140; wb.sheets[0].merges.push({ r1: 9, c1: 0, r2: 9, c2: 1 }); wb.sheets[0].cells.set(XM.key(1, 0), { v: 'Ali', f: null, s: { bg: '#ff0000', b: true } });
+  await mustOk(wb, 'copy all to Yedek');
+  eq(fml(wb, 'D2', 'Yedek'), 'B2+C2'); eq(val(wb, 'D2', 'Yedek'), 15); eq(bg(wb, 'A2', 'Yedek'), '#ff0000');
+  const y = wb.sheets[wb.sheetIndex('Yedek')]; eq(y.colW[1], 140); eq(y.merges.length, 1);
+  await mustOk(wb, 'copy all to Arsiv', { si: 0 });
+  eq(grid(wb, 'Arsiv'), grid(wb, 'Sayfa1'));
+  const r = await run(wb, 'copy all to Sayfa1', { si: 0 }); ok(!r.ok);
+});
+test('duplicate: "Ad (2)"; duplicate to Ad; tırnaklı ad', async () => {
+  const wb = base();
+  let r = await mustOk(wb, 'duplicate'); eq(r.newSheet, 'Sayfa1 (2)'); eq(wb.sheetIndex('Sayfa1 (2)'), 1);
+  r = await mustOk(wb, 'duplicate', { si: 0 }); eq(r.newSheet, 'Sayfa1 (3)');
+  await mustOk(wb, 'duplicate to "Kopya Sayfa"', { si: 0 }); eq(grid(wb, 'Kopya Sayfa'), grid(wb, 'Sayfa1'));
+});
+
+// =================== choose / append ===================
+function chooseFixture() {
+  return mk({
+    Sayfa1: [['Ad', 'Soyad', 'Adet', 'Fiyat', 'Durum'], ['Ali', 'Kaya', 10, 5, 'Aktif'], ['Ayşe', 'Ali', 3, 9, 'Bitti'], ['Mehmet', 'Yılmaz', 20, 2, 'Aktif'], ['Alican', 'Demir', 8, 4, 'Aktif']],
+    Sayfa2: [['Ad', 'Adet', 'Fiyat', 'Kategori'], ['Kulaklık', 2, 899, 'Elektronik'], ['Kalem', 100, 12.5, 'Kırtasiye'], ['Klavye', 1, 1250, 'Elektronik']]
+  }, 'def UygunMu(Durum, Adet): return Durum == "Aktif" and Adet > 5\ndef Toplam(Adet, Fiyat): return Adet * Fiyat');
+}
+test('F() choose A and B (def yok): önce tam eşleşme, bulunan değer F\'ye yazılır', async () => {
+  const wb = chooseFixture();
+  await mustOk(wb, 'F() choose A and B', { chooseTerm: 'ali' });
+  eq([val(wb, 'F2'), val(wb, 'F3'), val(wb, 'F4'), val(wb, 'F5')], ['Ali', 'Ali', null, null], 'tam eşleşme A2 ve B3');
+  const wb2 = chooseFixture();
+  await mustOk(wb2, 'F() choose A and B', { chooseTerm: 'yıl' });
+  eq(val(wb2, 'F4'), 'Yılmaz', 'tam yoksa içerir');
+});
+test('F() choose all + geri çağrı (search, satır seçimi, iptal)', async () => {
+  const wb = chooseFixture(); let info = null;
+  await mustOk(wb, 'F() choose all', { choose: async b => { info = b; const s = b.search('demir'); eq(s.rows.map(x => x.row), [5]); eq(s.headers[0], 'Ad'); return { term: 'aktif' }; } });
+  eq(info.columns, ['Ad', 'Soyad', 'Adet', 'Fiyat', 'Durum']); eq(info.sheetName, 'Sayfa1');
+  eq([val(wb, 'F2'), val(wb, 'F3'), val(wb, 'F4')], ['Aktif', null, 'Aktif']);
+  const wb2 = chooseFixture();
+  await mustOk(wb2, 'Toplam() choose all', { choose: async () => ({ term: 'aktif', rows: [4] }) });
+  eq(val(wb2, 'F4'), 40); eq(val(wb2, 'F2'), null, 'yalnız seçilen satır');
+  const before = J(wb2.toJSON());
+  const r = await run(wb2, 'F() choose all', { choose: async () => null });
+  ok(!r.ok && r.cancelled); eq(J(wb2.toJSON()), before, 'iptal → değişiklik yok');
+});
+test('F() choose all if UygunMu()', async () => {
+  const wb = chooseFixture();
+  await mustOk(wb, 'F() choose all if UygunMu()', { chooseTerm: 'aktif' });
+  eq([val(wb, 'F2'), val(wb, 'F4'), val(wb, 'F5')], ['Aktif', 'Aktif', 'Aktif']);
+  const wb2 = chooseFixture();
+  await mustOk(wb2, 'F() choose all if UygunMu()', { chooseTerm: 'a' });
+  eq([val(wb2, 'F2'), val(wb2, 'F3'), val(wb2, 'F5')], ['Ali', null, 'Alican'], 'UygunMu olmayan Ayşe süzüldü');
+});
+test('append Sayfa2 choose A: Düşeyara gibi bulur, etkin sayfanın altına ekler (ada göre eşler)', async () => {
+  const wb = chooseFixture();
+  const r = await mustOk(wb, 'append Sayfa2 choose A', { chooseTerm: 'kalem' });
+  eq(grid(wb, 'Sayfa1')[5], ['Kalem', '', '100', '12,5', '']);
+  has(r.messages.join(' '), 'Kategori'); eq(r.steps[0].kind, 'append'); eq(r.steps[0].rows, [6]);
+});
+test('append Sayfa2 choose all (içerir: birden çok satır) ve append Sayfa2 if …', async () => {
+  const wb = chooseFixture();
+  await mustOk(wb, 'append Sayfa2 choose all', { chooseTerm: 'elektronik' });
+  eq(grid(wb, 'Sayfa1').slice(5).map(r => r[0]), ['Kulaklık', 'Klavye']);
+  const wb2 = chooseFixture();
+  await mustOk(wb2, 'append Sayfa2 if Fiyat > 100 only Ad, Fiyat');
+  eq(grid(wb2, 'Sayfa1').slice(5).map(r => [r[0], r[2], r[3]]), [['Kulaklık', '', '899'], ['Klavye', '', '1250']]);
+  const wb3 = chooseFixture(); const r = await mustOk(wb3, 'append Sayfa2 choose A', { chooseTerm: 'yok-böyle' });
+  eq(grid(wb3, 'Sayfa1').length, 5); has(r.messages.join(' '), 'bulunamadı');
+});
+test('append: formül sütunu yeni satıra kaydırılarak doldurulur, özet satırı aşağı iner', async () => {
+  const wb = mk({ Sayfa1: [['Ad', 'Adet', 'Fiyat', 'Tutar'], ['a', 2, 3, '=B2*C2'], ['b', 4, 5, '=B3*C3']], Sayfa2: [['Ad', 'Adet', 'Fiyat'], ['x', 10, 10]] });
+  await mustOk(wb, 'sum Tutar');
+  eq(fml(wb, 'D4'), 'SUM(D2:D3)');
+  await mustOk(wb, 'append Sayfa2 choose all', { chooseTerm: 'x' });
+  eq(val(wb, 'A4'), 'x'); eq(fml(wb, 'D4'), 'B4*C4'); eq(val(wb, 'D4'), 100);
+  eq(fml(wb, 'D5'), 'SUM(D2:D4)'); eq(val(wb, 'D5'), 126); eq(val(wb, 'C5'), 'Toplam');
+});
+
+// =================== color ===================
+test('color: fonksiyonla hücre, fonksiyonsuz satır, row/cell, none, #hex, Türkçe', async () => {
+  const wb = base();
+  await mustOk(wb, 'D() color red if D > 60');
+  ok(bg(wb, 'D3') && !bg(wb, 'A3') && !bg(wb, 'D2'), 'yalnız D hücresi');
+  await mustOk(wb, 'color mavi if Durum == "Bitti"');
+  ok(bg(wb, 'A3') && bg(wb, 'F3') && bg(wb, 'A5'), 'satırın tamamı');
+  await mustOk(wb, 'D() color #ABC row if Ad == "Can"');
+  eq(bg(wb, 'A6'), '#aabbcc');
+  await mustOk(wb, 'color yellow cell if Adet > 40');
+  ok(bg(wb, 'B4') === '#fff2a8' && bg(wb, 'A4') !== '#fff2a8', 'cell: koşuldaki sütun');
+  await mustOk(wb, 'color none rows 1:');
+  ok(!bg(wb, 'A3') && !bg(wb, 'D3') && !bg(wb, 'A6'), 'renk kaldırıldı');
+  const r = await run(wb, 'color mor-ish if Adet > 1'); ok(!r.ok);
+  const r2 = await run(wb, 'color redd if Adet > 1'); ok(!r2.ok); has(r2.error, '`red` mı?');
+});
+
+test('boyama: F color yellow yalnız F, F2 tek hücre, make, aralık, if, none; liste açılmaz', async () => {
+  let wb = base(); let r = await mustOk(wb, 'F color yellow');
+  ok(!r.list, 'liste açılmaz'); ok(bg(wb, 'F2') && bg(wb, 'F7') && !bg(wb, 'A2') && !bg(wb, 'F1'), 'yalnız F veri hücreleri');
+  wb = base(); await mustOk(wb, 'F2 color yellow'); ok(bg(wb, 'F2') && !bg(wb, 'F3') && !bg(wb, 'E2'));
+  wb = base(); await mustOk(wb, 'make yellow F4,F2'); ok(bg(wb, 'F2') && bg(wb, 'F4') && !bg(wb, 'F3'));
+  wb = base(); await mustOk(wb, 'make F2, B3 red'); eq([bg(wb, 'F2'), bg(wb, 'B3'), bg(wb, 'B2')].map(Boolean), [true, true, false]);
+  wb = base(); await mustOk(wb, 'B2:C3 paint green'); ok(bg(wb, 'B2') && bg(wb, 'C3') && !bg(wb, 'D2') && !bg(wb, 'B4'));
+  wb = base(); await mustOk(wb, 'B:C color yellow'); ok(bg(wb, 'B2') && bg(wb, 'C7') && !bg(wb, 'B1') && !bg(wb, 'A2'));
+  wb = base(); await mustOk(wb, 'Ad color yellow if Adet > 20'); ok(bg(wb, 'A3') && !bg(wb, 'A2') && !bg(wb, 'B3'));
+  wb = base(); await mustOk(wb, 'color yellow F2:F4 if Adet > 20'); ok(bg(wb, 'F3') && bg(wb, 'F4') && !bg(wb, 'F2'));
+  wb = base(); await mustOk(wb, 'boya sarı Tarih, Ad'); ok(bg(wb, 'A2') && bg(wb, 'F2') && !bg(wb, 'B2'));
+  await mustOk(wb, 'color none F'); ok(!bg(wb, 'F2') && bg(wb, 'A2'));
+  for (const t of ['F color yellow', 'F2 color yellow', 'make yellow F4, F2', 'make F yellow', 'B2:C3 paint green', 'del K and L', 'del F2', 'clear Adet']) ok(XCMD.isCommand(t, wb), 'komut: ' + t);
+  // hücre kaynağı artık gönderilir (29.11): list F2 to K = F2'nin değeri K sütununa
+  const w2 = base(); await mustOk(w2, 'list F2 to K'); eq(val(w2, 'K2'), val(w2, 'F2'));
+  const e = await run(base(), 'list F2 to K append Sayfa2'); ok(!e.ok);
+});
+test('sütun / hücre silme: del K and L sütun kaldırır, del F2 boşaltır, clear, del Sütun if', async () => {
+  let wb = base(); await mustOk(wb, 'del E and F'); eq(grid(wb, 'Sayfa1')[0].filter(Boolean), ['Ad', 'Adet', 'Fiyat', 'Sonuç']);
+  wb = base(); await mustOk(wb, 'sil Durum'); eq(grid(wb, 'Sayfa1')[0][4], 'Tarih');
+  wb = base(); await mustOk(wb, 'del B2'); eq([val(wb, 'B2'), val(wb, 'B3')], [null, 30]);
+  wb = base(); await mustOk(wb, 'del B2:B3, A4'); eq([val(wb, 'B2'), val(wb, 'B3'), val(wb, 'A4'), val(wb, 'B4')], [null, null, null, 50]);
+  wb = base(); await mustOk(wb, 'clear Adet'); eq([val(wb, 'B1'), val(wb, 'B2'), val(wb, 'C2')], ['Adet', null, 5]);
+  wb = base(); await mustOk(wb, 'del Adet if Durum == "Bitti"'); eq([val(wb, 'B2'), val(wb, 'B3'), val(wb, 'B5')], [10, null, null]);
+  wb = base(); await mustOk(wb, 'del if Adet == 0'); eq(grid(wb, 'Sayfa1').map(r => r[0]).filter(Boolean).length, 6, 'eski satır silme aynı');
+  let r = await run(base(), 'clear if Adet > 2'); ok(!r.ok); has(r.error, 'sütun ya da hücre');
+  r = await run(base(), 'del'); ok(!r.ok);
+  wb = base(); await mustOk(wb, 'del Adet'); wb.undo(); eq(val(wb, 'B1'), 'Adet', 'Ctrl+Z geri alır');
+});
+
+// =================== del / move ===================
+test('del if D == 0 ve koşulsuz del reddedilir', async () => {
+  const wb = base(); await mustOk(wb, 'D()');
+  const r0 = await run(wb, 'del'); ok(!r0.ok); has(r0.error, 'koşul ya da satır aralığı gerekli');
+  const r1 = await run(wb, 'del all'); ok(!r1.ok);
+  await mustOk(wb, 'del if D == 0');
+  eq(grid(wb, 'Sayfa1').map(r => r[0]), ['Ad', 'Ali', 'Veli', 'Ayşe', 'Can', 'Ece']);
+  eq(fml(wb, 'D5'), 'B5+C5', 'formüller kaydı');
+  await mustOk(wb, 'del rows 2, 4');
+  eq(grid(wb, 'Sayfa1').map(r => r[0]), ['Ad', 'Veli', 'Can', 'Ece']);
+});
+test('del: çok sayıda dağınık satır (toplu silme yolu) + formül düzeltme', async () => {
+  const rows = [['N', 'Kare']]; for (let i = 1; i <= 200; i++) rows.push([i, '=A' + (i + 1) + '*A' + (i + 1)]);
+  const wb = mk({ S: rows }); wb.sheets[0].cells.set(XM.key(0, 3), { v: null, f: 'SUM(A2:A201)', s: null }); wb.recalc();
+  await mustOk(wb, 'del if N % 2 == 0');
+  eq(wb.dims(0).rows, 101); eq(val(wb, 'A3'), 3); eq(fml(wb, 'B3'), 'A3*A3'); eq(val(wb, 'B101'), 199 * 199);
+  eq(fml(wb, 'D1'), 'SUM(A2:A101)'); eq(val(wb, 'D1'), 10000);
+  ok(wb.undo()); eq(wb.dims(0).rows, 201); eq(fml(wb, 'D1'), 'SUM(A2:A201)');
+});
+test('move to Arsiv if Durum == "Bitti"', async () => {
+  const wb = base();
+  const r0 = await run(wb, 'move to Arsiv'); ok(!r0.ok);
+  await mustOk(wb, 'move to Arsiv if Durum == "Bitti"');
+  eq(grid(wb, 'Arsiv').map(r => r[0]), ['Ad', 'Veli', 'Fatma']);
+  eq(grid(wb, 'Sayfa1').map(r => r[0]), ['Ad', 'Ali', 'Ayşe', 'Can', 'Ece']);
+  await mustOk(wb, 'move to Arsiv if Ad == "Ece"');
+  eq(grid(wb, 'Arsiv').map(r => r[0]), ['Ad', 'Veli', 'Fatma', 'Ece']);
+});
+
+// =================== list ===================
+test('list rows 1: wot A if D > 50 · list C rows 1: wot A if D > 100 and Durum == "Aktif"', async () => {
+  const wb = base(); await mustOk(wb, 'D()');
+  let r = await mustOk(wb, 'list rows 1: wot A if D > 50');
+  eq(r.list.headers, ['Adet', 'Fiyat', 'Sonuç', 'Durum', 'Tarih']); eq(r.list.rowNumbers, [3, 4, 6]);
+  eq(r.list.rows[0], ['30', '40', '70', 'Bitti', '27.11.2026']);
+  r = await mustOk(wb, 'list C rows 1: wot A if D > 100 and Durum == "Aktif"');
+  eq(r.list.headers, ['Fiyat']); eq(r.list.rows, [['1']]); eq(r.list.rowNumbers, [6]);
+});
+
+// =================== özet ===================
+test('D() sum · D() avg · D() count; ikinci çalıştırma çoğaltmaz', async () => {
+  const wb = base();
+  await mustOk(wb, 'D() sum');
+  eq(fml(wb, 'D8'), 'SUM(D2:D7)'); eq(val(wb, 'D8'), 271); eq(val(wb, 'C8'), 'Toplam');
+  await mustOk(wb, 'D() sum');
+  eq(fml(wb, 'D9'), null, 'ikinci özet satırı yok'); eq(fml(wb, 'D8'), 'SUM(D2:D7)');
+  await mustOk(wb, 'D() avg');
+  eq(fml(wb, 'D9'), 'AVERAGE(D2:D7)'); eq(val(wb, 'C9'), 'Ortalama');
+  await mustOk(wb, 'D() count');
+  eq(fml(wb, 'D10'), 'COUNTA(D2:D7)'); eq(val(wb, 'D10'), 6);
+  await mustOk(wb, 'D() avg');
+  eq(fml(wb, 'D11'), null);
+  const r = await mustOk(wb, 'list rows 1:'); eq(r.list.rowNumbers.length, 6, 'özet satırları veri sayılmaz');
+  await mustOk(wb, 'append Sayfa2 choose all', { chooseTerm: 'kalem' });
+  eq(val(wb, 'A8'), 'Kalem'); eq(fml(wb, 'D9'), 'SUM(D2:D8)', 'özet aralığı genişledi');
+  await mustOk(wb, 'topla B, C');
+  eq(fml(wb, 'B9'), 'SUM(B2:B8)');
+});
+
+// =================== geri al ===================
+test('tek komut = tek geri-al adımı (zincir + yeni sayfa dahil)', async () => {
+  const wb = base(); const before = J(wb.toJSON()); const n = wb.undoS.length;
+  await mustOk(wb, 'D() -> color red if D > 60 -> new if Durum == "Aktif"');
+  eq(wb.undoS.length, n + 1);
+  ok(wb.undo()); eq(J(wb.toJSON()), before);
+  const r = await mustOk(wb, 'list rows 1:'); eq(wb.undoS.length, n, 'list geri-al yığınına girmez'); ok(r.list);
+});
+
+test('geri al: copy (var olan sayfa), duplicate, move, del; hata → açılan sayfa da geri alınır', async () => {
+  for (const c of ['copy all to Sayfa2', 'duplicate', 'move to Arsiv if Durum == "Bitti"', 'del rows 2:4', 'append Sayfa2 if Adet > 1']) {
+    const wb = base(); const before = J(wb.toJSON());
+    await mustOk(wb, c); ok(wb.undo(), c); eq(J(wb.toJSON()), before, 'geri al: ' + c);
+  }
+  const wb = base(); const before = J(wb.toJSON());
+  const r = await run(wb, 'new if Durum == "Aktif" -> to Yeni -> color red if Yok > 1');
+  ok(!r.ok); has(r.error, '3. adım'); eq(J(wb.toJSON()), before); eq(wb.sheets.length, 3); eq(wb.undoS.length, 0);
+});
+test('uç durumlar: kendine başvuran def, tarih sonucu, konuma göre eşleme, "Not" başlığı, sayı araması', async () => {
+  let wb = base(); wb.code = 'def Fiyat(Fiyat): return Fiyat * 2';
+  let r = await mustOk(wb, 'Fiyat()'); eq(r.steps[0].mode, 'value', 'döngüsel formül yazılmaz'); eq(val(wb, 'C3'), 80);
+  wb = base(); wb.code = 'def Vade(Tarih): return Tarih + 30';
+  r = await mustOk(wb, 'Vade()'); eq(fml(wb, 'G2'), 'F2+30'); eq(wb.display(0, 1, 6), '28.12.2026');
+  wb = base(); wb.sheets.push(new XM.Sheet('Konum')); const k = wb.sheets[3];
+  k.cells.set(XM.key(0, 0), { v: 'Kişi', f: null, s: null }); k.cells.set(XM.key(0, 1), { v: 'Sayı', f: null, s: null }); wb.recalc();
+  await mustOk(wb, 'to Konum only Ad, Adet if Adet > 40');
+  eq(grid(wb, 'Konum'), [['Kişi', 'Sayı'], ['Ayşe', '50'], ['Can', '100']]);
+  wb = mk({ S: [['Ad', 'Not', 'In'], ['a', 70, 1], ['b', 40, 2]] }, 'def Durum(Not): return "Geçti" if Not >= 50 else "Kaldı"');
+  r = await mustOk(wb, 'list if Not >= 50 and In == 1'); eq(r.list.rowNumbers, [2]);
+  await mustOk(wb, 'Durum()'); eq(val(wb, 'D2'), 'Geçti');
+  wb = base(); wb.code = 'def Not(Adet): return Adet * 10'; await mustOk(wb, 'Not()'); eq(val(wb, 'G1'), 'Not'); eq(val(wb, 'G2'), 100);
+  wb = base(); r = await mustOk(wb, 'choose Adet', { chooseTerm: '100' }); eq(r.list.rowNumbers, [6]);
+  r = await mustOk(wb, 'list choose Tarih', { chooseTerm: '2026-11-28' }); eq(r.list.rowNumbers, [2, 4, 6]);
+});
+
+// =================== move: konuma taşıma ===================
+const names = wb => grid(wb, 'Sayfa1').slice(1, 7).map(r => r[0]);
+test('move satır: to end · to N · blok · çoklu (sıra korunur) · first/last · rows biçimi', async () => {
+  const exp = {
+    'move 2 to end': ['Veli', 'Ayşe', 'Fatma', 'Can', 'Ece', 'Ali'],
+    'move 2 to 4': ['Veli', 'Ayşe', 'Ali', 'Fatma', 'Can', 'Ece'],
+    'move 5:7 to 2': ['Fatma', 'Can', 'Ece', 'Ali', 'Veli', 'Ayşe'],
+    'move rows 5:7 to 2': ['Fatma', 'Can', 'Ece', 'Ali', 'Veli', 'Ayşe'],
+    'move 2, 5, 7 to end': ['Veli', 'Ayşe', 'Can', 'Ali', 'Fatma', 'Ece'],
+    'move last 2 to start': ['Can', 'Ece', 'Ali', 'Veli', 'Ayşe', 'Fatma'],
+    'move first 2 to end': ['Ayşe', 'Fatma', 'Can', 'Ece', 'Ali', 'Veli'],
+    'move 6 to son': ['Ali', 'Veli', 'Ayşe', 'Fatma', 'Ece', 'Can'],
+    'move 7 to baş': ['Ece', 'Ali', 'Veli', 'Ayşe', 'Fatma', 'Can'],
+    'move 5 up': ['Ali', 'Veli', 'Fatma', 'Ayşe', 'Can', 'Ece'],
+    'move 5 up 2': ['Ali', 'Fatma', 'Veli', 'Ayşe', 'Can', 'Ece'],
+    'move 3 down': ['Ali', 'Ayşe', 'Veli', 'Fatma', 'Can', 'Ece'],
+    'move 3 aşağı 2': ['Ali', 'Ayşe', 'Fatma', 'Veli', 'Can', 'Ece'],
+    'move 2:3 yukarı': ['Ali', 'Veli', 'Ayşe', 'Fatma', 'Can', 'Ece'],
+    'move to end if Durum == "Bitti"': ['Ali', 'Ayşe', 'Can', 'Ece', 'Veli', 'Fatma'],
+    'move to start if Adet > 40': ['Ayşe', 'Can', 'Ali', 'Veli', 'Fatma', 'Ece'],
+    'move to 3 if Durum == "Ödendi"': ['Ali', 'Ece', 'Veli', 'Ayşe', 'Fatma', 'Can']
+  };
+  for (const c of Object.keys(exp)) { const wb = base(); const r = await mustOk(wb, c); eq(names(wb), exp[c], c); eq(r.steps[0].mode, 'position', c); }
+  let wb = base(); let r = await mustOk(wb, 'move 2, 5, 7 to end'); eq(r.steps[0].rows, [5, 6, 7]); eq(r.steps[0].kind, 'move');
+  wb = base(); r = await mustOk(wb, 'move 2 to 99'); eq(names(wb)[5], 'Ali'); has(r.messages.join(' '), 'tablonun dışında');
+  wb = base(); r = await mustOk(wb, 'move 7 to 1'); eq(names(wb)[0], 'Ece'); has(r.messages.join(' '), 'başlık');
+  wb = base(); r = await mustOk(wb, 'move 3 down 10'); eq(names(wb)[5], 'Veli'); has(r.messages.join(' '), 'en alta');
+  wb = base(); const before = J(wb.toJSON()); r = await mustOk(wb, 'move 1 to end'); eq(J(wb.toJSON()), before, 'başlık taşınmaz'); has(r.messages.join(' '), 'başlık satırıdır');
+  r = await run(wb, 'move to end'); ok(!r.ok); has(r.error, 'hangi satırlar');
+});
+test('move satır → sayfa: move 2 to Arsiv · move 5:7 to Arsiv · tırnaklı sayı adlı sayfa · eski biçim aynı', async () => {
+  let wb = base(); let r = await mustOk(wb, 'move 2 to Arsiv'); eq(r.steps[0].mode, 'sheet');
+  eq(grid(wb, 'Arsiv').map(x => x[0]), ['Ad', 'Ali']); eq(names(wb).length, 5); eq(grid(wb, 'Sayfa1').length, 6);
+  wb = base(); await mustOk(wb, 'move 5:7 to Arsiv'); eq(grid(wb, 'Arsiv').map(x => x[0]), ['Ad', 'Fatma', 'Can', 'Ece']);
+  wb = base(); await mustOk(wb, 'move 3 to "2026"'); eq(grid(wb, '2026').map(x => x[0]), ['Ad', 'Veli']);
+  wb = base(); await mustOk(wb, 'move to Arsiv if Durum == "Bitti"'); eq(grid(wb, 'Arsiv').map(x => x[0]), ['Ad', 'Veli', 'Fatma']);
+});
+test('move satır: formüller kes-yapıştır gibi izler; özet satırı yerinde; stil, yükseklik, birleşim; geri al', async () => {
+  const wb = base(); await mustOk(wb, 'D()'); await mustOk(wb, 'D() sum');
+  const s1 = wb.sheets[0];
+  s1.cells.set(XM.key(1, 7), { v: null, f: 'D6*2', s: null }); // H2 = D6*2 (Can: 100+1)
+  s1.rowH[5] = 40; s1.cells.get(XM.key(5, 0)).s = { bg: '#ff0000' };
+  s1.merges.push({ r1: 1, c1: 8, r2: 1, c2: 9 });
+  wb.sheets[1].cells.set(XM.key(6, 0), { v: null, f: 'Sayfa1!D6', s: null }); wb.recalc();
+  const before = J(wb.toJSON()); const nU = wb.undoS.length;
+  const r = await mustOk(wb, 'move 6 to end');
+  eq(r.steps[0].rows, [7]); eq(names(wb)[5], 'Can');
+  eq(fml(wb, 'D7'), 'B7+C7', 'taşınan satırın kendi formülü'); eq(val(wb, 'D7'), 101);
+  eq(fml(wb, 'H2'), 'D7*2'); eq(val(wb, 'H2'), 202);
+  eq(fml(wb, 'A7', 'Sayfa2'), 'Sayfa1!D7');
+  eq(fml(wb, 'D8'), 'SUM(D2:D7)', 'özet aralığı kapsamını korur'); eq(val(wb, 'D8'), 271); eq(val(wb, 'C8'), 'Toplam');
+  eq(s1.rowH[6], 40); eq(bg(wb, 'A7'), '#ff0000'); eq(s1.merges.find(m => m.c1 === 8).r1, 1, 'dokunulmayan birleşim yerinde');
+  eq(wb.undoS.length, nU + 1); ok(wb.undo()); eq(J(wb.toJSON()), before, 'tek geri al');
+  await mustOk(wb, 'move 2 to end'); eq(fml(wb, 'D8'), 'SUM(D2:D7)', 'end = özet satırının üstü'); eq(names(wb)[5], 'Ali');
+  const w2 = base(); w2.sheets[0].merges.push({ r1: 2, c1: 0, r2: 3, c2: 0 }); w2.recalc(); const b2 = J(w2.toJSON());
+  const r2 = await run(w2, 'move 3 to end'); ok(!r2.ok); has(r2.error, 'Birleştirilmiş'); eq(J(w2.toJSON()), b2);
+  const w3 = base(); w3.sheets[0].merges.push({ r1: 1, c1: 0, r2: 1, c2: 1 }); w3.recalc();
+  await mustOk(w3, 'move 2 to end'); eq(w3.sheets[0].merges[0].r1, 6, 'tek satırlık birleşim satırla gider');
+});
+test('move: zincir yeni satırlarda sürer; sıradan bağımsız', async () => {
+  const wb = base(); await mustOk(wb, 'move 2 to end -> color yellow');
+  ok(bg(wb, 'A7') && !bg(wb, 'A2'), 'taşınan satır (artık 7) boyandı');
+  const forms = [['move 2 to end', 'to end move 2', 'TO END MOVE 2', 'Move 2 To End'], ['move to end if Durum == "Bitti"', 'if Durum == "Bitti" move to end', 'to end if Durum == "Bitti" move']];
+  for (const group of forms) { let ref = null; for (const f of group) { const w = base(); await mustOk(w, f); const sn = J(w.toJSON()); if (ref == null) ref = sn; else eq(sn, ref, f); } }
+});
+test('move sütun: harf, başlık, end/start, sıra no, hedef sütun, left/right; formül izler', async () => {
+  const H = wb => grid(wb, 'Sayfa1')[0];
+  const exp = {
+    'move A to C': ['Adet', 'Fiyat', 'Ad', 'Sonuç', 'Durum', 'Tarih'],
+    'move Fiyat to end': ['Ad', 'Adet', 'Sonuç', 'Durum', 'Tarih', 'Fiyat'],
+    'move Tarih to start': ['Tarih', 'Ad', 'Adet', 'Fiyat', 'Sonuç', 'Durum'],
+    'move F to start': ['Tarih', 'Ad', 'Adet', 'Fiyat', 'Sonuç', 'Durum'],
+    'move B, C to end': ['Ad', 'Sonuç', 'Durum', 'Tarih', 'Adet', 'Fiyat'],
+    'move Durum to 2': ['Ad', 'Durum', 'Adet', 'Fiyat', 'Sonuç', 'Tarih'],
+    'move A to 3': ['Adet', 'Fiyat', 'Ad', 'Sonuç', 'Durum', 'Tarih'],
+    'move Fiyat left': ['Ad', 'Fiyat', 'Adet', 'Sonuç', 'Durum', 'Tarih'],
+    'move Ad sağ 2': ['Adet', 'Fiyat', 'Ad', 'Sonuç', 'Durum', 'Tarih'],
+    'to end move Fiyat': ['Ad', 'Adet', 'Sonuç', 'Durum', 'Tarih', 'Fiyat']
+  };
+  for (const c of Object.keys(exp)) { const wb = base(); const r = await mustOk(wb, c); eq(H(wb), exp[c], c); eq(r.steps[0].mode, 'column'); }
+  const wb = base(); await mustOk(wb, 'D()'); const b = J(wb.toJSON());
+  await mustOk(wb, 'move Adet to end');
+  eq(fml(wb, 'C2'), 'F2+B2'); eq(val(wb, 'C2'), 15); eq(grid(wb, 'Sayfa1')[1], ['Ali', '5', '15', 'Aktif', '28.11.2026', '10']);
+  ok(wb.undo()); eq(J(wb.toJSON()), b);
+  const r = await run(wb, 'move A to Yok'); ok(!r.ok); has(r.error, 'sütunu bulunamadı');
+  const r2 = await run(wb, 'move Fiyat up'); ok(!r2.ok);
+});
+test('move: isCommand ve vurgulama', () => {
+  const wb = base();
+  for (const t of ['move 2 to end', 'move 5:7 to 2', 'move 5 up', 'move 5 down 2', 'move Fiyat to end', 'to end move 2', 'move to end if Durum == "Bitti"', 'move A to C', 'move 2 to Arsiv', 'move last 3 to start']) ok(XCMD.isCommand(t, wb), 'komut: ' + t);
+  for (const t of ['move', 'Move it', 'Move on', 'move up', 'Move fast to win', 'Move to Paris', 'move it to the left']) ok(!XCMD.isCommand(t, wb), 'komut değil: ' + t);
+  const sp = XCMD.parse('move 5:7 to end').steps[0].spans.map(x => x.type);
+  eq(sp, ['kw', 'num', 'kw', 'kw']);
+  eq(XCMD.parse('move Fiyat left').steps[0].spans.map(x => x.type), ['kw', 'col', 'kw']);
+  eq(XCMD.parse('move 2 to Arsiv').steps[0].spans.map(x => x.type), ['kw', 'num', 'kw', 'sheet']);
+});
+
+// =================== fonksiyon yazma sırası ===================
+test('sıra 1: Ad() bloğunun komuttaki yeri sonucu değiştirmez', async () => {
+  const pairs = [['D() color red if D > 100', 'color red D() if D > 100', 'if D > 100 color red D()'], ['new D() all wot A', 'all wot A D() new']];
+  for (const g of pairs) { let ref = null; for (const f of g) { const w = base(); await mustOk(w, f); const sn = J(w.toJSON()); if (ref == null) ref = sn; else eq(sn, ref, f); } }
+});
+test('sıra 2: def, kendisinden sonra tanımlanan def\'i çağırabilir (defToFormula dahil)', async () => {
+  const code = 'def Genel(Adet, Fiyat): return Ara(Adet, Fiyat) * 1.2\ndef Ara(a, b): return a * b';
+  eq(XCMD.parseDefs(code).errors, []);
+  const wb = mk({ S: [['Adet', 'Fiyat'], [2, 10], [3, 5]] }, code);
+  eq(XCMD.defToFormula('Genel', { wb, si: 0 }), '(A2*B2)*1.2');
+  await mustOk(wb, 'Genel()'); eq(val(wb, 'C2'), 24); eq(fml(wb, 'C3'), '(A3*B3)*1.2');
+});
+test('sıra 3: bir adımda birden çok fonksiyon bağımlılık sırasıyla; döngü reddedilir; runDef boş girdiyi önce üretir', async () => {
+  const code = 'def KDV(Tutar): return Tutar * 0.2\ndef Tutar(Adet, Fiyat): return Adet * Fiyat';
+  const mkT = () => mk({ S: [['Adet', 'Fiyat', 'Tutar', 'KDV'], [2, 10, null, null], [3, 5, null, null]] }, code);
+  const a = mkT(), b = mkT();
+  const ra = await mustOk(a, 'KDV() Tutar()'); await mustOk(b, 'Tutar() KDV()');
+  eq(J(a.toJSON()), J(b.toJSON())); eq(val(a, 'D2'), 4); eq(fml(a, 'D2'), 'C2*0.2');
+  has(ra.messages.join(' '), 'bağımlılık sırasıyla');
+  const c = mkT(); const rc = await XCMD.runDef(c, 'KDV'); ok(rc.ok, rc.error);
+  eq(val(c, 'C3'), 15); eq(val(c, 'D3'), 3); has(rc.messages.join(' '), 'önce Tutar()');
+  const cyc = mk({ S: [['Alfa', 'Beta'], [1, 2]] }, 'def Alfa(Beta): return Beta + 1\ndef Beta(Alfa): return Alfa + 1');
+  const bc = J(cyc.toJSON()); const r = await run(cyc, 'Alfa() Beta()'); ok(!r.ok); has(r.error, 'döngü'); eq(J(cyc.toJSON()), bc);
+  const r2 = await XCMD.runDef(cyc, 'Alfa'); ok(r2.ok, r2.error); eq(val(cyc, 'A2'), 3);
+});
+
+// =================== hatalar ===================
+test('hatalar: yakın ad önerisi, bilinmeyen fonksiyon/sayfa, hata durumunda hiçbir şey yazılmaz', async () => {
+  const wb = base(); const before = J(wb.toJSON());
+  let r = await run(wb, 'list if Fiyaat > 5'); ok(!r.ok); has(r.error, '`Fiyaat` bulunamadı; `Fiyat` mı?');
+  r = await run(wb, 'Toplamm()'); ok(!r.ok); has(r.error, '`Toplam` mı?');
+  r = await run(wb, 'append Sayfa3 choose A', { chooseTerm: 'x' }); ok(!r.ok); has(r.error, '«Sayfa3» sayfası yok; `Sayfa');
+  r = await run(wb, 'new only Ad, Fiyaat'); ok(!r.ok); has(r.error, '`only`');
+  r = await run(wb, 'D() -> color red if Yok > 1'); ok(!r.ok); has(r.error, '2. adım');
+  eq(J(wb.toJSON()), before, 'hatalı zincirin ilk adımı da geri alındı');
+  r = await run(wb, 'list if Adet >'); ok(!r.ok); has(r.error, 'if');
+  r = await run(wb, 'colr red if Adet > 1'); ok(!r.ok); has(r.error, '`color` mı?');
+  r = await run(wb, 'to Mart Satış D()'); ok(!r.ok); has(r.error, 'tırnak');
+  r = await run(wb, 'choose A', {}); ok(!r.ok); has(r.error, 'arama değeri');
+  r = await run(wb, ''); ok(!r.ok);
+  eq(J(wb.toJSON()), before);
+});
+
+// =================== isCommand ===================
+test('isCommand: doğru pozitif / yanlış pozitif tablosu', () => {
+  const wb = base();
+  const yes = ['new D()', 'D()', 'list rows 1:', 'del if D == 0', 'copy all to Yedek', 'append Sayfa2 choose A', 'move to Arsiv if Durum == "Bitti"', 'color red if D > 100',
+    'D() sum', 'rows 5:15', 'if Adet > 5', 'new all', 'choose all', 'list C rows 1: wot A if D > 100', 'duplicate to Yedek', 'D() color green',
+    'append Sayfa2 choose all -> D() -> color red if D > 500', 'sum Adet', 'list Ad, Fiyat', 'new D() wot A, B', 'to Sayfa2 if Adet > 3'];
+  const no = ['Ahmet', '12,5', 'all', 'new', 'list', 'sum', '=SUM(A1:A3)', 'SUM(A1:A3)', 'TOPLA(A1)', 'Ahmet Yılmaz', 'to do', 'to be or not to be', 'if only',
+    'new york', 'del Piero', 'move on', 'Count me in', 'Sum of money', 'color red', 'Renk mavi', 'list of names', 'Sil', 'Seç', '2026-11-28', '28.11.2026',
+    '%20', 'Ödendi', 'Toplam: 500', 'Bitti.', 'Kalem (mavi)', 'def D(B): return B', '', '   ', "'new D()", '1.250,50 ₺', 'Ahmet()', 'yeni ürün', 'ara toplam', 'Copy'];
+  for (const t of yes) ok(XCMD.isCommand(t, wb), 'komut sayılmalı: ' + t);
+  for (const t of no) ok(!XCMD.isCommand(t, wb), 'komut SAYILMAMALI: ' + t);
+  ok(XCMD.isCommand('Tutar()'), 'def bilgisi yoksa boş parantezli çağrı komut');
+  ok(!XCMD.isCommand('VLOOKUP(A1)'), 'Excel fonksiyonu komut değil');
+});
+
+// =================== defToFormula eşdeğerliği ===================
+test('defToFormula: çeviri biçimleri', () => {
+  const wb = base();
+  const f = src => XCMD.defToFormula(src, { wb, si: 0 });
+  eq(f('def X(B, C): return B ** 2 // C % 3'), 'MOD(FLOOR((B2^2)/C2,1),3)');
+  eq(f('def X(B): return round(B / 3, 2)'), 'ROUND(B2/3,2)');
+  eq(f('def X(Ad): return Ad.upper() + "!"'), 'UPPER(A2)&"!"');
+  eq(f('def X(Tarih): return "Evet" if Tarih == "2026-11-28" else "Hayır"'), 'IF(INT(F2)=DATE(2026,11,28),"Evet","Hayır")');
+  eq(f('def X(Adet, Durum):\n    if Adet > 50 and Durum == "Aktif":\n        return "A"\n    elif not Adet > 5:\n        return "C"\n    return "B"'), 'IF(AND(B2>50,E2="Aktif"),"A",IF(NOT(B2>5),"C","B"))');
+  eq(f('def X(Ad): return Ad.strip().lower()'), 'LOWER(TRIM(A2))');
+  eq(f('def X(B, C):\n    t = B * C\n    return t + abs(B - C)'), '(B2*C2)+ABS(B2-C2)');
+  eq(f('def X(Durum): return Durum in ["Aktif", "Bitti"]'), 'OR(E2="Aktif",E2="Bitti")');
+  eq(f('def X(Ad): return len(Ad)'), 'LEN(A2)');
+  eq(f('def X(Tarih): return year(Tarih) * 100 + month(Tarih)'), '(YEAR(F2)*100)+MONTH(F2)');
+  eq(XCMD.defToFormula('UygunMu', { wb, si: 0, row: 4 }), 'IF(AND(E5="Aktif",B5>5),TRUE,FALSE)', 'satıra göreli');
+  eq(f('def X(Ad): return Ad.lstrip()'), null, 'çevrilemeyen yöntem');
+  eq(f('def X(B):\n    if B > 5:\n        y = 1\n    return y'), null, 'karmaşık yerel durum');
+  eq(f('def X(Ad): return Bilinmeyen(Ad)'), null);
+  eq(XCMD.defToFormula('def X(B, C): return B + C'), 'B2+C2', 'wb olmadan harflerle');
+});
+test('defToFormula eşdeğerliği: formül sonucu = yorumlayıcı sonucu (her satırda)', async () => {
+  const defs = [
+    'def X(B, C): return B + C * 2 - 1',
+    'def X(B, C): return B / (C + 1)',
+    'def X(B, C): return B ** 2 // (C + 1) % 7',
+    'def X(B): return round(B / 7, 2)',
+    'def X(Ad, Durum): return Ad + " " + Durum',
+    'def X(Ad): return Ad.upper()',
+    'def X(Durum): return Durum == "aktif"',
+    'def X(Tarih): return Tarih == "2026-11-28"',
+    'def X(Tarih): return "Eski" if Tarih < "27.11.2026" else "Yeni"',
+    'def X(Adet, Durum):\n    if Adet >= 50:\n        return "Çok"\n    elif Durum == "Aktif" or Adet == 0:\n        return "Orta"\n    else:\n        return "Az"',
+    'def X(B, C): return max(B, C) - min(B, C) + abs(B - 60)',
+    'def X(Adet, Fiyat):\n    t = Adet * Fiyat\n    k = t * 0.2\n    return t + k',
+    'def X(Durum): return Durum in ["Bitti", "Ödendi"]',
+    'def X(Ad): return len(Ad) > 3 and not Ad.startswith("a")',
+    'def X(Tarih): return day(Tarih) + month(Tarih) * 100',
+    'def X(B): return int(B / 3)',
+    'def X(Ad): return Ad.replace("a", "@")',
+    'def X(B, C): return Y(B) * C\ndef Y(n): return n + 1'
+  ];
+  for (const src of defs) {
+    const wb = base(); wb.code = src.replace('def X(', 'def Fx(') + '\ndef Wx(Ad): return Fx() if "a".lstrip() == "a" else 0';
+    const fx = XCMD.defToFormula('Fx', { wb, si: 0 });
+    ok(fx, 'çevrilmeli: ' + src);
+    const r1 = await mustOk(wb, 'Wx()'); eq(r1.steps[0].mode, 'value', 'Wx yorumlayıcı ile');
+    const r2 = await mustOk(wb, 'Fx()'); eq(r2.steps[0].mode, 'formula', 'X formül olarak yazılmalı: ' + src);
+    for (let r = 1; r <= 6; r++) {
+      const fr = XCMD.defToFormula('Fx', { wb, si: 0, row: r });
+      ok(fr === XF.shiftFormula(fx, r - 1, 0), 'satıra göreli: ' + fr);
+      const fv = XF.evaluate(XF.parse(fr), { model: wb, si: 0, r, c: 20 }); eq(wb.cell(0, r, 7).f, fr);
+      const iv = wb.value(0, r, 6);
+      const norm = v => v === '' ? null : typeof v === 'number' ? +v.toPrecision(12) : XF.isErr(v) ? 'ERR' : (typeof v === 'string' && v[0] === '#') ? 'ERR' : v;
+      eq(norm(fv), norm(iv), `${src} — satır ${r + 1}`);
+    }
+  }
+});
+test('formül sonucu yorumlayıcıdan farklıysa değer yazımına düşer', async () => {
+  const wb = mk({ S: [['A', 'B'], ['  x ', null], ['Y', null]] }, 'def B(A): return A.strip() == "x"');
+  const r = await mustOk(wb, 'B()');
+  eq(val(wb, 'B2'), true); eq(val(wb, 'B3'), false);
+  const wb2 = mk({ S: [['A', 'B', 'C'], [null, null, 1], [2, null, 1]] }, 'def B(A): return A');
+  const r2 = await mustOk(wb2, 'B()'); eq(r2.steps[0].mode, 'value'); eq(val(wb2, 'B2'), null);
+});
+
+// =================== fromSelection ===================
+test('fromSelection: tam sütunlar → def, tek hücreler → sıkıştırılmış klasik formül', () => {
+  const wb = base();
+  const R = XF.MAXR - 1;
+  let s = XCMD.fromSelection(wb, 0, [{ r1: 0, c1: 1, r2: R, c2: 1 }, { r1: 0, c1: 2, r2: R, c2: 2 }], 'sum');
+  eq(s.def, 'def Toplam(Adet, Fiyat): return Adet + Fiyat'); eq(s.target.col, 'G'); eq(s.command, 'Toplam()');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 1, c1: 1, r2: 6, c2: 2 }], 'product'); eq(s.def, 'def Çarpım(Adet, Fiyat): return Adet * Fiyat');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 1, c1: 1, r2: 1, c2: 1 }, { r1: 4, c1: 2, r2: 4, c2: 2 }, { r1: 6, c1: 3, r2: 6, c2: 3 }], 'sum');
+  eq(s.formula, 'SUM(B2,C5,D7)');
+  s = XCMD.fromSelection(wb, 0, [2, 3, 4, 5].map(r => ({ r1: r, c1: 1, r2: r, c2: 1 })).concat([{ r1: 1, c1: 2, r2: 1, c2: 2 }]), 'avg');
+  eq(s.formula, 'AVERAGE(B3:B6,C2)');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 1, c1: 1, r2: 3, c2: 1 }], 'max'); eq(s.formula, 'MAX(B2:B4)'); eq(s.target.addr, 'B8');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 1, c1: 0, r2: 1, c2: 0 }, { r1: 1, c1: 4, r2: 1, c2: 4 }], 'concat'); eq(s.formula, 'TEXTJOIN(" ",TRUE,A2,E2)'); eq(s.target.addr, 'G2');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 0, c1: 0, r2: R, c2: 0 }, { r1: 0, c1: 3, r2: R, c2: 3 }], 'new'); eq(s.command, 'new all only Ad, Sonuç');
+  const op = XCMD.options(wb, 0, [{ r1: 1, c1: 1, r2: 3, c2: 1 }]);
+  ok(op.length >= 7); has(op.find(o => o.kind === 'sum').preview, '90');
+  ok(XCMD.isCommand(XCMD.fromSelection(wb, 0, [{ r1: 2, c1: 0, r2: 3, c2: 1 }], 'new').command, wb));
+});
+
+test('metin + sayı: birleştirme ("Adet: " + Adet), iki sayı toplam, iki metin birleşik; formül eşdeğer', async () => {
+  const wb = mk({ S: [['Ad', 'Adet', 'Fiyat', 'Kod', 'Tarih'], ['Ali', 5, 2.5, '12', D('2026-11-28')], ['Can', null, 4, '7', D('2026-01-05')], ['Ece', 3, null, 'x', null]] },
+    'def Etiket(Adet): return "Adet: " + Adet\ndef Toplam(Adet, Fiyat): return Adet + Fiyat\ndef Ikili(Ad, Kod): return Ad + Kod\ndef Bir(Adet, Fiyat): return str(Adet) + " " + str(Fiyat)\ndef Gun(Tarih): return datestr(Tarih) + " / " + Ad\ndef Sayisal(Kod, Adet): return Kod + Adet');
+  let r = await mustOk(wb, 'Etiket()'); eq(r.steps[0].mode, 'formula'); eq([val(wb, 'F2'), val(wb, 'F3'), val(wb, 'F4')], ['Adet: 5', 'Adet: ', 'Adet: 3']);
+  r = await mustOk(wb, 'Toplam()'); eq(r.steps[0].mode, 'formula'); eq([val(wb, 'G2'), val(wb, 'G3'), val(wb, 'G4')], [7.5, 4, 3]);
+  await mustOk(wb, 'Ikili()'); eq(val(wb, 'H2'), 'Ali12');
+  r = await mustOk(wb, 'Bir()'); eq(r.steps[0].mode, 'formula'); eq([val(wb, 'I2'), val(wb, 'I3')], ['5 2,5', ' 4']);
+  r = await mustOk(wb, 'Gun()'); eq(r.steps[0].mode, 'formula'); eq([val(wb, 'J2'), val(wb, 'J3'), val(wb, 'J4')], ['28.11.2026 / Ali', '05.01.2026 / Can', ' / Ece']);
+  r = await mustOk(wb, 'Sayisal()'); eq([val(wb, 'K2'), val(wb, 'K4')], [17, 'x3'], 'sayı görünümlü metin + sayı = toplam');
+  for (let c = 5; c <= 10; c++) for (let rr = 1; rr <= 3; rr++) ok(!XF.isErr(wb.value(0, rr, c)), XF.addr(rr, c) + ' hata');
+});
+test('options(): bütün türler; sayı, metin, tarih, karışık, boş sütun; tam sütun ve tek hücre seçimi — hiç hata yok', async () => {
+  const mkS = () => mk({ Sayfa1: [['Ad', 'Adet', 'Tarih', 'Karışık', 'Boş', 'Fiyat'],
+    ['Ali', 5, D('2026-11-28'), 5, null, 2.5], ['Veli', null, D('2026-11-20'), 'x', null, 4], ['Ece', 3, null, null, null, 10], ['Can', 0, D('2026-01-01'), 7, null, 1]] });
+  const R = XF.MAXR - 1, full = c => ({ r1: 0, c1: c, r2: R, c2: c }), one = (r, c) => ({ r1: r, c1: c, r2: r, c2: c });
+  const sels = [[full(0)], [full(1)], [full(2)], [full(3)], [full(4)], [full(1), full(5)], [full(0), full(1)], [full(1), full(2)], [full(0), full(2), full(3)], [0, 1, 2, 3, 4, 5].map(full),
+    [one(1, 0)], [one(1, 1), one(3, 5)], [one(1, 0), one(2, 1)], [one(1, 2), one(4, 2)], [one(2, 3), one(1, 3)], [one(1, 4)], [{ r1: 1, c1: 0, r2: 4, c2: 5 }], [{ r1: 1, c1: 1, r2: 4, c2: 1 }]];
+  const isBad = v => XF.isErr(v) || (typeof v === 'string' && /^#(VALUE!|NAME\?|DIV\/0!|REF!|N\/A|NUM!|DÖNGÜ!)/.test(v));
+  let checked = 0;
+  for (const sel of sels) {
+    const kinds = XCMD.options(mkS(), 0, sel);
+    ok(kinds.some(k => k.kind === 'def') && kinds.some(k => k.kind === 'concat') && kinds.some(k => k.kind === 'count'), 'temel türler var');
+    for (const o of kinds) {
+      const s = o.suggestion, tag = `${o.kind} ${J(sel)}`;
+      ok(!/#(VALUE|NAME|DIV|REF|N\/A|NUM)/.test(o.preview), 'önizleme hatalı: ' + tag + ' → ' + o.preview);
+      const wb = mkS();
+      if (s.formula) { const v = XF.evaluate(XF.parse(s.formula), { model: wb, si: 0, r: s.target.r, c: s.target.c }); ok(!isBad(XF.isRng(v) ? v.get(0, 0) : v), tag + ' = ' + s.formula + ' → ' + String(v)); }
+      else if (s.def) {
+        wb.code = s.def; const r = await run(wb, s.command); ok(r.ok, tag + ': ' + r.error);
+        for (const row of XCMD.table(wb, 0).rows) ok(!isBad(wb.value(0, row, s.target.c)), `${tag}: ${s.def} → satır ${row + 1}: ${wb.value(0, row, s.target.c)}`);
+      } else { const r = await run(wb, s.command); ok(r.ok, tag + ': ' + r.error); const ti = wb.sheetIndex(r.newSheet); wb.forEachFormula(() => { }); for (const [, c] of wb.sheets[ti].cells) ok(!isBad(c.v), tag); }
+      checked++;
+    }
+  }
+  ok(checked > 100, 'denenen öneri sayısı ' + checked);
+  // metin sütunu sayısal özete girmez; yalnız metin seçiliyse sayısal öneri yok
+  const w = mkS();
+  eq(XCMD.fromSelection(w, 0, [full(0), full(1)], 'sum').def, 'def Toplam(Adet): return Adet');
+  eq(XCMD.fromSelection(w, 0, [full(0)], 'sum'), null);
+  eq(XCMD.fromSelection(w, 0, [full(1), full(2)], 'concat').def, 'def Birleşik(Adet, Tarih): return str(Adet) + " " + datestr(Tarih)');
+  eq(XCMD.fromSelection(w, 0, [full(1), full(3)], 'avg').def, 'def Ortalama(Adet, Karışık): return avg(Adet, Karışık)');
+  eq(XCMD.fromSelection(w, 0, [one(1, 0), one(1, 1), one(3, 1)], 'sum').formula, 'SUM(B2,B4)');
+});
+
+// =================== örnek kitap, kartlar, kalıcılık ===================
+test('sample(): TR/EN formüller hatasız; def\'ler örnek tabloda çalışır', async () => {
+  const wb = XCMD.sample();
+  eq(wb.sheets.map(s => s.name), ['Sayfa1', 'Sayfa2', 'Arsiv']);
+  const T = XCMD.table(wb, 0); eq(T.rows.length, 14); eq(T.cols.map(c => c.header), ['Ürün', 'Müşteri', 'Tarih', 'Adet', 'Fiyat', 'Tutar', 'KDV', 'Net', 'Durum']);
+  let n = 0;
+  wb.forEachFormula((s, r, c) => { const v = wb.value(s, r, c); n++; ok(!XF.isErr(v), `${wb.sheets[s].name}!${XF.addr(r, c)} = ${v && v.code} (${wb.cell(s, r, c).f})`); });
+  ok(n >= 25, 'formül sayısı ' + n);
+  eq(val(wb, 'N2'), val(wb, 'N3')); eq(val(wb, 'N8'), 'Kırtasiye'); eq(val(wb, 'N9'), 'Kırtasiye'); eq(val(wb, 'N12'), 3); eq(val(wb, 'N13'), 'Klavye');
+  ok(Object.values(XCMD.parseDefs(wb.code).defs).length === 4 && XCMD.parseDefs(wb.code).errors.length === 0);
+  const tarih28 = []; for (const r of T.rows) if (wb.display(0, r, 2) === '28.11.2026') tarih28.push(r); ok(tarih28.length >= 2);
+  await mustOk(wb, 'KDV()'); eq(fml(wb, 'G2'), 'F2*0.2'); eq(val(wb, 'G2'), 300);
+  await mustOk(wb, 'H()'); eq(fml(wb, 'H2'), '(D2*E2)*0.9');
+  const r = await mustOk(wb, 'list if UygunMu()'); eq(r.list.rowNumbers, [2, 6, 9]);
+  for (const k of XCMD.CARDS.filter(c => c.kind === 'command')) ok(XCMD.parse(k.template).errors.length === 0, 'kart sözdizimi: ' + k.template);
+});
+test('CARDS: kategoriler eksiksiz, TR adlar XF.FN\'den, örnekler örnek kitapta çalışır', async () => {
+  const cats = new Set(XCMD.CARDS.map(c => c.cat));
+  for (const c of ['Klasik formüller', 'Fonksiyon (def)', 'Aktarma', 'Satır seçimi', 'Arama', 'Koşul ve işlem', 'Özet', 'Zincir']) ok(cats.has(c), 'kategori: ' + c);
+  const titles = XCMD.CARDS.map(c => c.title).join(' | ');
+  for (const t of ['TOPLA / SUM', 'ORTALAMA / AVERAGE', 'EĞER / IF', 'DÜŞEYARA / VLOOKUP', 'EĞERSAY / COUNTIF', 'ETOPLA / SUMIF', 'MAK / MAX', 'MİN / MIN', 'YUVARLA / ROUND', 'BİRLEŞTİR', 'BUGÜN / TODAY', 'EĞERHATA / IFERROR', 'ÇAPRAZARA / XLOOKUP', 'İNDİS+KAÇINCI']) has(titles, t);
+  for (const c of XCMD.CARDS) ok(c.id && c.title && c.desc && c.example && c.template && ['formula', 'command', 'def', 'word'].includes(c.kind), 'kart alanları: ' + c.id);
+  const wb = XCMD.sample();
+  for (const c of XCMD.CARDS.filter(c => c.kind === 'formula')) { const v = XF.evaluate(XF.parse(XF.toStore(c.template.slice(1))), { model: wb, si: 0, r: 20, c: 20 }); ok(!(XF.isErr(v) && v.code === '#NAME?'), c.id + ' #NAME?'); }
+  for (const c of XCMD.CARDS.filter(c => c.kind === 'def')) eq(XCMD.parseDefs(wb.code + '\n' + c.template).errors.filter(e => !/iki kez/.test(e.msg)), [], c.id);
+  wb.code += '\n' + XCMD.CARDS.filter(c => c.kind === 'def' && !/def (Tutar|KDV|UygunMu|H)\(/.test(c.template)).map(c => c.template).join('\n') + '\ndef Buyuk(x): return x.upper()\n';
+  for (const c of XCMD.CARDS.filter(c => c.kind === 'command')) {
+    const w2 = XCMD.sample(); w2.code = wb.code; w2.sheets.push(new XM.Sheet('Rapor'));
+    const r = await run(w2, c.template, { chooseTerm: 'Kalem', pick: async () => [1, 2], pickImage: async () => [{ data: 'data:image/png;base64,iVBORw0KGgo=', ext: 'png', w: 4, h: 4 }], confirm: async () => true });
+    ok(r.ok, `kart çalışmalı: ${c.template} → ${r.error}`);
+  }
+});
+test('toJSON / fromJSON: code korunur; eski JSON\'da code yoksa ""', () => {
+  const wb = XCMD.sample(); const o = JSON.parse(JSON.stringify(wb.toJSON()));
+  const w2 = XM.Workbook.fromJSON(o); eq(w2.code, wb.code);
+  delete o.code; eq(XM.Workbook.fromJSON(o).code, '');
+  eq(new XM.Workbook().code, '');
+});
+
+// =================== kullanıcı isteğindeki örnek komutlar (birebir) ===================
+test('istek örnekleri birebir', async () => {
+  const cases = [
+    ['D()', {}], ['Toplam()', {}],
+    ['new D()', {}], ['new D() all', {}], ['new D() wot A, B', {}], ['new D() only A, D', {}],
+    ['to SayfaAdi D()', {}], ['copy all to SayfaAdi', {}],
+    ['D() color red if D > 100', {}], ['del if D == 0', {}], ['move to Arsiv if Durum == "Bitti"', {}],
+    ['list rows 1: wot A if D > 50', {}], ['list C rows 1: wot A if D > 100 and Durum == "Aktif"', {}],
+    ['D() sum', {}], ['D() avg', {}], ['D() count', {}],
+    ['new D() rows 2: wot A, B if D > 50 and Tarih == "2026-11-28" color green', {}],
+    ['append Sayfa2 choose A', { chooseTerm: 'Kalem' }], ['append Sayfa2 choose all', { chooseTerm: 'Elektronik' }],
+    ['append Sayfa2 choose all -> D() -> color red if D > 500', { chooseTerm: 'Elektronik' }]
+  ];
+  for (const [c, o] of cases) { const wb = base(); const r = await run(wb, c, o); ok(r.ok, c + ' → ' + r.error); }
+  for (const c of ['F() choose A and B', 'F() choose all', 'F() choose all if UygunMu()']) { const wb = chooseFixture(); const r = await run(wb, c, { chooseTerm: 'Ali' }); ok(r.ok, c + ' → ' + r.error); }
+  // zincir sonucu: eklenen elektronik satırlar, D hesaplandı, 500 üstü kırmızı
+  const wb = base();
+  const r = await mustOk(wb, 'append Sayfa2 choose all -> D() -> color red if D > 500', { chooseTerm: 'Elektronik' });
+  eq(grid(wb, 'Sayfa1').slice(7).map(x => [x[0], x[3]]), [['Kulaklık', '901'], ['Klavye', '1251']]);
+  eq(val(wb, 'D2'), null, 'zincir yalnız eklenen satırlarda'); eq(bg(wb, 'D8'), '#ffc7ce'); eq(bg(wb, 'A8'), '#ffc7ce', 'fonksiyonsuz adımda satırın tamamı'); eq(bg(wb, 'A2'), null);
+  eq(r.steps.map(s => s.kind), ['append', 'run', 'color']);
+  const wb2 = base(); await mustOk(wb2, 'D() color red if D > 100');
+  eq(bg(wb2, 'D6'), '#ffc7ce'); eq(bg(wb2, 'D3'), null);
+});
+
+// =================== boru hattı: kaynak → süzgeç → hedef ===================
+// A Puan · B Ad · C Fiyat · D Not (boş başlıklı değil: "Not") — E ve sağı boş
+function pipeFx(extra) {
+  return mk(Object.assign({
+    Sayfa1: [['Puan', 'Ad', 'Fiyat', 'Not'], [60, 'Ali', 5, null], [40, 'Veli', 40, null], [70, 'Ayşe', 20, 'x'], [55, 'Can', 1, null], [10, 'Ece', 8, null]],
+    Sayfa2: [['Ürün', 'Kategori'], ['Kalem', 'Kırtasiye']]
+  }, extra || {}), 'def Buyut(x): return x.upper()\ndef Iki(Puan): return Puan * 2');
+}
+const colVals = (wb, L, r1, r2, sheet) => { const out = []; for (let r = r1; r <= r2; r++) out.push(val(wb, L + r, sheet)); return out; };
+test('kullanıcının örneği birebir: list A choose 1,3 append to E name GEREKLİ', async () => {
+  const wb = pipeFx(); const n0 = wb.undoS.length, before = J(wb.toJSON());
+  const r = await mustOk(wb, 'list A choose 1,3 append to E name GEREKLİ');
+  eq(val(wb, 'E1'), 'GEREKLİ'); eq(colVals(wb, 'E', 2, 4), [60, 70, null]);
+  has(r.messages.join(' '), 'E sütununa'); has(r.messages.join(' '), 'eklendi');
+  eq(r.steps[0].kind, 'write'); eq(r.steps[0].range, 'E2:E3');
+  eq(wb.undoS.length, n0 + 1, 'tek geri alma adımı'); ok(wb.undo()); eq(J(wb.toJSON()), before, 'geri al');
+  // ikinci kez append: altına eklenir, başlık aynı kalır
+  await mustOk(wb, 'list A choose 1,3 append to E name GEREKLİ'); await mustOk(wb, 'list A choose 2 append to E name GEREKLİ');
+  eq(colVals(wb, 'E', 1, 5), ['GEREKLİ', 60, 70, 40, null]);
+  // Türkçe sözcüklerle aynı iş
+  const w2 = pipeFx(); await mustOk(w2, 'listele A seç 1,3 ekle to E ad GEREKLİ'); eq(colVals(w2, 'E', 1, 3), ['GEREKLİ', 60, 70]);
+});
+test('choose sıra numarası (sonucun sırası) ile rows (sayfa satırı) farkı; first/last/aralık; 9 > sonuç', async () => {
+  let wb = pipeFx(); await mustOk(wb, 'list A rows 3:5 choose 1 to F'); eq(val(wb, 'F2'), 40, 'rows 3:5 → 3. satır ilk öğe');
+  wb = pipeFx(); await mustOk(wb, 'list A choose 3 to F'); eq(val(wb, 'F2'), 70);
+  wb = pipeFx(); await mustOk(wb, 'list A if Puan > 50 choose 2 to F'); eq(val(wb, 'F2'), 70, 'koşuldan sonraki sıra');
+  wb = pipeFx(); await mustOk(wb, 'list B choose first 2 to F'); eq(colVals(wb, 'F', 2, 4), ['Ali', 'Veli', null]);
+  wb = pipeFx(); await mustOk(wb, 'list B choose last 2 to F'); eq(colVals(wb, 'F', 2, 3), ['Can', 'Ece']);
+  wb = pipeFx(); await mustOk(wb, 'list B choose 2:4 to F'); eq(colVals(wb, 'F', 2, 5), ['Veli', 'Ayşe', 'Can', null]);
+  wb = pipeFx(); const before = J(wb.toJSON());
+  let r = await run(wb, 'list A choose 9 to F'); ok(!r.ok); has(r.error, '9. öğe yok'); has(r.error, '1–5');
+  r = await mustOk(wb, 'list A choose 2, 9 to F'); has(r.messages.join(' '), '9. öğe yok'); eq(val(wb, 'F2'), 40);
+  wb = pipeFx(); r = await mustOk(wb, 'list A if Puan > 1000 to F'); has(r.messages.join(' '), 'hiçbir şey yazılmadı'); eq(J(wb.toJSON()), before, 'boş sonuç yazmaz');
+});
+test('hedef türleri: to E · to Başlık · to E5 · to Sayfa2!E · to Sayfa2!E5 · to Sayfa2 · açık yazım · yeni sayfa', async () => {
+  let wb = pipeFx(); await mustOk(wb, 'list B to E'); eq(colVals(wb, 'E', 1, 2), ['Ad', 'Ali'], 'boş başlığa kaynak başlığı');
+  wb = pipeFx(); await mustOk(wb, 'list B to Not', { overwrite: true }); eq(colVals(wb, 'D', 1, 3), ['Not', 'Ali', 'Veli'], 'başlık adıyla sütun');
+  wb = pipeFx(); let r = await mustOk(wb, 'list B choose 1,2 to G5'); eq(colVals(wb, 'G', 4, 7), [null, 'Ali', 'Veli', null]); has(r.messages.join(' '), "G5'ten aşağı 2 değer");
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1,2 to G5 name Kişi'); eq(colVals(wb, 'G', 5, 7), ['Kişi', 'Ali', 'Veli']);
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1 to Sayfa2!D'); eq(val(wb, 'D1', 'Sayfa2'), 'Ad'); eq(val(wb, 'D2', 'Sayfa2'), 'Ali');
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1 append to Sayfa2!B'); eq(colVals(wb, 'B', 1, 3, 'Sayfa2'), ['Kategori', 'Kırtasiye', 'Ali']);
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1,2 to Sayfa2!E5 name Kişi'); eq(colVals(wb, 'E', 5, 7, 'Sayfa2'), ['Kişi', 'Ali', 'Veli']);
+  wb = pipeFx(); await mustOk(wb, 'list B to Sayfa2'); eq(val(wb, 'C1', 'Sayfa2'), null, 'Ad başlığı eşleşmez'); // eşleşen başlık yoksa konuma göre
+  wb = pipeFx(); r = await mustOk(wb, 'list B to sheet Rapor'); eq(val(wb, 'A1', 'Rapor'), 'Ad'); eq(val(wb, 'A2', 'Rapor'), 'Ali');
+  wb = pipeFx(); await mustOk(wb, 'list B to cell H3'); eq(val(wb, 'H3'), 'Ali');
+  wb = pipeFx(); await mustOk(wb, 'list B to column Yeni_Sütun'); eq(val(wb, 'E1'), 'Yeni Sütun'); eq(val(wb, 'E2'), 'Ali');
+  wb = pipeFx(); r = await run(wb, 'list B to Sayfa3!E'); ok(!r.ok); has(r.error, '«Sayfa3» sayfası yok; `Sayfa');
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1 to Özet!B2'); eq(val(wb, 'B2', 'Özet'), 'Ali', 'yakın adı olmayan sayfa açılır');
+  wb = pipeFx(); r = await mustOk(wb, 'new list B choose 1,3 name Kişiler'); eq(r.activate, 'Sonuç'); eq(grid(wb, 'Sonuç'), [['Kişiler'], ['Ali'], ['Ayşe']]);
+  // to E: hem "E" sayfası hem E sütunu → sayfa kazanır, ipucu
+  wb = pipeFx({ E: [] }); r = await mustOk(wb, 'list B choose 1 to E'); eq(val(wb, 'A2', 'E'), 'Ali'); has(r.messages.join(' '), 'to column E');
+  wb = pipeFx({ E: [] }); await mustOk(wb, 'list B choose 1 to column E'); eq(val(wb, 'E2'), 'Ali');
+});
+test('üzerine yazma: onay gerekli / reddedilir / onaylanır; append onay istemez; hedef = kaynak sütun', async () => {
+  let wb = pipeFx(); const before = J(wb.toJSON());
+  let r = await run(wb, 'list B to C'); ok(!r.ok && r.needConfirm, 'onaysız yazmaz'); has(r.error, '5 dolu hücrenin üzerine'); has(r.error, 'append to C'); eq(J(wb.toJSON()), before);
+  let asked = null; r = await run(wb, 'list B to C', { confirm: async i => { asked = i; return false; } }); ok(!r.ok && r.cancelled); eq(asked.count, 5); eq(J(wb.toJSON()), before);
+  r = await mustOk(wb, 'list B to C', { confirm: async () => true }); eq(val(wb, 'C2'), 'Ali'); has(r.messages.join(' '), 'dolu hücrenin üzerine yazıldı');
+  wb = pipeFx(); r = await mustOk(wb, 'list B append to C'); eq(colVals(wb, 'C', 6, 8), [8, 'Ali', 'Veli'], 'append sona ekler, onay yok');
+  wb = pipeFx(); await mustOk(wb, 'list A sort A to A', { overwrite: true }); eq(colVals(wb, 'A', 2, 6), [10, 40, 55, 60, 70], 'hedef = kaynak: önce okunur sonra yazılır');
+});
+test('name kuralları: append + farklı başlık değişmez; append yok → yazılır; çok sütun; az ad; fazla ad hata; çok sözcüklü ad', async () => {
+  let wb = pipeFx(); let r = await mustOk(wb, 'list B choose 1 append to Not name Gerekli'); eq(val(wb, 'D1'), 'Not'); has(r.messages.join(' '), 'değiştirilmedi');
+  wb = pipeFx(); await mustOk(wb, 'list B choose 1 to Not name Gerekli', { overwrite: true }); eq(val(wb, 'D1'), 'Gerekli');
+  wb = pipeFx(); await mustOk(wb, 'list A, C to F name X, Y'); eq([val(wb, 'F1'), val(wb, 'G1'), val(wb, 'G2')], ['X', 'Y', 5]);
+  wb = pipeFx(); await mustOk(wb, 'list A, C to F name X'); eq([val(wb, 'F1'), val(wb, 'G1')], ['X', 'Fiyat'], 'eksik ad: kaynak başlığı');
+  wb = pipeFx(); r = await run(wb, 'list A to F name X, Y'); ok(!r.ok); has(r.error, '2 başlık');
+  wb = pipeFx(); await mustOk(wb, 'list A to F name Dikkatli OL'); eq(val(wb, 'F1'), 'Dikkatli OL');
+  wb = pipeFx(); await mustOk(wb, 'list A, C to F name Ad Bir, Ad İki'); eq([val(wb, 'F1'), val(wb, 'G1')], ['Ad Bir', 'Ad İki']);
+  wb = pipeFx(); await mustOk(wb, 'list A to F name "Renk to"'); eq(val(wb, 'F1'), 'Renk to');
+  // başlık stili komşudan
+  wb = pipeFx(); cell(wb, 'D1').s = { b: true, bg: '#e8f0fe' }; await mustOk(wb, 'list A to E name X'); eq(cell(wb, 'E1').s.bg, '#e8f0fe');
+  // kaynaksız name: sondaki gerçek sütunlar kaynak (append to E name Gerekli A, C if …)
+  wb = pipeFx(); await mustOk(wb, 'append to E name Gerekli A, C if Puan > 50'); eq([val(wb, 'E1'), val(wb, 'F1')], ['Gerekli', 'Fiyat']); eq(colVals(wb, 'E', 2, 5), [60, 70, 55, null]); eq(colVals(wb, 'F', 2, 4), [5, 20, 1]);
+});
+test('etkin boş hücre: tablo dışında boşsa oraya yazar; içinde / doluysa sonuç penceresi', async () => {
+  let wb = pipeFx(); let r = await mustOk(wb, 'list A choose 1,3', { active: { r: 9, c: 6 } }); eq(colVals(wb, 'G', 10, 12), [60, 70, null]); has(r.messages.join(' '), "G10'dan aşağı 2 değer"); ok(!r.list);
+  wb = pipeFx(); r = await mustOk(wb, 'list A, B choose 1', { active: { r: 9, c: 6 } }); eq([val(wb, 'G10'), val(wb, 'H10')], [60, 'Ali'], 'çok sütun sağa');
+  wb = pipeFx(); r = await mustOk(wb, 'list A choose 1,3', { active: { r: 2, c: 1 } }); ok(r.list, 'tablo içi → pencere'); eq(r.list.rows.length, 2);
+  wb = pipeFx(); cell(wb, 'A1'); wb.sheets[0].cells.set(XM.key(9, 6), { v: 'dolu', f: null, s: null });
+  r = await mustOk(wb, 'list A choose 1,3', { active: { r: 9, c: 6 } }); ok(r.list, 'dolu hücre → pencere');
+  wb = pipeFx(); r = await mustOk(wb, 'A choose 1 color green', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), 60); eq(bg(wb, 'G10'), '#c6efce'); eq(bg(wb, 'A2'), null, 'kaynak boyanmaz');
+  wb = pipeFx(); r = await run(wb, 'copy A'); ok(!r.ok); has(r.error, 'nereye');
+  wb = pipeFx(); await mustOk(wb, 'copy A choose 2', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), 40);
+});
+test('unique · sort (çok anahtar, asc/desc, Türkçe) · top / bottom; değerler + biçim + dolgu taşınır; link', async () => {
+  let wb = base(); await mustOk(wb, 'list Durum unique to H'); eq(colVals(wb, 'H', 2, 5), ['Aktif', 'Bitti', 'Ödendi', null]);
+  wb = base(); await mustOk(wb, 'list Ad, Durum unique Durum to H'); eq(colVals(wb, 'H', 2, 4), ['Ali', 'Veli', 'Ece']);
+  wb = pipeFx(); await mustOk(wb, 'list A sort Puan to F'); eq(colVals(wb, 'F', 2, 6), [10, 40, 55, 60, 70]);
+  wb = pipeFx(); await mustOk(wb, 'list B sırala Puan azalan to F'); eq(colVals(wb, 'F', 2, 3), ['Ayşe', 'Ali']);
+  wb = base(); await mustOk(wb, 'list Ad sort Durum, Adet desc to H'); eq(colVals(wb, 'H', 2, 7), ['Can', 'Ayşe', 'Ali', 'Veli', 'Fatma', 'Ece']);
+  wb = pipeFx(); await mustOk(wb, 'list B top 2 Puan to F'); eq(colVals(wb, 'F', 2, 4), ['Ayşe', 'Ali', null]);
+  wb = pipeFx(); await mustOk(wb, 'list B bottom 2 Fiyat to F'); eq(colVals(wb, 'F', 2, 3), ['Can', 'Ali']);
+  wb = pipeFx(); await mustOk(wb, 'list B top Puan 1 to F'); eq(val(wb, 'F2'), 'Ayşe', 'sıra serbest: top Puan 1');
+  // tarih biçimi ve dolgu taşınır
+  wb = base(); cell(wb, 'F2').s.bg = '#ffc7ce'; await mustOk(wb, 'list Tarih choose 1,2 to H'); eq(wb.display(0, 1, 7), '28.11.2026'); eq(bg(wb, 'H2'), '#ffc7ce'); eq(fml(wb, 'H2'), null, 'değer yazılır, formül değil');
+  // link: canlı bağlantı
+  wb = pipeFx(); await mustOk(wb, 'list A choose 1,2 to F link'); eq(fml(wb, 'F2'), 'A2'); eq(fml(wb, 'F3'), 'A3');
+  wb = pipeFx(); await mustOk(wb, 'list A choose 2 to Sayfa2!D bağla'); eq(fml(wb, 'D2', 'Sayfa2'), 'Sayfa1!A3'); eq(val(wb, 'D2', 'Sayfa2'), 40);
+  wb = pipeFx(); wb.sheets[0].cells.get(XM.key(1, 0)).v = 99; await mustOk(wb, 'list A choose 1 to F link'); wb.sheets[0].cells.get(XM.key(1, 0)).v = 61; wb.recalc(); eq(val(wb, 'F2'), 61, 'kaynak değişince güncellenir');
+});
+test('value / değer · choose if · koşul birleşimleri', async () => {
+  let wb = pipeFx(); await mustOk(wb, 'list A choose if value > 50 to F'); eq(colVals(wb, 'F', 2, 5), [60, 70, 55, null]);
+  wb = pipeFx(); await mustOk(wb, 'list A choose 1,3 if değer > 50 to F'); eq(colVals(wb, 'F', 2, 3), [60, 55], 'önce koşul, sonra sıra numarası');
+  wb = pipeFx(); await mustOk(wb, 'list C, A if value > 10 to F'); eq(colVals(wb, 'F', 2, 3), [40, 20], 'value = ilk kaynak (C)');
+  wb = pipeFx({ Sayfa1: [['Value', 'Ad'], [1, 'a'], [9, 'b']] }); await mustOk(wb, 'list Ad if value > 5 to D'); eq(val(wb, 'D2'), 'b', 'Value başlıklı sütun kazanır');
+  wb = pipeFx(); const r = await mustOk(wb, 'list A if value > 50 and Fiyat < 10'); eq(r.list.rows.length, 2, 'hedefsiz: pencere');
+});
+test('kullanıcı örneği 2 (düzeltilmiş): list A choose if value > 50 append to E name Gerekli color green — 8 dizilim aynı sonuç', async () => {
+  const forms = [
+    'list A choose if value > 50 append to E name Gerekli color green',
+    'name Gerekli append to E color green list A choose if value > 50',
+    'append to E name Gerekli list A choose if value > 50 color green',
+    'color green choose if value > 50 list A name Gerekli append to E',
+    'list A append to E choose if value > 50 color green name Gerekli',
+    'choose if value > 50 color green append to E list A name Gerekli',
+    'list A and choose if value > 50 and append to E and name Gerekli and color green',
+    'LIST A CHOOSE IF value > 50 APPEND TO E NAME Gerekli COLOR GREEN'
+  ];
+  let ref = null;
+  for (const f of forms) {
+    const wb = pipeFx(); await mustOk(wb, f); const snap = J(wb.toJSON());
+    if (!ref) { ref = snap; eq(colVals(wb, 'E', 1, 5), ['Gerekli', 60, 70, 55, null]); eq(bg(wb, 'E2'), '#c6efce'); eq(bg(wb, 'E1'), null, 'başlık boyanmaz'); eq(bg(wb, 'A2'), null, 'kaynak boyanmaz'); }
+    else eq(snap, ref, 'dizilim: ' + f);
+  }
+  // yazım hatası: öneri + düzeltilmiş satır, hiçbir şey yazılmaz
+  const wb = pipeFx(); const before = J(wb.toJSON());
+  const r = await run(wb, 'list A choose if value > 50 append to E name Gerekli clor green');
+  ok(!r.ok); has(r.error, '`clor` anlaşılmadı; `color` mı?'); eq(r.error.split('\n').length, 1, 'tek hata'); eq(r.fixes[0].line, 'list A choose if value > 50 append to E name Gerekli color green'); eq(J(wb.toJSON()), before);
+  ok(!XCMD.isCommand('list A choose if value > 50 append to E name Gerekli clor green', wb));
+  eq(XCMD.typoLine('list A choose if value > 50 append to E name Gerekli clor green', wb), 'list A choose if value > 50 append to E name Gerekli color green', 'çubuk: düzeltilince komut → komut sayılır');
+  eq(XCMD.typoLine('Ali clor Veli', wb), null, 'düz metin komut sayılmaz');
+  // öneri verilen sözcük gerçek sütunsa korunur
+  const w3 = mk({ Sayfa1: [['Lisa', 'Puan'], ['a', 1]] }); const r3 = await mustOk(w3, 'Lisa to D'); eq(val(w3, 'D2'), 'a'); ok(r3.ok);
+});
+test('kullanıcı örneği 3: copy A to G name Dikkatli OL color yellow (örnek tablo); copy all to aynen', async () => {
+  const wb = XCMD.sample(); const r = await mustOk(wb, 'copy A to G name Dikkatli OL color yellow');
+  eq(val(wb, 'G1'), 'Dikkatli OL'); eq(colVals(wb, 'G', 2, 4), ['Kalem', 'Defter', 'Çanta']); eq(val(wb, 'G15'), 'Mouse'); eq(bg(wb, 'G2'), '#fff2a8'); eq(bg(wb, 'A2'), null);
+  has(r.messages.join(' '), '«KDV» → «Dikkatli OL»');
+  let w2 = pipeFx(); await mustOk(w2, 'copy A, C to F'); eq([val(w2, 'F2'), val(w2, 'G2')], [60, 5]);
+  w2 = pipeFx(); await mustOk(w2, 'copy B to Sayfa2!B', { overwrite: true }); eq(val(w2, 'B2', 'Sayfa2'), 'Ali');
+  w2 = pipeFx(); await mustOk(w2, 'copy A if value > 50 append to G'); eq(colVals(w2, 'G', 2, 4), [60, 70, 55]);
+  w2 = pipeFx(); await mustOk(w2, 'copy all to Yedek'); eq(grid(w2, 'Yedek'), grid(w2, 'Sayfa1'), 'eski copy all');
+});
+test('yalın choose = seçim listesi (geri çağrı); fillChoose; new list A and choose', async () => {
+  let wb = pipeFx(); let info = null;
+  let r = await mustOk(wb, 'list A choose to F', { pick: async i => { info = i; return [1, 3]; } });
+  eq(colVals(wb, 'F', 2, 3), [60, 70]); eq(info.rows.length, 5); eq(info.rows[0].n, 1); eq(info.headers, ['Puan']); ok(info.hasTarget);
+  wb = pipeFx(); r = await run(wb, 'list A choose to F'); ok(!r.ok); has(r.error, 'için seçim gerekli (ör. choose 1,3');
+  wb = pipeFx(); r = await run(wb, 'list A choose to F', { pick: async () => null }); ok(!r.ok && r.cancelled);
+  wb = pipeFx(); r = await mustOk(wb, 'new list A and choose', { pick: async i => { info = i; return [2, 4]; } }); eq(grid(wb, 'Sonuç'), [['Puan'], ['40'], ['55']]);
+  wb = pipeFx(); r = await mustOk(wb, 'list A if Puan > 30 sort Puan choose', { pick: async i => { info = i; return [1]; } }); eq(info.rows.map(x => x.cells[0]), ['40', '55', '60', '70'], 'liste süzgeçlerden sonra'); ok(r.list);
+  eq(XCMD.fillChoose('list A choose to F', 0, [1, 3, 7]), 'list A choose 1, 3, 7 to F');
+  eq(XCMD.fillChoose('new list A and choose', 0, [2, 3, 4, 5]), 'new list A and choose 2:5');
+  eq(XCMD.fillChoose('list A seç 1, 3 to F', 0, [2]), 'list A seç 2 to F', 'sayılı choose da güncellenir');
+  eq(XCMD.fillChoose('list A choose 1 to F', 0, null), 'list A choose to F');
+  // append Sayfa2 choose (yalın) eskisi gibi tüm sütunlarda arama
+  wb = base(); r = await mustOk(wb, 'append Sayfa2 choose', { chooseTerm: 'Klavye' }); eq(val(wb, 'A8'), 'Klavye');
+});
+test('dönüşüm: def hedefe (formül hizalıysa), apply / with, satır içi ifade', async () => {
+  let wb = XCMD.sample(); let r = await mustOk(wb, 'Tutar() to G name Toplam');
+  eq(val(wb, 'G1'), 'Toplam'); eq(fml(wb, 'G2'), 'D2*E2'); eq(val(wb, 'G2'), 1500); eq(val(wb, 'F2'), 1500, 'Tutar kendi sütununa da dokunulmadı');
+  wb = XCMD.sample(); r = await mustOk(wb, 'KDV() if Adet > 10 append to Sayfa2!C');
+  eq(val(wb, 'C11', 'Sayfa2'), 300); eq(fml(wb, 'C11', 'Sayfa2'), null, 'başka sayfa: değer'); eq(val(wb, 'C17', 'Sayfa2'), 120 * 0 + 30 * 349 * 0.2);
+  wb = XCMD.sample(); r = await mustOk(wb, 'new Tutar() name Tutarlar'); eq(val(wb, 'A1', 'Sonuç'), 'Tutarlar'); eq(val(wb, 'A2', 'Sonuç'), 1500); eq(XCMD.table(wb, wb.sheetIndex('Sonuç')).rows.length, 14);
+  wb = XCMD.sample(); await mustOk(wb, 'Tutar() choose 1,3 to K5'); eq(colVals(wb, 'K', 5, 7), [1500, 1950, null]);
+  wb = pipeFx(); await mustOk(wb, 'list B apply Buyut() to F'); eq(colVals(wb, 'F', 1, 3), ['Buyut(Ad)', 'ALİ', 'VELİ']);
+  wb = pipeFx(); await mustOk(wb, 'copy B with Buyut() to F name Büyük'); eq(colVals(wb, 'F', 1, 2), ['Büyük', 'ALİ']);
+  wb = pipeFx(); await mustOk(wb, 'list A, C uygula Iki() to F'); eq([val(wb, 'F2'), val(wb, 'G2')], [120, 10], 'tek parametreli def her kaynak sütuna ayrı uygulanır');
+  wb = pipeFx(); r = await run(wb, 'list A apply Buyutt() to F'); ok(!r.ok); has(r.error, '`Buyut` mı?');
+  // satır içi ifade
+  wb = pipeFx(); await mustOk(wb, 'list A * 1.2 to F'); eq(colVals(wb, 'F', 2, 3), [72, 48]);
+  wb = XCMD.sample(); await mustOk(wb, 'copy Adet * Fiyat to G name Tutar2'); eq(val(wb, 'G1'), 'Tutar2'); eq(val(wb, 'G2'), 1500); eq(wb.numFmt(0, 1, 6), '#,##0.00 ₺');
+  wb = pipeFx(); r = await mustOk(wb, 'list value * 2 if value > 50 to F'); eq(colVals(wb, 'F', 2, 5), [120, 140, 110, null]); has(r.messages.join(' '), 'value = Puan');
+  wb = pipeFx(); await mustOk(wb, 'list upper(B) to F'); eq(val(wb, 'F3'), 'VELİ');
+  wb = pipeFx(); await mustOk(wb, 'list round(Fiyat * 1.25, 1) to F'); eq(val(wb, 'F2'), 6.3);
+  wb = pipeFx(); await mustOk(wb, 'list A + " - " + B to F'); eq(val(wb, 'F2'), '60 - Ali');
+  wb = pipeFx(); await mustOk(wb, 'list A * 2 to F link'); eq(fml(wb, 'F2'), 'A2*2', 'link + ifade → formül');
+  wb = pipeFx(); r = await run(wb, 'list A * to F'); ok(!r.ok); has(r.error, 'Kaynak ifadesi');
+  wb = pipeFx(); r = await mustOk(wb, 'list A * 2'); ok(r.list); eq(r.list.rows[0], ['120'], 'hedefsiz ifade: pencere');
+});
+test('örtük list / örtük if / tırnaksız tarih (list Tarih > 30.11.2026)', async () => {
+  let wb = pipeFx(); await mustOk(wb, 'A choose 1,3 to E'); eq(colVals(wb, 'E', 2, 3), [60, 70]);
+  wb = pipeFx(); await mustOk(wb, 'Ad, Fiyat choose 1 to F'); eq([val(wb, 'F2'), val(wb, 'G2')], ['Ali', 5]);
+  wb = pipeFx(); let r = await mustOk(wb, 'Puan > 50'); eq(r.list.rows.length, 3);
+  wb = base(); r = await mustOk(wb, 'list Tarih > 27.11.2026'); eq(r.list.rowNumbers, [2, 4, 6]);
+  r = await mustOk(wb, 'Tarih > 30.11.2026'); eq(r.list.rows.length, 0);
+  r = await mustOk(wb, 'list if Tarih == 28/11/2026'); eq(r.list.rows.length, 3);
+  r = await mustOk(wb, 'list Tarih >= 2026-11-27 and Durum == "Aktif"'); eq(r.list.rowNumbers, [2, 4, 6]);
+  wb = pipeFx(); await mustOk(wb, 'B if Puan > 50 to F name Geçen'); eq(colVals(wb, 'F', 1, 4), ['Geçen', 'Ali', 'Ayşe', 'Can']);
+});
+test('uç durumlar: özet satırı atlanır, birleşik hücre, başlıksız tablo, sağ sınır', async () => {
+  let wb = mk({ Sayfa1: [['Ad', 'Adet', 'Not'], ['a', 1, 'x'], ['b', 2, 'y'], ['c', 3, 'z'], [null, '=SUM(B2:B4)', null]] });
+  let r = await mustOk(wb, 'list Ad append to C'); eq(colVals(wb, 'C', 5, 8), [null, 'a', 'b', 'c'], 'özet satırı (5) atlandı'); eq(fml(wb, 'B5'), 'SUM(B2:B4)');
+  wb = pipeFx(); wb.sheets[0].merges.push({ r1: 1, c1: 5, r2: 2, c2: 6 });
+  r = await run(wb, 'list A to F'); ok(!r.ok); has(r.error, 'birleştirilmiş');
+  wb = mk({ Sayfa1: [[1, 2], [3, 4]] }); await mustOk(wb, 'list A to D'); eq(colVals(wb, 'D', 1, 2), [1, 3], 'başlıksız: ilk satırdan');
+  r = await run(wb, 'list A to D name X', { overwrite: true }); ok(!r.ok); has(r.error, 'başlık satırı yok');
+  wb = mk({ Sayfa1: [[1, 2], [3, 4]] }); await mustOk(wb, 'list A to D5 name X'); eq(colVals(wb, 'D', 5, 6), ['X', 1]);
+});
+test('isCommand: boru hattı doğru / yanlış pozitif', () => {
+  const wb = pipeFx(); const smp = XCMD.sample();
+  const yes = ['list A choose 1,3 append to E name GEREKLİ', 'A choose 1,3 to E', 'Puan > 50', 'list A to E', 'copy A to G', 'list B sort Puan desc', 'list A choose 2:4',
+    'list A choose if value > 50 append to E name Gerekli color green', 'name Gerekli append to E list A', 'list A * 1.2 to G', 'list upper(B) to F', 'Ad, Fiyat to F', 'list value * 2 to F'];
+  const no = ['Ali to Veli', 'Ahmet if gelirse', 'Mehmet choose', 'Bugün > dün', 'A1', 'E5', 'Ad', 'Proje top 10', 'Kalem name', 'Lisa to E', 'name Ahmet', 'sort Puan', 'Ali, Veli to Ankara',
+    'Ahmet Yılmaz', 'to E', 'x > 5', 'Can > Ece', 'round(5)', 'upper(x)', 'clor green', 'link', 'Puan', 'copy that to me', 'yeni ürün'];
+  for (const t of yes) ok(XCMD.isCommand(t, wb), 'komut sayılmalı: ' + t);
+  for (const t of no) ok(!XCMD.isCommand(t, wb), 'komut SAYILMAMALI: ' + t);
+  ok(!XCMD.isCommand('yeni ürün', smp), 'Türkçe tek sözcük + sütun: değer'); ok(XCMD.isCommand('Tarih > 30.11.2026', smp)); ok(!XCMD.isCommand('Puan > 50'), 'kitap yoksa örtük koşul komut değil');
+});
+test('kartlar: Gönder kategorisi örnekleri örnek kitapta çalışır', async () => {
+  const cards = XCMD.CARDS.filter(c => c.cat === 'Gönder'); ok(cards.length >= 8, 'Gönder kartları');
+  for (const c of cards) { const w = XCMD.sample(); w.code += '\ndef Buyut(x): return x.upper()'; const r = await run(w, c.template, { overwrite: true, active: { r: 19, c: 10 }, pick: async () => [1, 2] }); ok(r.ok, `kart: ${c.template} → ${r.error}`); }
+});
+
+// =================== performans ===================
+test('performans: 20 000 satırda def çalıştırma < 2 sn', async () => {
+  const wb = new XM.Workbook(); const sh = wb.sheets[0];
+  sh.cells.set(XM.key(0, 0), { v: 'Adet', f: null, s: null }); sh.cells.set(XM.key(0, 1), { v: 'Fiyat', f: null, s: null }); sh.cells.set(XM.key(0, 2), { v: 'Durum', f: null, s: null });
+  for (let r = 1; r <= 20000; r++) { sh.cells.set(XM.key(r, 0), { v: r % 97, f: null, s: null }); sh.cells.set(XM.key(r, 1), { v: (r % 13) + 0.5, f: null, s: null }); sh.cells.set(XM.key(r, 2), { v: r % 3 ? 'Aktif' : 'Bitti', f: null, s: null }); }
+  wb.code = 'def Tutar(Adet, Fiyat):\n    if Adet > 50:\n        return Adet * Fiyat * 0.9\n    return Adet * Fiyat\ndef Not(Durum): return Durum.lstrip()'; wb.recalc();
+  let t = Date.now(); const r = await mustOk(wb, 'Tutar()'); const ms1 = Date.now() - t;
+  eq(r.steps[0].mode, 'formula'); eq(val(wb, 'D20001'), 20000 % 97 * 6.5 * (20000 % 97 > 50 ? 0.9 : 1));
+  t = Date.now(); const r2 = await mustOk(wb, 'Not()'); const ms2 = Date.now() - t;
+  eq(r2.steps[0].mode, 'value');
+  t = Date.now(); const r3 = await mustOk(wb, 'list if Tutar > 300 and Durum == "Aktif"'); const ms3 = Date.now() - t;
+  console.log(`    20 000 satır: formül yolu ${ms1} ms · değer yolu ${ms2} ms · süzgeç ${ms3} ms (${r3.list.rows.length} satır)`);
+  ok(ms1 < 2000 && ms2 < 2000 && ms3 < 2000, 'süre sınırı aşıldı');
+});
+
+// ---------- grafik / görsel komutları ----------
+const gcharts = (wb, sheet) => (wb.sheets[si(wb, sheet)].charts || []).filter(c => c.series);
+const vlen = v => v.rows ? v.rows.length : v.cols ? v.cols.length : v.cells ? v.cells.length : (v.r2 - v.r1 + 1) * (v.c2 - v.c1 + 1);
+const PNG1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+test('graph: kullanıcının biçimleri birebir (x / y, virgül ve dolgu, sıra serbest)', async () => {
+  const forms = ['graph x A, y B to H1', 'graph x A y B to H1', 'add graph to H1 x A y B', 'graph to H1 y B x A', 'graph H1 x A y B', 'x A, y B graph to H1', 'graph x Ad and y Adet and to H1', 'add grafik to H1 x Ad y Adet'];
+  let first = null;
+  for (const f of forms) {
+    const wb = base(); ok(XCMD.isCommand(f, wb), 'komut sayılmalı: ' + f);
+    await mustOk(wb, f); const g = gcharts(wb); eq(g.length, 1, f);
+    const sig = J([g[0].type, g[0].x, g[0].y, g[0].series.map(x => [x.name, x.x, x.y])]);
+    if (first == null) first = sig; else eq(sig, first, 'aynı grafik olmalı: ' + f);
+  }
+  const wb = base(); await mustOk(wb, 'graph x A, y B to H1'); const g = gcharts(wb)[0];
+  eq([g.type, g.series[0].name, g.series[0].y, g.series[0].x], ['column', 'Adet', { r1: 1, c1: 1, r2: 6, c2: 1 }, { r1: 1, c1: 0, r2: 6, c2: 0 }]);
+  wb.undo(); eq(gcharts(wb).length, 0, 'geri al');
+});
+test('graph: çoklu seri (y B, C · y1 / y2 · x1), ad, tür, boyut, seri rengi', async () => {
+  let wb = base(); await mustOk(wb, 'graph x A y B, C to H1'); eq(gcharts(wb)[0].series.map(x => x.name), ['Adet', 'Fiyat']);
+  wb = base(); await mustOk(wb, 'graph x Ad, y Adet, y1 Fiyat to H1 name Satışlar'); let g = gcharts(wb)[0]; eq([g.title, g.series.map(x => x.name)], ['Satışlar', ['Adet', 'Fiyat']]);
+  wb = base(); await mustOk(wb, 'graph H1 x A y B color green y1 C color red pie size 6x10 name Aylık Satış Özeti'); g = gcharts(wb)[0];
+  eq([g.type, g.title, g.series.map(x => x.color), g.w, g.h], ['pie', 'Aylık Satış Özeti', ['#16a34a', '#dc2626'], 6 * 88, 10 * 26]);
+  wb = base(); await mustOk(wb, 'add pie graph to H1 x A y B size 500x320'); g = gcharts(wb)[0]; eq([g.type, g.w, g.h], ['pie', 500, 320]);
+  wb = base(); const r = await mustOk(wb, 'graph H1 x A y B x1 E y1 C'); has(r.messages.join(' '), 'ilk x'); eq(gcharts(wb)[0].series[1].x, { r1: 1, c1: 4, r2: 6, c2: 4 });
+  const b1 = await run(base(), 'graph H1 x A y B y B'); ok(!b1.ok); has(b1.error, 'iki kez');
+  const b2 = await run(base(), 'graph H1 x A y E'); ok(!b2.ok); has(b2.error, 'sayı yok');
+  const b3 = await run(base(), 'graph H1 x A'); ok(!b3.ok); has(b3.error, 'en az bir');
+});
+test('graph: satır ve aralık kaynağı, süzülmüş satırlar, yazılan veriden, başka sayfaya, etkin hücre', async () => {
+  let wb = base(); await mustOk(wb, 'graph H1 x 1 y 2 y1 4'); let g = gcharts(wb)[0];
+  eq(g.series.map(x => [x.name, x.y, x.x]), [['Ali', { r1: 1, c1: 1, r2: 1, c2: 2 }, { r1: 0, c1: 1, r2: 0, c2: 2 }], ['Ayşe', { r1: 3, c1: 1, r2: 3, c2: 2 }, { r1: 0, c1: 1, r2: 0, c2: 2 }]]);
+  wb = base(); await mustOk(wb, 'graph H1 x A2:A4 y Sayfa2!B2:B4'); g = gcharts(wb)[0]; eq(g.series[0].y, { sheet: 'Sayfa2', r1: 1, c1: 1, r2: 3, c2: 1 });
+  wb = base(); await mustOk(wb, 'list Ad, Adet if Adet > 20 add graph to H1'); g = gcharts(wb)[0];
+  eq([g.series.length, g.series[0].name, g.series[0].y, g.series[0].x], [1, 'Adet', { c: 1, rows: [2, 3, 5] }, { c: 0, rows: [2, 3, 5] }]);
+  wb = base(); const r = await mustOk(wb, 'list Ad, Adet if Adet > 20 to H name Kim, Kaç add graph to K1 line'); ok(!r.list, 'liste penceresi açılmamalı'); g = gcharts(wb)[0];
+  eq([g.type, g.series[0].name, vlen(g.series[0].y), val(wb, 'H2'), val(wb, 'I2')], ['line', 'Kaç', 3, 'Veli', 30]);
+  wb = base(); await mustOk(wb, 'add graph to Sayfa2!F2 x A y B'); eq([gcharts(wb).length, gcharts(wb, 'Sayfa2').length, gcharts(wb, 'Sayfa2')[0].series[0].y.sheet], [0, 1, 'Sayfa1']);
+  wb = base(); await mustOk(wb, 'add graph'); g = gcharts(wb)[0]; eq(g.series.map(x => x.name), ['Adet', 'Fiyat']);
+  wb = base(); await mustOk(wb, 'graph x A y B', { active: { r: 9, c: 9 } }); g = gcharts(wb)[0]; eq([g.x, g.y], [9 * 88, 9 * 26], 'etkin boş hücre konumdur');
+});
+test('graph: yazım hatası önerisi (grap → graph) ve komut algılama', async () => {
+  const wb = base();
+  for (const t of ['add grap to H1', 'grap H1 x A y B']) { const r = await run(wb, t); ok(!r.ok && r.fixes && r.fixes.length === 1, t); has(r.error, '`graph` mı?'); ok(r.fixes[0].line.includes('graph'), 'düzeltme satırı'); ok(XCMD.typoLine(t, wb), 'typoLine: ' + t); }
+  for (const t of ['graph', 'Grafik çok güzel', 'resim ekle', 'pic', 'Ali graph']) ok(!XCMD.isCommand(t, wb), 'komut sayılmamalı: ' + t);
+});
+test('pic: görsel hücreye bağlanır (boyut, sığdır, çoklu, pano, adres, vazgeç, ön izleme)', async () => {
+  const pick = async () => [{ data: PNG1, ext: 'png', w: 400, h: 200, name: 'logo.png' }];
+  let wb = base(); await mustOk(wb, 'add pic to H2', { pickImage: pick }); let im = wb.sheets[0].images;
+  eq([im.length, im[0].row, im[0].col, im[0].alt, wb.sheets[0].colW[7], wb.sheets[0].rowH[1]], [1, 1, 7, 'logo.png', 248, 128]);
+  wb.undo(); eq((wb.sheets[0].images || []).length, 0, 'geri al');
+  wb = base(); await mustOk(wb, 'add pic to H2 size 300x200 name Şirket Logosu', { pickImage: async () => [{ data: PNG1, ext: 'png', w: 9, h: 9 }, { data: PNG1, ext: 'jpeg', w: 9, h: 9 }] }); im = wb.sheets[0].images;
+  eq([im.map(x => [x.row, x.col, x.alt, x.ext]), wb.sheets[0].colW[7], wb.sheets[0].rowH[1], wb.sheets[0].rowH[2]], [[[1, 7, 'Şirket Logosu', 'png'], [2, 7, 'Şirket Logosu', 'jpeg']], 308, 208, 208]);
+  wb = base(); await mustOk(wb, 'pic H2 size 2x3', { pickImage: pick }); eq([wb.sheets[0].images[0].w, wb.sheets[0].images[0].h, wb.sheets[0].colW[7]], [176, 78, undefined]);
+  wb = base(); await mustOk(wb, 'add pic to H2 fit', { pickImage: pick }); eq([wb.sheets[0].images[0].w, wb.sheets[0].colW[7]], [undefined, undefined]);
+  wb = base(); let seen = null; await mustOk(wb, 'add pic from clipboard to Sayfa2!F3', { pickImage: async i => { seen = i; return pick(); } }); eq([seen.source, wb.sheets[1].images[0].row, wb.sheets[1].images[0].col], ['clipboard', 2, 5]);
+  wb = base(); await mustOk(wb, 'add pic "https://ornek.test/a.png" to H2', { pickImage: async i => { seen = i; return pick(); } }); eq([seen.source, seen.url], ['url', 'https://ornek.test/a.png']);
+  wb = base(); const c = await run(wb, 'add pic to H2', { pickImage: async () => null }); ok(!c.ok && c.cancelled, 'vazgeç');
+  wb = base(); const d = await mustOk(wb, 'add pic to H2'); has(d.messages.join(' '), 'çalıştırınca seçilecek'); eq((wb.sheets[0].images || []).length, 0);
+});
+test('uzun komut: tek adımda yazma + boya + grafik + görsel, çok satır, çok adım', async () => {
+  const wb = base(); const line = 'list Ad if value > "B"\n  append to H name Gerekli color green\n  add graph to K1 x A y B\n  add pic to N1\n-> color red if Adet > 60 -> list Ad, Adet if Adet > 5 -> graph K20 x A y B, C name İkinci';
+  ok(XCMD.isCommand(line, wb), 'çok satırlı komut'); await mustOk(wb, line, { pickImage: async () => [{ data: PNG1, ext: 'png', w: 5, h: 5 }] });
+  eq([val(wb, 'H1'), val(wb, 'H2'), bg(wb, 'H2'), gcharts(wb).length, gcharts(wb)[1].title, wb.sheets[0].images.length, bg(wb, 'A6')], ['Gerekli', 'Veli', '#c6efce', 2, 'İkinci', 1, '#ffc7ce']);
+  wb.undo(); eq([val(wb, 'H1'), gcharts(wb).length, (wb.sheets[0].images || []).length], [null, 0, 0], 'tek geri al');
+  const long = Array.from({ length: 40 }, (_, k) => 'color ' + (k % 2 ? 'green' : 'none') + ' if Adet > ' + k).join(' -> '); const t0 = Date.now(); const P = XCMD.parse(long); eq([P.errors.length, P.steps.length], [0, 40]); ok(Date.now() - t0 < 300, 'ayrıştırma yavaş');
+});
+
+test('Komut sözlüğü: her anahtar kelimenin anlamı var, her örnek ayrıştırılır, wordInfo', () => {
+  const D = XCMD.CARDS.filter(c => c.dict); ok(D.length >= 50, 'sözlük girdisi: ' + D.length);
+  for (const c of D) ok(c.title && c.desc && c.desc.length > 15 && c.example, 'girdi alanları: ' + c.id);
+  for (const k of Object.keys(XCMD.KEYWORDS)) ok(XCMD.wordInfo(k), 'anahtar kelimenin sözlük girdisi yok: ' + k);
+  for (const w of ['from', 'kaynak', 'value', 'değer', 'name', 'başlık', 'graph', 'grafik', 'x', 'y1', 'pie', 'pic', 'resim', 'lookup', 'bul', 'get', 'by', 'liste', 'seç', 'renk', 'hariç', 'yalnız', 'sırala', 'benzersiz', 'topla', 'ortalama', 'say', 'sil', 'taşı', 'çoğalt', 'bağla', 'uygula', 'eğer', 'def']) ok(XCMD.wordInfo(w), 'wordInfo: ' + w);
+  eq(XCMD.wordInfo('renk').title, 'color'); eq(XCMD.wordInfo('Ürün'), null);
+  const wb = XCMD.sample(); wb.code += '\ndef Buyuk(x): return x.upper()\n';
+  for (const c of XCMD.CARDS.filter(c => c.kind === 'command')) { const P = XCMD.parse(c.template); eq(P.errors.map(e => e.msg), [], 'ayrıştırma: ' + c.template); ok(XCMD.isCommand(c.template, wb) || /^(duplicate|Tutar\(\))$/.test(c.template), 'komut sayılmalı: ' + c.template); }
+});
+test('from Sayfa · hücre başvurulu koşul · lookup (bul ve getir)', async () => {
+  const mkb = () => base();
+  let wb = mkb(); await mustOk(wb, 'list Fiyat, Kategori from Sayfa2 if Ad == "Kalem" to H5'); eq([val(wb, 'H5'), val(wb, 'I5')], [12.5, 'Kırtasiye']);
+  wb = mkb(); let r = await mustOk(wb, 'list from Sayfa2'); eq([r.list.headers, r.list.rows.length > 0], [['Ad', 'Adet', 'Fiyat', 'Kategori'], true]);
+  wb = mkb(); await mustOk(wb, 'from Sayfa2 list Ad sort Fiyat desc top 1 Fiyat to H1 name Pahalı color green'); eq([val(wb, 'H1'), val(wb, 'H2'), bg(wb, 'H2')], ['Pahalı', 'Klavye', '#c6efce']);
+  wb = mkb(); await mustOk(wb, 'list Kategori from Sayfa2 unique', { active: { r: 9, c: 8 } }); eq(val(wb, 'I10'), 'Elektronik');
+  wb = mkb(); r = await run(wb, 'list Ad from Sayfa9'); ok(!r.ok); has(r.error, 'sayfası yok');
+  ok(XCMD.isCommand('list Fiyat, Kategori from Sayfa2 if Ad == "Kalem" to H5', mkb()), 'from ile komut algılama (Kategori yalnız Sayfa2\'de)');
+  ok(!XCMD.isCommand('Ali from Veli', mkb()), 'hücre metni komut değil');
+  // hücre başvurulu koşul: bir kez
+  wb = mkb(); wb.begin(); wb.patchCell(0, 0, 7, { v: 'Kalem', f: null }); wb.end();
+  r = await mustOk(wb, 'list Fiyat, Kategori from Sayfa2 if Ad == H1 to I1'); eq([val(wb, 'I1'), val(wb, 'J1'), fml(wb, 'I1')], [12.5, 'Kırtasiye', null]); has(r.messages.join(' '), 'H1 = «Kalem»');
+  // canlı: link
+  wb = mkb(); wb.begin(); wb.patchCell(0, 0, 7, { v: 'Kalem', f: null }); wb.end();
+  await mustOk(wb, 'list Fiyat, Kategori from Sayfa2 if Ad == H1 to I1 link');
+  eq([fml(wb, 'I1'), val(wb, 'I1'), val(wb, 'J1')], ['IFERROR(INDEX(Sayfa2!C:C,MATCH($H$1,Sayfa2!A:A,0)),"")', 12.5, 'Kırtasiye']);
+  wb.begin(); wb.patchCell(0, 0, 7, { v: 'Kulaklık', f: null }); wb.end(); wb.recalc(); eq([val(wb, 'I1'), val(wb, 'J1')], [899, 'Elektronik'], 'arama hücresi değişince güncellenir');
+  // lookup kısa yazımı + sıra serbestliği
+  const forms = ['lookup H1 in Sayfa2 get Fiyat, Kategori to I1', 'get Fiyat, Kategori to I1 in Sayfa2 lookup H1', 'bul H1 from Sayfa2 getir Fiyat, Kategori to I1 by Ad', 'lookup H1, in Sayfa2, get Fiyat and Kategori, to I1'];
+  for (const f of forms) { wb = mkb(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); eq([fml(wb, 'I1'), fml(wb, 'J1')], ['IFERROR(INDEX(Sayfa2!C:C,MATCH($H$1,Sayfa2!A:A,0)),"")', 'IFERROR(INDEX(Sayfa2!D:D,MATCH($H$1,Sayfa2!A:A,0)),"")'], f); eq(val(wb, 'I1'), '', 'boş arama hücresi → boş sonuç'); }
+  wb = mkb(); r = await mustOk(wb, 'lookup H1 in Sayfa2 get all name A1, A2, A3 with list'); eq([val(wb, 'I1'), val(wb, 'K1'), fml(wb, 'I2') != null, wb.sheets[0].dv.length], ['A1', 'A3', true, 1]); has(r.messages.join(' '), 'açılır liste');
+  wb.undo(); eq([val(wb, 'I1'), fml(wb, 'I2'), (wb.sheets[0].dv || []).length], [null, null, 0], 'tek geri al');
+  wb = mkb(); await mustOk(wb, 'lookup H1 in Sayfa2 get Fiyat to Sayfa2!G2'); eq(fml(wb, 'G2', 'Sayfa2'), 'IFERROR(INDEX($C$2:$C$4,MATCH(Sayfa1!$H$1,$A$2:$A$4,0)),"")', 'formül kaynakla aynı sayfada: tablo aralığı (bütün sütun kendini kapsayabilir)');
+  for (const [t, m] of [['lookup H1 in Sayfa2', 'getirilecek'], ['lookup H1 in Sayfa2 get Yok', 'bulunamadı'], ['lookup H1 in Sayfa7 get Fiyat', 'sayfası yok']]) { const b = await run(mkb(), t); ok(!b.ok, t); has(b.error, m); ok(XCMD.isCommand(t, mkb()), 'hatalı lookup da komut sayılır: ' + t); }
+  wb = mkb(); const c = await run(wb, 'lookup H1 in Sayfa2 get Fiyat to A2'); ok(!c.ok && c.needConfirm, 'dolu hücre: onay');
+  await mustOk(wb, 'lookup H1 in Sayfa2 get Fiyat to A2', { confirm: async () => true }); ok(fml(wb, 'A2') != null);
+});
+
+test('set (yerine koy, baştan) · add to / append to (altına ekle) farkı', async () => {
+  // boş sütun: ikisi de başlığın altından başlar
+  let wb = base(); await mustOk(wb, 'list Ad choose 1,3 set H name GEREKLİ'); eq([val(wb, 'H1'), val(wb, 'H2'), val(wb, 'H3'), val(wb, 'H4')], ['GEREKLİ', 'Ali', 'Ayşe', null]);
+  for (const f of ['list Ad choose 1,3 set to H', 'list Ad choose 1,3 to H', 'set H list Ad choose 1,3', 'list Ad choose 1,3 yerleştir H', 'list Ad choose 1,3 koy H']) { wb = base(); ok(XCMD.isCommand(f, wb), f); await mustOk(wb, f); eq([val(wb, 'H2'), val(wb, 'H3')], ['Ali', 'Ayşe'], f); }
+  wb = base(); await mustOk(wb, 'list Ad choose 2 set H5'); eq(val(wb, 'H5'), 'Veli', 'set H5 (hücre)');
+  wb = base(); await mustOk(wb, 'list Ad choose 2 set Sayfa2!G3'); eq(val(wb, 'G3', 'Sayfa2'), 'Veli', 'set Sayfa!hücre');
+  // dolu sütunda fark: add / append altına ekler, set onay ister ve baştan yazar
+  wb = base(); await mustOk(wb, 'list Ad choose 1,2 set H name X');
+  for (const f of ['list Ad choose 3 add to H', 'list Ad choose 3 append to H', 'list Ad choose 3 ekle to H']) { const w = XCMD.sample ? null : null; const c = base(); await mustOk(c, 'list Ad choose 1,2 set H name X'); await mustOk(c, f); eq([val(c, 'H2'), val(c, 'H3'), val(c, 'H4')], ['Ali', 'Veli', 'Ayşe'], f); }
+  const r = await run(wb, 'list Ad choose 3 set H'); ok(!r.ok && r.needConfirm, 'set dolu hücrede onay ister');
+  await mustOk(wb, 'list Ad choose 3 set H', { confirm: async () => true }); eq([val(wb, 'H2'), val(wb, 'H3')], ['Ayşe', 'Veli'], 'set baştan yazar (üzerine)');
+  // add graph / add pic ile karışmaz; sütun adı olarak set korunur
+  wb = base(); await mustOk(wb, 'list Ad, Adet add to H add graph to K1'); eq([val(wb, 'H2'), (wb.sheets[0].charts || []).filter(c => c.series).length], ['Ali', 1]);
+  for (const w of ['set', 'yerleştir', 'koy', 'add', 'append']) ok(XCMD.wordInfo(w), 'sözlük: ' + w);
+});
+
+// =================== 29.11: Sayfa2!Sütun yazımı · graph + from · dağılımda seri başına gerçek x ===================
+test('Sayfa2!Sütun yazımı = from Sayfa2 (kaynak, koşul, sıra serbest); iki sayfa karışırsa açık hata', async () => {
+  let wb = base(); await mustOk(wb, 'list Sayfa2!Fiyat, Sayfa2!Kategori if Ad == "Kalem" to H5'); eq([val(wb, 'H5'), val(wb, 'I5')], [12.5, 'Kırtasiye']);
+  // from ile birebir aynı sonuç
+  const a = base(), b = base(); await mustOk(a, 'list Sayfa2!Ad, Sayfa2!Fiyat sort Fiyat desc to H name X, Y'); await mustOk(b, 'list Ad, Fiyat from Sayfa2 sort Fiyat desc to H name X, Y'); eq(grid(a), grid(b), 'önek = from');
+  // öneki bir kez yazmak yeter; koşulda da olur; "list" yazmadan; tırnaklı sayfa adı; aynı sayfayla from birlikte
+  for (const f of ['list Sayfa2!Fiyat, Kategori if Ad == "Kalem" to H5', 'list Fiyat, Kategori if Sayfa2!Ad == "Kalem" to H5', 'Sayfa2!Fiyat, Sayfa2!Kategori if Ad == "Kalem" to H5', 'to H5 list "Sayfa2"!Fiyat, Kategori if Ad == "Kalem"', 'list Sayfa2!Fiyat, Kategori from Sayfa2 if Ad == "Kalem" to H5', 'list sayfa2!Fiyat, Kategori if Ad == "Kalem" set H5']) {
+    wb = base(); ok(XCMD.isCommand(f, wb), 'komut sayılmalı: ' + f); await mustOk(wb, f); eq([val(wb, 'H5'), val(wb, 'I5')], [12.5, 'Kırtasiye'], f);
+  }
+  // hedefteki ve aralıktaki Sayfa! öneki kaynak sayılmaz
+  wb = base(); await mustOk(wb, 'list Ad choose 2 to Sayfa2!G3'); eq(val(wb, 'G3', 'Sayfa2'), 'Veli', 'to Sayfa2!G3 hedeftir');
+  wb = base(); await mustOk(wb, 'list Ad choose 2 to Sayfa2!G'); eq(val(wb, 'G2', 'Sayfa2'), 'Veli', 'to Sayfa2!G hedeftir');
+  wb = base(); await mustOk(wb, 'list Sayfa2!Ad choose 2 to Arsiv!B2'); eq(val(wb, 'B2', 'Arsiv'), 'Kalem', 'kaynak Sayfa2, hedef Arsiv');
+  let P = XCMD.parse('list Sayfa2!Fiyat to K5'); eq([P.errors.length, P.steps[0].from], [0, { sheet: 'Sayfa2', implicit: true }]);
+  ok(!P.steps[0].blocks.some(x => x.kw === 'from'), 'örtük from için ayrı kutu olmaz (metin korunur)');
+  P = XCMD.parse('list Ad to Sayfa2!E'); ok(!P.steps[0].from, 'hedef öneki from değildir');
+  // iki farklı sayfa: açık hata (kutu konumuyla)
+  for (const f of ['list Sayfa2!Fiyat, Arsiv!Kategori to K5', 'list Sayfa2!Fiyat from Arsiv to K5', 'list Fiyat from Sayfa2 if Arsiv!Ad == "x"']) {
+    const r = await run(base(), f); ok(!r.ok, f); has(r.error, 'tek kaynak sayfa'); has(r.error, 'Sayfa2'); has(r.error, 'Arsiv');
+    const Q = XCMD.parse(f); ok(Q.errors[0].s != null && Q.errors[0].e > Q.errors[0].s, 'hata konumu: ' + f);
+  }
+  const r = await run(base(), 'list Sayfa9!Fiyat to K5'); ok(!r.ok); has(r.error, 'sayfası yok');
+  ok(XCMD.wordInfo('from') && XCMD.CARDS.some(c => c.dict && /Sayfa2!/.test(c.title)), 'sözlükte Sayfa2!Sütun girdisi');
+});
+test('graph + from: veri kaynak sayfadan, grafik ETKİN sayfaya (to K1 · Sayfa!hücre · etkin boş hücre · önekli eksen)', async () => {
+  let wb = base(); let r = await mustOk(wb, 'graph x Ad y Fiyat from Sayfa2 to K1'); let g = gcharts(wb)[0];
+  eq([gcharts(wb).length, gcharts(wb, 'Sayfa2').length], [1, 0], 'grafik etkin sayfada');
+  eq([g.series[0].x, g.series[0].y, g.series[0].name, g.x, g.y], [{ sheet: 'Sayfa2', r1: 1, c1: 0, r2: 3, c2: 0 }, { sheet: 'Sayfa2', r1: 1, c1: 2, r2: 3, c2: 2 }, 'Fiyat', 10 * 88, 0]);
+  eq(r.steps[0].anchor, 'K1');
+  for (const f of ['from Sayfa2 graph x Ad y Fiyat to K1', 'graph K1 x Ad y Fiyat from Sayfa2', 'graph to K1 from Sayfa2 x Ad y Fiyat', 'x Ad, y Fiyat from Sayfa2 graph to K1', 'graph K1 x Sayfa2!Ad y Sayfa2!Fiyat', 'add graph to K1 x Sayfa2!Ad y Fiyat']) {
+    const w = base(); await mustOk(w, f); const q = gcharts(w)[0]; ok(q, 'etkin sayfada grafik: ' + f); eq([q.series[0].x, q.series[0].y, q.x], [g.series[0].x, g.series[0].y, 880], f);
+  }
+  wb = base(); await mustOk(wb, 'graph x Ad y Fiyat from Sayfa2', { active: { r: 9, c: 9 } }); g = gcharts(wb)[0]; eq([g.x, g.y, g.series[0].y.sheet], [9 * 88, 9 * 26, 'Sayfa2'], 'etkin boş hücre (etkin sayfada)');
+  wb = base(); await mustOk(wb, 'graph x Ad y Fiyat from Sayfa2 to Arsiv!B2'); eq([gcharts(wb).length, gcharts(wb, 'Arsiv').length, gcharts(wb, 'Arsiv')[0].series[0].y.sheet], [0, 1, 'Sayfa2'], 'üçüncü sayfaya');
+  wb = base(); await mustOk(wb, 'graph x Ad y Fiyat from Sayfa2 to Sayfa2!F1'); eq([gcharts(wb, 'Sayfa2').length, gcharts(wb, 'Sayfa2')[0].series[0].y.sheet], [1, undefined], 'kaynak sayfanın kendisine');
+  // süzülmüş satırlar + from: listelenen satırlardan grafik, liste etkin hücreye YAZILMAZ
+  wb = base(); r = await mustOk(wb, 'list Ad, Fiyat from Sayfa2 if Fiyat > 100 add graph to K1 name Pahalılar', { active: { r: 9, c: 9 } }); g = gcharts(wb)[0];
+  eq([g.title, g.series[0].y, val(wb, 'J10')], ['Pahalılar', { sheet: 'Sayfa2', c: 2, rows: [1, 3] }, null]);
+  // from araya girse de grafiğin kalan parçaları (tür, boyut, başlık) sonra yazılabilir
+  wb = base(); await mustOk(wb, 'graph K1 from Sayfa2 x Ad y Fiyat pie size 6x10 name Pay'); g = gcharts(wb)[0]; eq([g.type, g.title, g.w, g.series[0].y.sheet], ['pie', 'Pay', 6 * 88, 'Sayfa2']);
+  const bad = await run(base(), 'graph x Ad y Yok from Sayfa2 to K1'); ok(!bad.ok); has(bad.error, 'Yok');
+});
+test('dağılım (scatter): her seri kendi x-y çifti; çizgide farklı sayısal x; kategori türlerinde ilk x; eski kayıt biçimi', async () => {
+  const L = require('./yukle')(['formula.js', 'model.js', 'cmd.js', 'chart.js']); const XC = L.ctx.XC;
+  const mkL = () => { const wb = new L.XM.Workbook(); wb.sheets = []; const sh = new L.XM.Sheet('S'); [['X1', 'Y1', 'X2', 'Y2', 'Ad'], [1, 10, 100, 5, 'a'], [2, 20, 300, 6, 'b'], [4, 15, 200, 9, 'c']].forEach((row, r) => row.forEach((v, c) => sh.cells.set(L.XM.key(r, c), { v, f: null, s: null }))); wb.sheets.push(sh); wb.recalc(); return wb; };
+  const go = async cmd => { const wb = mkL(); const r = await L.XCMD.run(wb, cmd); if (!r.ok) throw new Error(cmd + ': ' + r.error); const g = wb.sheets[0].charts[0]; return { wb, r, g, d: XC.extract(wb, 0, g) }; };
+  // sahte tuval: çizilen dairelerin (nokta) merkezleri kaydedilir
+  const draw = (g, d) => { const arcs = []; const c2 = new Proxy({}, { get: (t, k) => k === 'measureText' ? (s => ({ width: String(s).length * 6 })) : k === 'arc' ? ((x, y) => arcs.push([Math.round(x), Math.round(y)])) : (k in t ? t[k] : () => { }), set: (t, k, v) => { t[k] = v; return true; } }); XC.draw({ clientWidth: 480, clientHeight: 300, getContext: () => c2 }, g, d); return arcs; };
+  let o = await go('graph H1 x A y B x1 C y1 D scatter');
+  eq([o.g.type, o.g.series.map(s => s.x), o.r.steps[0].xy], ['scatter', [{ r1: 1, c1: 0, r2: 3, c2: 0 }, { r1: 1, c1: 2, r2: 3, c2: 2 }], true], 'kayıt: seri başına x');
+  has(o.r.messages.join(' '), 'kendi x-y');
+  eq([o.d.xy, o.d.series[0].xs, o.d.series[1].xs, o.d.series[1].values], [true, [1, 2, 4], [100, 300, 200], [5, 6, 9]], 'veri: gerçek x');
+  let a = draw(o.g, o.d); eq(a.length, 6, 'altı nokta');
+  ok(a[0][0] < a[1][0] && a[1][0] < a[2][0] && a[2][0] < a[3][0] && a[3][0] < a[5][0] && a[5][0] < a[4][0], 'yatay konum gerçek x değerine göre: ' + J(a));
+  // tek x, tek seri dağılım da gerçek x-y; aralıklar x değeriyle orantılı (1, 2, 4)
+  o = await go('graph H1 x A y B scatter'); eq([o.d.xy, o.d.series[0].xs], [true, [1, 2, 4]]);
+  a = draw(o.g, o.d); ok(a.length === 3 && Math.abs((a[2][0] - a[1][0]) - 2 * (a[1][0] - a[0][0])) <= 2, 'x aralığı orantılı (1,2,4): ' + J(a));
+  // çizgi: tek ortak x → kategori ekseni (eskisi gibi); farklı sayısal x → gerçek x-y, x'e göre sıralı
+  o = await go('graph H1 x A y B y1 D line'); ok(!o.d.xy, 'çizgi + ortak x: kategori');
+  o = await go('graph H1 x A y B x1 C y1 D line'); eq([o.d.xy, o.r.steps[0].xy], [true, true]); a = draw(o.g, o.d); ok(a.length === 6, 'çizgi noktaları');
+  // kategori türleri: ilk x kuralı sürer
+  for (const t of ['column', 'bar', 'pie', 'area', 'stacked']) { o = await go('graph H1 x A y B x1 C y1 D ' + t); ok(!o.d.xy, t + ': kategori'); eq(o.d.labels, ['1', '2', '4'], t + ': etiketler ilk x'); has(o.r.messages.join(' '), 'ilk x'); }
+  // metin x ile dağılım: sırayla dizilir, iletide söylenir
+  o = await go('graph H1 x E y B scatter'); ok(!o.d.xy); has(o.r.messages.join(' '), 'sayısal olmadığı'); eq(o.d.labels, ['a', 'b', 'c']);
+  // x'siz dağılım ve eski (alan tabanlı / x'siz) kayıtlar bozulmaz
+  o = await go('graph H1 y B scatter'); ok(!o.d.xy); eq(o.d.series[0].values, [10, 20, 15]);
+  const wb = mkL(); let d = XC.extract(wb, 0, { type: 'scatter', range: { r1: 0, c1: 0, r2: 3, c2: 1 } }); ok(!d.xy && d.series.length >= 1, 'alan tabanlı eski grafik');
+  d = XC.extract(wb, 0, { type: 'scatter', series: [{ name: 'e', x: null, y: { r1: 1, c1: 1, r2: 3, c2: 1 } }] }); ok(!d.xy && d.labels.length === 3, 'x: null eski seri');
+  d = XC.extract(wb, 0, { type: 'column', series: [{ name: 'e', x: { r1: 1, c1: 0, r2: 3, c2: 0 }, y: { r1: 1, c1: 1, r2: 3, c2: 1 } }] }); eq([!!d.xy, d.labels], [false, ['1', '2', '4']]);
+  // JSON gidiş-dönüşte seri x'leri korunur
+  o = await go('graph H1 x A y B x1 C y1 D scatter'); const back = L.XM.Workbook.fromJSON(JSON.parse(JSON.stringify(o.wb.toJSON()))); back.recalc();
+  eq(XC.extract(back, 0, back.sheets[0].charts[0]).series[1].xs, [100, 300, 200], 'kayıt → aç');
+});
+
+test('fromSelection / options: bütün sütun, hücre + bütün sütun, bütün satır, tüm sayfa (Ctrl+A) seçiminde takılmaz (< 200 ms)', () => {
+  const wb = XCMD.sample(), MR = XF.MAXR - 1, MC = XF.MAXC - 1;
+  wb.begin(); wb.patchCell(0, 1, 6, { f: 'F2*0.2', v: null }); wb.end();
+  const SELS = {
+    'bütün sütun': [{ r1: 0, c1: 5, r2: MR, c2: 5 }],
+    'iki bütün sütun': [{ r1: 0, c1: 3, r2: MR, c2: 3 }, { r1: 0, c1: 5, r2: MR, c2: 5 }],
+    'hücre + bütün sütun': [{ r1: 1, c1: 6, r2: 1, c2: 6 }, { r1: 4, c1: 6, r2: 4, c2: 6 }, { r1: 6, c1: 6, r2: 6, c2: 6 }, { r1: 0, c1: 7, r2: MR, c2: 7 }],
+    'bütün satır': [{ r1: 2, c1: 0, r2: 2, c2: MC }],
+    'hücre + bütün satır': [{ r1: 1, c1: 3, r2: 1, c2: 3 }, { r1: 4, c1: 0, r2: 4, c2: MC }],
+    'tüm sayfa (Ctrl+A)': [{ r1: 0, c1: 0, r2: MR, c2: MC }],
+    'bütün satır + bütün sütun': [{ r1: 2, c1: 0, r2: 2, c2: MC }, { r1: 0, c1: 3, r2: MR, c2: 3 }]
+  };
+  for (const [name, R] of Object.entries(SELS)) {
+    for (const kind of ['sum', 'avg', 'min', 'max', 'count', 'product', 'concat', 'def', 'new']) { const t = Date.now(); XCMD.fromSelection(wb, 0, R, kind); const ms = Date.now() - t; ok(ms < 200, `${name} / ${kind}: ${ms} ms`); }
+    const t = Date.now(); const o = XCMD.options(wb, 0, R); const ms = Date.now() - t; ok(ms < 200, `${name} / options(): ${ms} ms`); ok(Array.isArray(o), name);
+  }
+  // sonuçlar: hücre + bütün sütun → yeni sayfa komutu tablonun VERİ satırlarıyla sınırlı ve art arda satırlar aralık olarak
+  let s = XCMD.fromSelection(wb, 0, SELS['hücre + bütün sütun'], 'new'); eq(s.command, 'new all rows 2:15 only G, Net'); has(s.label, '14 satır');
+  s = XCMD.fromSelection(wb, 0, [{ r1: 1, c1: 0, r2: 2, c2: 0 }, { r1: 6, c1: 0, r2: 6, c2: 1 }, { r1: 400, c1: 0, r2: 400, c2: 0 }], 'new'); eq(s.command, 'new all rows 2:3, 7 only Ürün, Müşteri', 'tablo dışı satır aktarılmaz');
+  eq(XCMD.fromSelection(wb, 0, [{ r1: 500, c1: 0, r2: 900, c2: 0 }], 'new'), null, 'yalnız tablo dışı satırlar: öneri yok');
+  // bütün satır: formül başvurusu seçildiği gibi, hedef kullanılan alanın hemen sağında (sayfa sonunda değil)
+  s = XCMD.fromSelection(wb, 0, SELS['bütün satır'], 'sum'); ok(s && /^SUM\(/.test(s.formula) && s.target.c < 40 && s.target.r === 2, 'bütün satır toplamı: ' + J(s && [s.formula, s.target]));
+  s = XCMD.fromSelection(wb, 0, SELS['hücre + bütün sütun'], 'count'); ok(s.target.r < 100, 'hedef satırı kullanılan alanın altında: ' + J(s.target));
+  // gerçekten çalışır: komut kopyada yürür
+  s = XCMD.fromSelection(wb, 0, SELS['hücre + bütün sütun'], 'new');
+  return run(wb, s.command).then(r => { ok(r.ok, r.error); eq(wb.sheets.length, 4); });
+});
+
+// =================== 29.11: değer listesi (add gemi, uçak, vapur to F) · append K (to'suz) · başka sayfada silme / boyama ===================
+const musteri = () => mk({ Sayfa1: [['Müşteri', 'Tutar', 'Durum', 'Bölge', 'Not'], ['Ali', 5200, 'Aktif', 'Ege', 'x'], ['Veli', 3100, 'Bitti', 'Marmara', null], ['Ayşe', 4800, 'Aktif', 'Ege', null], ['Can', 900, 'Aktif', 'İç', null]], Sayfa2: [['Ad', 'Adet'], ['Kalem', 3]] });
+test('değer listesi: kullanıcının örneği, virgüllü / virgülsüz / tırnaklı, sayı ve tarih, dolu sütun, set farkı', async () => {
+  let wb = musteri(); let r = await mustOk(wb, 'add gemi, uçak, vapur to F name UZAK');
+  eq(['F1', 'F2', 'F3', 'F4', 'F5'].map(a => val(wb, a)), ['UZAK', 'gemi', 'uçak', 'vapur', null]); has(r.messages.join(' '), 'F sütununa (başlık: «UZAK») 3 değer eklendi (F2:F4)');
+  eq(r.steps[0].kind, 'write'); eq(r.steps[0].range, 'F2:F4'); eq(r.steps[0].cells.length, 3, 'blok şeridi ön izlemesi için rec');
+  // virgülsüz: boşluk ayırır; virgüllü: virgül ayırır, aradaki boşluklu sözcükler tek değer; tırnak tek değer
+  for (const [f, want] of [['add gemi uçak vapur to F', ['gemi', 'uçak', 'vapur']], ['add kara yolu, gemi to F', ['kara yolu', 'gemi']], ['add "kara yolu" gemi to F', ['kara yolu', 'gemi']],
+    ['ekle gemi,uçak to F', ['gemi', 'uçak']], ["add Ali'nin, Veli'nin to F", ["Ali'nin", "Veli'nin"]], ['list "gemi", "uçak" to F', ['gemi', 'uçak']], ['append gemi, uçak to F', ['gemi', 'uçak']]]) {
+    wb = musteri(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); eq(want.map((_, i) => val(wb, 'F' + (i + 2))), want, f); eq(val(wb, 'F' + (want.length + 2)), null, f);
+  }
+  // sayılar sayı, tarihler tarih (seri + dd.mm.yyyy), tırnaklı sayı metin kalır
+  wb = musteri(); await mustOk(wb, 'add 5, 12.5, 1.250,50, 12,5, 30.11.2026, "00123" to G');
+  eq(['G2', 'G3', 'G4', 'G5', 'G7'].map(a => val(wb, a)), [5, 12.5, 1250.5, 12.5, '00123']);
+  eq([typeof val(wb, 'G6'), cell(wb, 'G6').s.nf, wb.display(0, 5, 6)], ['number', 'dd.mm.yyyy', '30.11.2026']);
+  wb = musteri(); await mustOk(wb, 'add 5,10,15 to G'); eq([val(wb, 'G2'), val(wb, 'G3'), val(wb, 'G4')], [5, 10, 15], 'sayı olmayan virgüllü yazım ayrılır');
+  // dolu sütun: add altına ekler (başlık değişmez, iletide söylenir); set baştan yazar ve onay ister
+  wb = musteri(); await mustOk(wb, 'add gemi to F name UZAK'); r = await mustOk(wb, 'add uçak, vapur to F name BAŞKA');
+  eq(['F1', 'F2', 'F3', 'F4'].map(a => val(wb, a)), ['UZAK', 'gemi', 'uçak', 'vapur']); has(r.messages.join(' '), 'değiştirilmedi');
+  wb = musteri(); await mustOk(wb, 'add gemi, uçak to F'); r = await run(wb, 'set tren to F'); ok(!r.ok && r.needConfirm, 'set dolu hücrede onay ister');
+  await mustOk(wb, 'set tren to F', { confirm: async () => true }); eq([val(wb, 'F2'), val(wb, 'F3')], ['tren', 'uçak'], 'set baştan yazar');
+  // name yoksa ve başlık boşsa başlık boş kalır, değerler başlık satırının altından başlar
+  wb = musteri(); await mustOk(wb, 'add gemi to F'); eq([val(wb, 'F1'), val(wb, 'F2')], [null, 'gemi']);
+});
+test('değer listesi: hedefler (to F5 · Sayfa2!F · in Sayfa2 · sayfa · new · etkin hücre), color, Ctrl+Z', async () => {
+  let wb = musteri(); await mustOk(wb, 'add gemi, uçak to F5'); eq([val(wb, 'F4'), val(wb, 'F5'), val(wb, 'F6')], [null, 'gemi', 'uçak']);
+  wb = musteri(); await mustOk(wb, 'add gemi to F5 name UZAK'); eq([val(wb, 'F5'), val(wb, 'F6')], ['UZAK', 'gemi'], 'hücre + name: başlık o hücreye');
+  for (const f of ['add gemi, uçak to Sayfa2!C name UZAK', 'add gemi, uçak to C in Sayfa2 name UZAK', 'add gemi, uçak from Sayfa2 to C name UZAK', 'add gemi uçak to Sayfa2!C name UZAK']) {
+    wb = musteri(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); const r = await mustOk(wb, f);
+    eq([val(wb, 'C1', 'Sayfa2'), val(wb, 'C2', 'Sayfa2'), val(wb, 'C3', 'Sayfa2'), val(wb, 'F2')], ['UZAK', 'gemi', 'uçak', null], f); has(r.messages.join(' '), '«Sayfa2» sayfasında', f); eq(wb.active, 0, 'etkin sayfa değişmez');
+  }
+  wb = musteri(); await mustOk(wb, 'add Silgi, Defter to Sayfa2'); eq([val(wb, 'A3', 'Sayfa2'), val(wb, 'A4', 'Sayfa2')], ['Silgi', 'Defter'], 'sayfanın ilk sütununun altına');
+  wb = musteri(); await mustOk(wb, 'add 7, 9 to Sayfa2 name Adet'); eq([val(wb, 'B3', 'Sayfa2'), val(wb, 'A3', 'Sayfa2')], [7, null], 'name = sayfadaki başlık → o sütun');
+  // new: yeni sayfa açar, A1 başlık
+  wb = musteri(); let r = await mustOk(wb, 'new add gemi uçak vapur to A name UZAK'); eq(grid(wb, 'Sonuç'), [['UZAK'], ['gemi'], ['uçak'], ['vapur']]); eq(r.newSheet, 'Sonuç'); eq(wb.sheets[wb.active].name, 'Sonuç');
+  await mustOk(wb, 'new add tren to C'); eq([val(wb, 'C2', 'Sonuç 2'), val(wb, 'A2', 'Sonuç 2')], ['tren', null]);
+  wb = musteri(); await mustOk(wb, 'new add gemi, uçak to Ulaşım name UZAK'); eq(grid(wb, 'Ulaşım'), [['UZAK'], ['gemi'], ['uçak']], 'to Ad → yeni sayfanın adı');
+  // to yoksa etkin boş hücre
+  wb = musteri(); await mustOk(wb, 'add gemi, uçak', { active: { r: 9, c: 7 } }); eq([val(wb, 'H10'), val(wb, 'H11')], ['gemi', 'uçak']);
+  r = await run(musteri(), 'add gemi, uçak'); ok(!r.ok); has(r.error, 'nereye');
+  // color: yazılan hücreler boyanır; geri al tek adım
+  wb = musteri(); await mustOk(wb, 'add gemi, uçak to F name UZAK color yellow'); ok(bg(wb, 'F2') && bg(wb, 'F3') && !bg(wb, 'F1') && !bg(wb, 'F4'));
+  wb.undo(); eq([val(wb, 'F1'), val(wb, 'F2'), bg(wb, 'F2')], [null, null, null], 'Ctrl+Z');
+  wb = musteri(); await mustOk(wb, 'new add gemi to A'); wb.undo(); eq([wb.sheetIndex('Sonuç'), wb.sheets[wb.active].name], [-1, 'Sayfa1'], 'Ctrl+Z açılan sayfayı da kaldırır');
+  wb = musteri(); await mustOk(wb, 'add gemi to Sayfa2!C'); wb.undo(); eq(val(wb, 'C2', 'Sayfa2'), null);
+});
+test('değer listesi: sütun adı eski anlam, karışık liste / süzgeç / yazım hatası açık hata, isCommand', async () => {
+  // tırnaksız sözcük tablonun başlığı ya da tek BÜYÜK harfse sütun: add Ürün to K = list Ürün append to K
+  let wb = base(); await mustOk(wb, 'add Ad to K'); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K7')], ['Ad', 'Ali', 'Ece']);
+  wb = base(); await mustOk(wb, 'add Ad, Adet to K'); eq([val(wb, 'K2'), val(wb, 'L2')], ['Ali', 10]);
+  wb = base(); await mustOk(wb, 'add A to K'); eq(val(wb, 'K2'), 'Ali', 'tek büyük harf = sütun');
+  wb = base(); await mustOk(wb, 'add Ad to K if Adet > 20'); eq([val(wb, 'K2'), val(wb, 'K3')], ['Veli', 'Ayşe'], 'sütun gönderirken süzgeç çalışır');
+  wb = base(); await mustOk(wb, 'add "Ad", "Adet" to K'); eq([val(wb, 'K2'), val(wb, 'K3')], ['Ad', 'Adet'], 'tırnak = değer (add)');
+  wb = base(); await mustOk(wb, 'list "Ad" to K'); eq(val(wb, 'K2'), 'Ali', 'list "Başlık" eskisi gibi sütun');
+  let r = await run(base(), 'add Ad, gemi to K'); ok(!r.ok); has(r.error, 'Karışık liste'); has(r.error, '"Ad"');
+  for (const [f, w] of [['add gemi, uçak to K if Adet > 5', '`if`'], ['add gemi, uçak to K rows 2:3', '`rows`'], ['add gemi, uçak to K sort Adet', '`sort`'], ['add gemi to K link', 'link']]) { r = await run(base(), f); ok(!r.ok, f); has(r.error, w, f); }
+  r = await run(base(), 'add Adt to K'); ok(!r.ok); has(r.error, '`Adet` mı'); has(r.error, '"Adt"');
+  r = await run(base(), 'add gemi to kahve'); ok(!r.ok); has(r.error, 'sütun ya da sayfa yok');
+  r = await run(base(), 'add gemi to K in Yok'); ok(!r.ok); has(r.error, 'sayfası yok');
+  r = await run(base(), 'new add gemi to Sayfa2!A'); ok(!r.ok); has(r.error, 'new');
+  const yes = ['add gemi, uçak, vapur to F name UZAK', 'add 5, 10, 15 to G', 'add gemi uçak vapur to F', 'set gemi, uçak to H', 'list "gemi", "uçak" to F', 'new add gemi uçak vapur to A name UZAK', 'add gemi to Sayfa2!F', 'add gemi to F in Sayfa2', 'add "a", "b"', 'add Ad to K'];
+  const no = ['add some milk to coffee', 'add sugar and milk', 'add gemi, uçak', 'add me to the list', 'append to', 'add gemi to F in Narnia', 'ekle bakalım'];
+  wb = base(); for (const t of yes) ok(XCMD.isCommand(t, wb), 'komut sayılmalı: ' + t); for (const t of no) ok(!XCMD.isCommand(t, wb), 'komut SAYILMAMALI: ' + t);
+  // eski biçimler bozulmadı
+  const P = XCMD.parse('append Sayfa2 choose Ürün'); ok(!P.steps[0].values && P.steps[0].append === 'Sayfa2');
+  ok(!XCMD.parse('list Ad choose 1,3 add to K').steps[0].values && !XCMD.parse('set H list Ad').steps[0].values && !XCMD.parse('add graph to K1').steps[0].values);
+  ok(XCMD.CARDS.some(c => c.template === 'add gemi, uçak, vapur to F name UZAK'), 'sözlük kartı');
+});
+test('append K / add K5 (to\'suz) = append to; kullanıcının örneği: list Müşteri and Tutar if Tutar > 4000 append K name Fazla', async () => {
+  let wb = musteri(); const f = 'list Müşteri and Tutar if Tutar > 4000 append K name Fazla';
+  ok(XCMD.isCommand(f, wb)); let r = await mustOk(wb, f);
+  eq([val(wb, 'K1'), val(wb, 'L1'), val(wb, 'K2'), val(wb, 'L2'), val(wb, 'K3'), val(wb, 'L3'), val(wb, 'K4')], ['Fazla', 'Tutar', 'Ali', 5200, 'Ayşe', 4800, null]);
+  // ikinci kez: altına ekler (append)
+  await mustOk(wb, 'list Müşteri if Tutar < 1000 add K'); eq(val(wb, 'K4'), 'Can');
+  for (const g of ['name Fazla append K list Müşteri and Tutar if Tutar > 4000', 'list Müşteri, Tutar if Tutar > 4000 ekle K name Fazla color green']) {
+    wb = musteri(); await mustOk(wb, g); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K3')], ['Fazla', 'Ali', 'Ayşe'], g);
+  }
+  wb = musteri(); await mustOk(wb, 'list Müşteri and Tutar if Tutar > 4000 append K5 name Fazla'); eq([val(wb, 'K5'), val(wb, 'K6'), val(wb, 'L7')], ['Fazla', 'Ali', 4800], 'append K5: hücre + name');
+  wb = musteri(); await mustOk(wb, 'list Müşteri append Bölge if Durum == "Bitti"'); eq(val(wb, 'D6'), 'Veli', 'başlık adı da hedef olur');
+  // sayfa adı kazanır (eski anlam) + ipucu
+  wb = mk({ Sayfa1: [['Ad'], ['x']], K: [['Ad'], ['y']] }); r = await mustOk(wb, 'append K choose all', { chooseTerm: 'y' }); eq(val(wb, 'A3'), 'y'); has(r.messages.join(' '), 'append to K');
+  // eski: append Sayfa2 choose … çalışıyor
+  wb = base(); await mustOk(wb, 'append Sayfa2 choose', { chooseTerm: 'Klavye' }); eq(val(wb, 'A8'), 'Klavye');
+  ok(XCMD.targetOf(musteri(), 'list Müşteri append K').letter === 'K', 'targetOf (ön izleme) append K');
+});
+test('başka sayfada silme / boyama: del K from Sayfa2 · del Sayfa2!K · del Sayfa2!F2:F5 · clear · del if · color', async () => {
+  const A = { active: { r: 12, c: 9 } };   // gerçek kullanımda etkin hücre hep verilir (boş hücre hedefe dönüşmemeli)
+  let wb = base(); let r = await mustOk(wb, 'del Adet from Sayfa2', A); eq(grid(wb, 'Sayfa2')[0], ['Ad', 'Fiyat', 'Kategori']); eq(val(wb, 'B1'), 'Adet', 'etkin sayfa dokunulmadı'); has(r.messages[0], '«Sayfa2» sayfasında sütun silindi');
+  wb = base(); await mustOk(wb, 'del Sayfa2!Adet', A); eq(grid(wb, 'Sayfa2')[0], ['Ad', 'Fiyat', 'Kategori']);
+  wb = base(); r = await mustOk(wb, 'del Sayfa2!B2:B3', A); eq([val(wb, 'B2', 'Sayfa2'), val(wb, 'B3', 'Sayfa2'), val(wb, 'B4', 'Sayfa2'), val(wb, 'B2')], [null, null, 1, 10]); has(r.messages[0], '«Sayfa2» sayfasında B2:B3');
+  wb = base(); await mustOk(wb, 'clear Adet from Sayfa2', A); eq([val(wb, 'B1', 'Sayfa2'), val(wb, 'B2', 'Sayfa2')], ['Adet', null]);
+  wb = base(); r = await mustOk(wb, 'del if Adet == 2 from Sayfa2', A); eq(grid(wb, 'Sayfa2').map(x => x[0]), ['Ad', 'Kalem', 'Klavye']); eq(grid(wb, 'Sayfa1').length, 7, 'etkin sayfaya satır eklenmedi'); has(r.messages.join(' '), '«Sayfa2» sayfasında 1 satır silindi');
+  wb = base(); await mustOk(wb, 'del Fiyat from Sayfa2 if Adet > 50', A); eq([val(wb, 'C3', 'Sayfa2'), val(wb, 'C2', 'Sayfa2')], [null, 899]);
+  wb = base(); r = await mustOk(wb, 'Fiyat color yellow from Sayfa2', A); ok(bg(wb, 'C2', 'Sayfa2') && !bg(wb, 'C2')); has(r.messages[0], '«Sayfa2» sayfasında');
+  wb = base(); await mustOk(wb, 'Sayfa2!B2 color yellow', A); ok(bg(wb, 'B2', 'Sayfa2') && !bg(wb, 'B3', 'Sayfa2') && !bg(wb, 'B2'));
+  wb = base(); await mustOk(wb, 'color red if Adet > 50 from Sayfa2', A); ok(bg(wb, 'A3', 'Sayfa2') && !bg(wb, 'A2', 'Sayfa2')); eq(grid(wb, 'Sayfa1').length, 7);
+  wb = base(); await mustOk(wb, 'del Sayfa2!B2:B3', A); wb.undo(); eq(val(wb, 'B2', 'Sayfa2'), 2, 'Ctrl+Z');
+  for (const t of ['del Adet from Sayfa2', 'del Sayfa2!Adet', 'del Sayfa2!B2:B3', 'clear Adet from Sayfa2', 'del if Adet == 0 from Sayfa2', 'Fiyat color yellow from Sayfa2', 'Sayfa2!B2 color yellow']) ok(XCMD.isCommand(t, base()), 'komut: ' + t);
+  // grafik eksenindeki Sayfa!aralık kaynak sayılmaz (eski)
+  ok(!XCMD.parse('add graph to K1 x Sayfa2!A2:A4 y Sayfa2!C2:C4').steps[0].from);
+  wb = base(); await mustOk(wb, 'list Sayfa2!B2 to K'); eq(val(wb, 'K2'), 2, 'başka sayfanın hücresi etkin sayfaya');
+});
+
+// =================== 29.11: same row (karşısına yazma) · sütun sütun / koşullu renk ===================
+const urun = () => mk({ Sayfa1: [['Ürün', 'Fiyat', 'Adet'], ['Kalem', 15, 3], ['Çanta', 2500, 1], ['Defter', 40, 5], ['Laptop', 3500, 2], ['Saat', 2100, 1]], Sayfa2: [] });
+const col2 = (wb, L, sheet) => [2, 3, 4, 5, 6].map(r => val(wb, L + r, sheet));
+test('same row: uyan satırlar kaynağın karşısına; eşanlamlılar; başka sayfa; uymayan satır silinmez; çakışma hataları', async () => {
+  let wb = urun(); let r = await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 2000 same row to K name Kalem, Pahalı');
+  eq([val(wb, 'K1'), val(wb, 'L1')], ['Kalem', 'Pahalı']); eq(col2(wb, 'K'), [null, 'Çanta', null, 'Laptop', 'Saat']); eq(col2(wb, 'L'), [null, 2500, null, 3500, 2100]);
+  ok(r.steps[0].sameRow && r.steps[0].cells.length === 6, 'rec: sameRow + hücreler (blok ön izlemesi)'); has(r.messages.join(' '), 'aynı satırlara');
+  // varsayılan değişmedi: sıkışık (üstten) yazar
+  wb = urun(); await mustOk(wb, 'list Ürün if Fiyat > 2000 to K'); eq(col2(wb, 'K'), ['Çanta', 'Laptop', 'Saat', null, null]);
+  for (const f of ['list Ürün if Fiyat > 2000 same rows to K', 'list Ürün if Fiyat > 2000 aynı satır to K', 'list Ürün if Fiyat > 2000 to K aynı satıra', 'list Ürün if Fiyat > 2000 karşısına to K', 'list Ürün if Fiyat > 2000 yanına to K', 'beside to K list Ürün if Fiyat > 2000', 'Fiyat > 2000 list Ürün same row to K']) {
+    wb = urun(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); eq(col2(wb, 'K'), [null, 'Çanta', null, 'Laptop', 'Saat'], f);
+  }
+  // başka sayfa: aynı satır numarası
+  wb = urun(); r = await mustOk(wb, 'list Ürün if Fiyat > 2000 same row to Sayfa2!B'); eq(col2(wb, 'B', 'Sayfa2'), [null, 'Çanta', null, 'Laptop', 'Saat']); has(r.messages.join(' '), '«Sayfa2» sayfasında');
+  // uymayan satırlardaki eski değer silinmez; dolu uyan hücre onay ister
+  wb = urun(); await mustOk(wb, 'add x, y, z, t, u to K'); r = await run(wb, 'list Ürün if Fiyat > 2000 same row to K'); ok(!r.ok && r.needConfirm); has(r.error, '3 dolu hücre', 'yalnız uyan 3 hücre sorulur');
+  await mustOk(wb, 'list Ürün if Fiyat > 2000 same row to K', { overwrite: true }); eq(col2(wb, 'K'), ['x', 'Çanta', 'z', 'Laptop', 'Saat']);
+  wb.undo(); eq(col2(wb, 'K'), ['x', 'y', 'z', 't', 'u'], 'Ctrl+Z');
+  for (const [f, w] of [['list Ürün same row to K5', 'hücreden aşağı'], ['list Ürün sort Fiyat same row to K', 'sort'], ['list Ürün top 2 Fiyat same row to K', 'top'], ['list Ürün choose 1,3 same row to K', 'choose'], ['list Ürün unique same row to K', 'unique'],
+    ['list Ürün same row append to K', 'append to'], ['list Ürün same row', 'hedef sütun'], ['list Ürün same row to Yedek', 'hedef sütun'], ['add a, b same row to K', 'same row']]) { r = await run(urun(), f); ok(!r.ok, f); has(r.error, w, f); }
+  ok(XCMD.wordInfo('karşısına') && XCMD.wordInfo('same'), 'sözlük'); for (const t of ['aynı satır', 'yanına', 'sit beside me', 'karşısına geç']) ok(!XCMD.isCommand(t, urun()), 'komut SAYILMAMALI: ' + t);
+});
+test('sütun sütun renk: color yellow Pahalı · color yellow K · birden çok renk · when / ikinci if koşulu · eski davranış', async () => {
+  const U = 'list Ürün, Fiyat if Fiyat > 2000 same row to K name Kalem, Pahalı';
+  let wb = urun(); await mustOk(wb, U + ' color yellow Pahalı'); eq([2, 3, 4, 5, 6].map(r => !!bg(wb, 'L' + r)), [false, true, false, true, true]); ok(!bg(wb, 'K3') && !bg(wb, 'L1'), 'yalnız Pahalı veri hücreleri');
+  wb = urun(); await mustOk(wb, U + ' color yellow L'); ok(bg(wb, 'L3') && !bg(wb, 'K3'), 'hedef harfiyle');
+  wb = urun(); await mustOk(wb, U + ' color yellow Fiyat'); ok(bg(wb, 'L3') && !bg(wb, 'K3') && !bg(wb, 'B3'), 'kaynak adıyla → yazıldığı sütun');
+  // kullanıcının ikinci cümlesi + sıra serbest
+  const F2 = [U + ' color green Kalem color red Pahalı when Fiyat > 3000', 'color green Kalem color red Pahalı when Fiyat > 3000 ' + U, 'name Kalem, Pahalı color red Pahalı olunca Fiyat > 3000 same row color green Kalem to K list Ürün, Fiyat if Fiyat > 2000',
+    U + ' color green Kalem color red Pahalı if Fiyat > 3000'];
+  let ref = null;
+  for (const f of F2) {
+    wb = urun(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); const r = await mustOk(wb, f); const snap = J(wb.toJSON());
+    if (!ref) { ref = snap; eq([bg(wb, 'K3'), bg(wb, 'K5'), bg(wb, 'K6'), bg(wb, 'L3'), bg(wb, 'L5'), bg(wb, 'L6'), bg(wb, 'K2')], ['#c6efce', '#c6efce', '#c6efce', null, '#ffc7ce', null, null]); has(r.messages.join(' '), 'Renk:'); }
+    else eq(snap, ref, 'sıra: ' + f);
+  }
+  // koşul sıkışık yazımda da kaynak satırla değerlendirilir; value kullanılabilir
+  wb = urun(); await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 2000 to K name Kalem, Pahalı color red Pahalı when value == "Laptop"'); eq([bg(wb, 'L2'), bg(wb, 'L3'), bg(wb, 'L4')], [null, '#ffc7ce', null], 'value = ilk kaynak (Ürün)');
+  wb = urun(); await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 2000 to K name Kalem, Pahalı color red Pahalı when Fiyat > 3000'); eq([bg(wb, 'L2'), bg(wb, 'L3'), bg(wb, 'L4')], [null, '#ffc7ce', null], 'sıkışık: Laptop 2. yazılan satır');
+  // eski: tek if = süzgeç, color = bütün yazılan hücreler
+  wb = urun(); await mustOk(wb, 'list Ürün, Fiyat to K color red if Fiyat > 2000'); eq([val(wb, 'K2'), val(wb, 'K4'), val(wb, 'K5'), !!bg(wb, 'K2'), !!bg(wb, 'L4')], ['Çanta', 'Saat', null, true, true]);
+  wb = urun(); await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 2000 to K name Kalem, Pahalı color yellow'); ok(bg(wb, 'K2') && bg(wb, 'L4') && !bg(wb, 'K5'));
+  // hedefsiz boyama (st.paint) ile çakışmaz: F color yellow · color yellow F2:F4 · make yellow B2
+  wb = urun(); let r = await mustOk(wb, 'Fiyat color yellow'); ok(!r.list && bg(wb, 'B2') && !bg(wb, 'A2'));
+  wb = urun(); await mustOk(wb, 'color yellow B2:B3 if Fiyat > 100'); ok(bg(wb, 'B3') && !bg(wb, 'B2'));
+  wb = urun(); await mustOk(wb, 'color red when Fiyat > 3000'); ok(bg(wb, 'A5') && !bg(wb, 'A3'), 'hedefsiz when = süzgeç');
+  // hatalar
+  r = await run(urun(), U + ' color yellow Ucuz'); ok(!r.ok); has(r.error, 'yazılan sütunlardan biri değil'); has(r.error, 'L «Pahalı»');
+  r = await run(urun(), 'Fiyat color yellow Adet color red'); ok(!r.ok); has(r.error, 'Birden çok `color`');
+  r = await run(urun(), U + ' color red Pahalı when'); ok(!r.ok); has(r.error, 'koşul gerekli');
+  // değer listesinde sütun rengi olur, koşullu renk olmaz
+  wb = urun(); await mustOk(wb, 'add gemi, uçak to K name UZAK color yellow UZAK'); ok(bg(wb, 'K2') && bg(wb, 'K3'));
+  r = await run(urun(), 'add gemi to K color red when Fiyat > 5'); ok(!r.ok); has(r.error, 'koşullu renk');
+  const P = XCMD.parse(U + ' color green Kalem color red Pahalı when Fiyat > 3000'); eq(P.errors, []); eq(P.steps[0].colorRules.map(c => [c.value, c.cols, c.cond && c.cond.src]), [['green', ['Kalem'], null], ['red', ['Pahalı'], 'Fiyat > 3000']]);
+});
+
+// =================== 29.11: sütun boyu lookup · aynı sayfada lookup ===================
+const siparis = () => mk({ Sayfa1: [['Ürün', 'Adet', 'Kategori'], ['Kalem', 3, null], ['Klavye', 1, null], ['Silgi', 4, null], ['Kulaklık', 2, null]],
+  Sayfa2: [['Ad', 'Fiyat', 'Kategori'], ['Kulaklık', 899, 'Elektronik'], ['Kalem', 12.5, 'Kırtasiye'], ['Klavye', 1250, 'Elektronik']], Bos: [] });
+test('sütun boyu lookup: lookup Ürün in Sayfa2 get Kategori to C — her satıra göreli canlı formül; çok sütun, name, by, Türkçe, onay, hatalar', async () => {
+  let wb = siparis(); let r = await mustOk(wb, 'lookup Ürün in Sayfa2 get Kategori to C', { overwrite: false });
+  eq(fml(wb, 'C2'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A2,Sayfa2!A:A,0)),"")'); eq(fml(wb, 'C5'), 'IFERROR(INDEX(Sayfa2!C:C,MATCH(A5,Sayfa2!A:A,0)),"")');
+  eq([2, 3, 4, 5].map(n => val(wb, 'C' + n)), ['Kırtasiye', 'Elektronik', '', 'Elektronik']); eq(val(wb, 'C1'), 'Kategori', 'dolu başlık korunur');
+  has(r.messages[0], '«Ürün» sütununun her satırı'); has(r.messages[0], '1 satırın değeri kaynakta yok'); eq([r.steps[0].kind, r.steps[0].mode, r.steps[0].cells.length], ['lookup', 'column', 4]);
+  // canlı: kaynak değişince güncellenir
+  wb.begin(); wb.patchCell(1, 2, 2, { v: 'Ofis', f: null }); wb.end(); wb.recalc(); eq(val(wb, 'C2'), 'Ofis');
+  // anahtar: aynı adlı başlık yoksa ilk metin sütunu; by ile; çok sütun + name; Türkçe; sıra serbest; yeni başlıklı sütun
+  for (const f of ['lookup Ürün in Sayfa2 get Fiyat, Kategori to E name Birim, Tür', 'bul Ürün in Sayfa2 getir Fiyat ve Kategori to E name Birim, Tür', 'lookup A in Sayfa2 by Ad get Fiyat, Kategori to E name Birim, Tür', 'get Fiyat, Kategori in Sayfa2 to E name Birim, Tür lookup Ürün']) {
+    wb = siparis(); ok(XCMD.isCommand(f, wb), 'komut: ' + f); await mustOk(wb, f); eq([val(wb, 'E1'), val(wb, 'F1'), val(wb, 'E2'), val(wb, 'F3'), val(wb, 'E4')], ['Birim', 'Tür', 12.5, 'Elektronik', ''], f);
+  }
+  wb = siparis(); await mustOk(wb, 'lookup Ürün in Sayfa2 get Fiyat to Tutar'); eq([val(wb, 'D1'), val(wb, 'D3')], ['Tutar', 1250], 'to YeniBaşlık → tablonun sağına');
+  wb = siparis(); await mustOk(wb, 'lookup Ürün in Sayfa2 get all to E'); eq([val(wb, 'E1'), val(wb, 'F1'), val(wb, 'F5')], ['Fiyat', 'Kategori', 'Elektronik']);
+  wb = siparis(); await mustOk(wb, 'lookup Ürün in Sayfa2 get Fiyat to Bos!B'); eq([fml(wb, 'B3', 'Bos'), val(wb, 'B3', 'Bos'), val(wb, 'B1', 'Bos')], ['IFERROR(INDEX(Sayfa2!B:B,MATCH(Sayfa1!A3,Sayfa2!A:A,0)),"")', 1250, 'Fiyat'], 'başka sayfaya: aynı satır numaraları');
+  // dolu hedef: onay; geri al tek adım
+  wb = siparis(); await mustOk(wb, 'lookup Ürün in Sayfa2 get Fiyat to E'); r = await run(wb, 'lookup Ürün in Sayfa2 get Kategori to E'); ok(!r.ok && r.needConfirm);
+  await mustOk(wb, 'lookup Ürün in Sayfa2 get Kategori to E', { confirm: async () => true }); eq(val(wb, 'E2'), 'Kırtasiye'); wb.undo(); eq(val(wb, 'E2'), 12.5, 'Ctrl+Z');
+  // tek, anlaşılır hata (zincirleme "Kaynak iki kez" değil)
+  for (const [t, m] of [['lookup Ürün in Sayfa2 get Kategori', 'hedef sütun gerekli'], ['lookup Yok in Sayfa2 get Kategori to C', 'bulunamadı'], ['lookup Ürün in Sayfa2 get Yok to E', 'bulunamadı'], ['lookup Ürün in Sayfa9 get Fiyat to E', 'sayfası yok'],
+    ['lookup Ürün in Sayfa2 get Fiyat to A', 'aranan «Ürün»'], ['lookup Ürün in Sayfa2 get Fiyat to E with list', 'açılır liste'], ['lookup H1 in Sayfa2 get Fiyat to E', 'hedef bir hücre']]) {
+    r = await run(siparis(), t); ok(!r.ok, t); has(r.error, m, t); eq(r.error.split('\n').length, 1, 'tek hata: ' + t); ok(!/iki kez/.test(r.error), t);
+  }
+  ok(XCMD.CARDS.some(c => /lookup Ürün in Sayfa2/.test(c.template || '')), 'sözlük kartı');
+});
+test('aynı sayfada lookup: in yazılmazsa etkin sayfa; tablo aralığı ($A$2:$A$5); döngüsel hedef reddedilir', async () => {
+  let wb = siparis(); await mustOk(wb, 'lookup H1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")');
+  wb.begin(); wb.patchCell(0, 0, 7, { v: 'Silgi', f: null }); wb.end(); wb.recalc(); eq(val(wb, 'I1'), 4);
+  wb = siparis(); await mustOk(wb, 'lookup H1 by Ürün get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")');
+  wb = siparis(); await mustOk(wb, 'lookup H1 in Sayfa1 get Adet to I1'); eq(fml(wb, 'I1'), 'IFERROR(INDEX($B$2:$B$5,MATCH($H$1,$A$2:$A$5,0)),"")', 'in EtkinSayfa = in yazmamak');
+  // arama hücresi tablonun altında, aranan sütunda (A8): bütün sütun kendini bulurdu; tablo aralığıyla doğru
+  wb = siparis(); wb.begin(); wb.patchCell(0, 7, 0, { v: 'Klavye', f: null }); wb.end(); wb.recalc(); await mustOk(wb, 'lookup A8 get Adet to B8'); eq([fml(wb, 'B8'), val(wb, 'B8')], ['IFERROR(INDEX($B$2:$B$5,MATCH($A$8,$A$2:$A$5,0)),"")', 1]);
+  // sütun boyu, aynı sayfa
+  wb = siparis(); await mustOk(wb, 'lookup Ürün get Adet to E name Stok'); eq([val(wb, 'E1'), val(wb, 'E3'), fml(wb, 'E3')], ['Stok', 1, 'IFERROR(INDEX($B$2:$B$5,MATCH(A3,$A$2:$A$5,0)),"")']);
+  // döngüsel: hedef aranan / getirilen sütunda
+  for (const [t, m] of [['lookup H1 get Adet to B3', 'döngüsel'], ['lookup Ürün get Adet to B', 'döngüsel'], ['lookup Ürün by Ürün get Adet to A', 'aranan']]) { const r = await run(siparis(), t, { overwrite: true }); ok(!r.ok, t); has(r.error, m, t); }
+  wb = siparis(); await mustOk(wb, 'lookup Ürün get Adet to C', { overwrite: true }); eq(val(wb, 'C4'), 4, 'tablonun başka (aranmayan) sütunu güvenli');
+  for (const t of ['lookup H1 get Adet to I1', 'lookup Ürün get Adet to E', 'bul Ürün in Sayfa2 getir Kategori to C']) ok(XCMD.isCommand(t, siparis()), 'komut: ' + t);
+});
+
+// ---------- hücre dili (29.11.2026): hücre kaynağı · özet hedef + koşul · hücre taşıma · it · canlı kural ----------
+// A Ad · B Adet · C Fiyat · D Durum · E Tarih — 5 satır; Sayfa2: A Ürün · B Fiyat
+const hd = () => mk({
+  Sayfa1: [['Ad', 'Adet', 'Fiyat', 'Durum', 'Tarih'], ['Kalem', 10, 5, 'Aktif', D('2026-11-20')], ['Defter', 3, 20, 'Bitti', D('2026-11-21')], ['Silgi', 25, 2, 'Aktif', D('2026-11-22')], ['Çanta', 1, 300, 'Bekliyor', D('2026-11-23')], ['Kitap', 7, 40, 'Aktif', D('2026-11-24')]],
+  Sayfa2: [['Ürün', 'Fiyat'], ['Kalem', 6], ['Defter', 22]] });
+const HD = { Adet: [10, 3, 25, 1, 7], Fiyat: [5, 20, 2, 300, 40], Durum: ['Aktif', 'Bitti', 'Aktif', 'Bekliyor', 'Aktif'] };
+const near = (a, b, msg) => ok(typeof a === 'number' && Math.abs(a - b) < 1e-9, (msg ? msg + ': ' : '') + 'beklenen ' + b + ', gelen ' + J(a));
+
+test('hücre kaynağı: list / get / link / hesap aralıktan; çok sütun, başka sayfa, boş aralık, kötü adres, uyumsuz aralık', async () => {
+  let wb = hd(); await mustOk(wb, 'list C2:C4 to K1'); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], [5, 20, 2, null], 'başlık yazılmaz');
+  wb = hd(); await mustOk(wb, 'get B2:C3 to K1'); eq([val(wb, 'K1'), val(wb, 'L1'), val(wb, 'K2'), val(wb, 'L2')], [10, 5, 3, 20], 'çok sütun yan yana');
+  wb = hd(); await mustOk(wb, 'get Sayfa2!B2 to K1'); eq(val(wb, 'K1'), 6, 'başka sayfa');
+  wb = hd(); await mustOk(wb, 'al Sayfa2!B2:B3 to K1'); eq([val(wb, 'K1'), val(wb, 'K2')], [6, 22], 'Türkçe al');
+  wb = hd(); await mustOk(wb, 'link C2:C3 to K1'); ok(/C2/.test(fml(wb, 'K1')), 'bağlantı formülü: ' + fml(wb, 'K1'));
+  wb.begin(); wb.patchCell(0, 1, 2, { v: 99, f: null }); wb.end(); wb.recalc(); eq(val(wb, 'K1'), 99, 'link canlı');
+  wb = hd(); await mustOk(wb, 'C2:C4 * 2 to K1'); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K3')], [10, 40, 4], 'hesap');
+  wb = hd(); await mustOk(wb, 'list C2:C4 * 2 to K1 name İki'); eq([val(wb, 'K1'), val(wb, 'K2')], ['İki', 10], 'name başlık yazar');
+  wb = hd(); let r = await run(wb, 'list H2:H4 to K1'); ok(!r.ok || /boş/.test((r.messages || []).join(' ')), 'boş aralık açık'); eq(val(wb, 'K1'), null);
+  for (const t of ['list B2:B3, C2:C4 to K1', 'list ZZZZ2:ZZZZ4 to K1', 'list C2:C4, Ad to K1']) { r = await run(hd(), t); ok(!r.ok && r.error, 'açık hata: ' + t); }
+  wb = hd(); await mustOk(wb, 'list C3 to K'); eq([val(wb, 'K2'), val(wb, 'K1')], [20, null], 'tek hücre → K sütununun ilk veri hücresi (başlıksız)');
+  for (const t of ['get C2:C4 to K1', 'list C2:C4 to K1', 'link Sayfa2!B2 to K1', 'C2:C4 * 2 to K1']) ok(XCMD.isCommand(t, hd()), 'komut: ' + t);
+  ok(!XCMD.isCommand('SUM(A1:A3)', hd()), 'formül komut sayılmaz');
+});
+
+test('özet: hedefe yazar (tablo kopyalanmaz), koşul ÇOKEĞER… formülüyle, rows / top / choose açık liste; hepsi JS değeriyle aynı', async () => {
+  let wb = hd(); await mustOk(wb, 'avg Fiyat to K1');
+  ok(/AVERAGE\(C2:C6\)/.test(fml(wb, 'K1')), fml(wb, 'K1')); near(val(wb, 'K1'), 367 / 5); eq([val(wb, 'K2'), val(wb, 'L1'), val(wb, 'A7')], [null, null, null], 'tablo kopyalanmadı, özet satırı eklenmedi');
+  wb = hd(); await mustOk(wb, 'avg Fiyat if Durum == "Aktif" to K1'); ok(/AVERAGEIFS/.test(fml(wb, 'K1')), fml(wb, 'K1')); near(val(wb, 'K1'), 47 / 3, 'koşul uygulanır');
+  wb.begin(); wb.patchCell(0, 2, 3, { v: 'Aktif', f: null }); wb.end(); wb.recalc(); near(val(wb, 'K1'), 67 / 4, 'formül canlı');
+  wb = hd(); await mustOk(wb, 'sum Adet if Durum == "Yok" to K1'); eq(val(wb, 'K1'), 0); ok(/SUMIFS/.test(fml(wb, 'K1')), 'uyan yoksa da canlı formül');
+  wb = hd(); await mustOk(wb, 'count Ad if Adet > 5 to K1'); eq(val(wb, 'K1'), 3); ok(/COUNTIFS/.test(fml(wb, 'K1')));
+  wb = hd(); await mustOk(wb, 'max Fiyat if Adet > 5 and Durum == "Aktif" to K1'); eq(val(wb, 'K1'), 40); ok(/MAXIFS/.test(fml(wb, 'K1')));
+  wb = hd(); await mustOk(wb, 'min Fiyat if Tarih > "2026-11-21" to K1'); eq(val(wb, 'K1'), 2);
+  wb = hd(); await mustOk(wb, 'sum Adet * Fiyat to K1'); eq(val(wb, 'K1'), 50 + 60 + 50 + 300 + 280); ok(/SUMPRODUCT/.test(fml(wb, 'K1')));
+  wb = hd(); await mustOk(wb, 'sum C2:C4 to K1'); eq(val(wb, 'K1'), 27);
+  wb = hd(); await mustOk(wb, 'topla Fiyat if Durum == "Aktif" to K1'); eq(val(wb, 'K1'), 47, 'Türkçe');
+  wb = hd(); await mustOk(wb, 'sum Fiyat to Sayfa2!D1'); eq(val(wb, 'D1', 'Sayfa2'), 367, 'başka sayfaya');
+  wb = hd(); await mustOk(wb, 'sum Fiyat'); eq(val(wb, 'C7'), 367, 'hedefsiz: tablonun altına'); ok(/SUM\(C2:C6\)/.test(fml(wb, 'C7')));
+  wb = hd(); await mustOk(wb, 'sum Fiyat to K1 color green'); eq(bg(wb, 'K1') != null, true, 'color sonuç hücresini boyar');
+  // seçili satırlar: açık hücre listesi (sessiz yanlış yok)
+  wb = hd(); await mustOk(wb, 'sum Fiyat rows 2:3 to K1'); eq(val(wb, 'K1'), 25, 'rows = sayfa satır numarası');
+  wb = hd(); await mustOk(wb, 'sum Fiyat top 2 Adet to K1'); eq(val(wb, 'K1'), 7, 'top: Adet 25 (2) + 10 (5)');
+  const r = await run(hd(), 'sum Fiyat * 2'); ok(!r.ok && r.error, 'hesap hedefsiz: açık hata');
+});
+
+test('özet matrisi: sum/avg/min/max/count × (yok · if · and · rows · top) × hedef — sonuç her zaman JS hesabıyla aynı', async () => {
+  const scopes = [['', [0, 1, 2, 3, 4]], [' if Durum == "Aktif"', [0, 2, 4]], [' if Adet > 5 and Fiyat < 30', [0, 2]], [' rows 3:5', [1, 2, 3]], [' top 2 Fiyat', [3, 4]], [' if Fiyat > 1000', []]];
+  const js = { sum: v => v.reduce((a, b) => a + b, 0), avg: v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null, min: v => v.length ? Math.min(...v) : 0, max: v => v.length ? Math.max(...v) : 0, count: v => v.length };
+  for (const fn of Object.keys(js)) for (const [sc, idx] of scopes) for (const tgt of [' to K1', ' to Sayfa2!F3']) {
+    const t = fn + ' Fiyat' + sc + tgt, wb = hd(), r = await run(wb, t);
+    if (!r.ok) { ok(r.error, 'açık hata: ' + t); continue; }
+    const got = tgt === ' to K1' ? val(wb, 'K1') : val(wb, 'F3', 'Sayfa2'), want = js[fn](idx.map(i => HD.Fiyat[i]));
+    if (want == null) ok(got == null || typeof got === 'object' || /DIV|#/.test(String(wb.display(si(wb, tgt === ' to K1' ? null : 'Sayfa2'), tgt === ' to K1' ? 0 : 2, tgt === ' to K1' ? 10 : 5))), 'boş ortalama hata / boş: ' + t);
+    else near(got, want, t);
+  }
+});
+
+test('hücre taşıma: move K1:K3 to M1 kes-yapıştır; formüller yeni yeri gösterir, ezilen #REF!, yön, başka sayfa, onay', async () => {
+  let wb = hd(); wb.begin(); wb.patchCell(0, 0, 7, { v: null, f: XF.toStore('C2*2') }); wb.patchCell(0, 1, 7, { v: null, f: XF.toStore('SUM(C2:C3)') }); wb.end(); wb.recalc();
+  await mustOk(wb, 'move C2:C3 to K1');
+  eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'C2'), val(wb, 'C3')], [5, 20, null, null], 'kes-yapıştır');
+  eq([fml(wb, 'H1'), fml(wb, 'H2')], ['K1*2', 'SUM(K1:K2)'], 'başvurular taşındı'); eq(val(wb, 'H2'), 25);
+  wb = hd(); await mustOk(wb, 'move B2:B3 down 10'); eq([val(wb, 'B12'), val(wb, 'B13'), val(wb, 'B2')], [10, 3, null], 'yön');
+  wb = hd(); await mustOk(wb, 'move C2:C3 to Sayfa2!D1'); eq([val(wb, 'D1', 'Sayfa2'), val(wb, 'D2', 'Sayfa2')], [5, 20], 'başka sayfa');
+  // dolu hedef: onay sorulur; reddedilirse değişmez
+  wb = hd(); let asked = 0; let r = await run(wb, 'move C2:C3 to B2', { confirm: async () => { asked++; return false; } }); ok(asked === 1 && !r.ok, 'dolu hedefte onay'); eq(val(wb, 'C2'), 5);
+  wb = hd(); wb.begin(); wb.patchCell(0, 0, 7, { v: null, f: XF.toStore('B3+1') }); wb.end(); wb.recalc(); await mustOk(wb, 'taşı C2:C3 to B2', { overwrite: true }); has(String(fml(wb, 'H1')), '#REF!', 'ezilen hücreye bakan #REF!');
+  for (const t of ['move C2:C3, D2 to K1', 'move C2:C3 to ZZZZ1']) { r = await run(hd(), t); ok(!r.ok && r.error, 'açık hata: ' + t); }
+  wb = hd(); await mustOk(wb, 'move C2:C3 to K1'); wb.undo(); eq([val(wb, 'C2'), val(wb, 'K1')], [5, null], 'Ctrl+Z tek adım');
+});
+
+test('it / bunu: önceki adımın yazdığı hücreler; ilk adımda / hücresiz adımda açık hata', async () => {
+  let wb = hd(); await mustOk(wb, 'list Ad if Adet > 5 to K then it color yellow'); eq([bg(wb, 'K2') != null, bg(wb, 'K4') != null, bg(wb, 'K1')], [true, true, null], 'yalnız yazılan hücreler (başlık değil)');
+  wb = hd(); await mustOk(wb, 'get C2:C4 to K1 then it color green'); eq([bg(wb, 'K1') != null, bg(wb, 'K3') != null, bg(wb, 'K4')], [true, true, null]);
+  wb = hd(); await mustOk(wb, 'sum Fiyat to K1 then it color red'); ok(bg(wb, 'K1') != null, 'özet hücresi');
+  wb = hd(); await mustOk(wb, 'get C2:C3 to K1 then move it to M5'); eq([val(wb, 'M5'), val(wb, 'M6'), val(wb, 'K1')], [5, 20, null], 'it taşınır');
+  wb = hd(); await mustOk(wb, 'get C2:C4 to K1 then sum it to K10'); eq(val(wb, 'K10'), 27, 'it toplanır');
+  wb = hd(); await mustOk(wb, 'list Ad to K sonra bunu kırmızı boya'); ok(bg(wb, 'K2') != null, 'Türkçe bunu … boya');
+  wb = hd(); await mustOk(wb, 'get C2:C4 to K1 then rule it > 10 color red'); eq(wb.sheets[0].cf.length, 1, 'it ile kural');
+  let r = await run(hd(), 'it color red'); ok(!r.ok && /it|önceki/.test(r.error), 'ilk adım: ' + r.error);
+  r = await run(hd(), 'list Ad then it color red'); ok(!r.ok && r.error, 'hücre yazmayan adım: açık hata');
+  ok(XCMD.isCommand('get C2:C4 to K1 then it color yellow', hd()), 'isCommand');
+});
+
+test('canlı kural: rule · live · rules · del rule; veri değişince renk değişir; türler ve hatalar', async () => {
+  let wb = hd(); await mustOk(wb, 'rule Fiyat > 10 color red'); const cf = wb.sheets[0].cf;
+  eq(cf.length, 1); eq([cf[0].range.c1, cf[0].range.r1, cf[0].range.r2], [2, 1, 5], 'Fiyat veri alanı'); ok(cf[0].live && cf[0].src, 'kaynak metni saklanır');
+  ok(wb.cfStyle(0, 2, 2), 'C3 = 20 boyanır'); ok(!wb.cfStyle(0, 1, 2), 'C2 = 5 boyanmaz');
+  wb.begin(); wb.patchCell(0, 1, 2, { v: 50, f: null }); wb.end(); wb.recalc(); ok(wb.cfStyle(0, 1, 2), 'veri değişince boyanır');
+  let r = await mustOk(wb, 'rules'); has(r.messages.join(' '), '1');
+  await mustOk(wb, 'del rule 1'); eq(wb.sheets[0].cf.length, 0, 'silindi');
+  wb = hd(); await mustOk(wb, 'kural Fiyat > 10 renk kırmızı'); eq(wb.sheets[0].cf.length, 1, 'Türkçe');
+  wb = hd(); await mustOk(wb, 'rule Durum == "Aktif" color pink row'); const rr = wb.sheets[0].cf[0]; eq([rr.range.c1, rr.range.c2], [0, 4], 'row = bütün satır'); ok(wb.cfStyle(0, 1, 0) && !wb.cfStyle(0, 2, 0));
+  wb = hd(); await mustOk(wb, 'rule Fiyat top 2 color green'); ok(wb.cfStyle(0, 4, 2) && wb.cfStyle(0, 5, 2) && !wb.cfStyle(0, 1, 2), 'top 2');
+  wb = hd(); await mustOk(wb, 'rule Ad contains "ta" text blue'); ok(wb.cfStyle(0, 4, 0) && wb.cfStyle(0, 5, 0) && !wb.cfStyle(0, 1, 0), 'içerir (Çanta, Kitap)');
+  wb = hd(); await mustOk(wb, 'rule Ad ends "m" color yellow'); ok(wb.cfStyle(0, 1, 0) && !wb.cfStyle(0, 2, 0), 'biter');
+  wb = hd(); await mustOk(wb, 'rule Fiyat between 10 and 50 bold'); ok(wb.cfStyle(0, 2, 2) && wb.cfStyle(0, 5, 2) && !wb.cfStyle(0, 4, 2), 'arası');
+  wb = hd(); await mustOk(wb, 'rule Fiyat icons flags'); const ic = wb.cfStyle(0, 4, 2); ok(ic && ic.icon === 'up' && ic.iconSet, 'simge takımı: ' + J(ic));
+  wb = hd(); await mustOk(wb, 'rule Fiyat scale');
+  wb = hd(); await mustOk(wb, 'color orange if Adet > 5 live'); ok(wb.sheets[0].cf.length === 1 && wb.cfStyle(0, 1, 0) && !wb.cfStyle(0, 2, 0), 'live = canlı kural');
+  eq(bg(wb, 'A2'), null, 'live: hücreye kalıcı boya yazılmaz');
+  wb = hd(); await mustOk(wb, 'Fiyat color yellow if Fiyat > 10 canlı'); ok(wb.cfStyle(0, 2, 2) && !wb.cfStyle(0, 2, 0), 'yalnız Fiyat sütunu');
+  wb = hd(); await mustOk(wb, 'rule Fiyat > 10 color red then rule Adet top 2 color green then del rule Fiyat'); eq(wb.sheets[0].cf.length, 1, 'sütunla silme');
+  await mustOk(wb, 'del rules'); eq(wb.sheets[0].cf.length, 0, 'hepsi');
+  wb = hd(); await mustOk(wb, 'rule Fiyat > 10 color red'); await mustOk(wb, 'rule Fiyat > 10 color red'); eq(wb.sheets[0].cf.length, 1, 'aynı kural ikinci kez eklenmez');
+  wb = hd(); await mustOk(wb, 'rule Fiyat > 10 color red'); wb.undo(); eq(wb.sheets[0].cf.length, 0, 'Ctrl+Z');
+  for (const t of ['rule Fiyat > 10', 'rule Yok > 3 color red', 'list Ad rows 1:2 color red live', 'del rule 9', 'list Ad append to K live']) { r = await run(hd(), t); ok(!r.ok && r.error, 'açık hata: ' + t); }
+  ok(XCMD.isCommand('rule Fiyat > 10 color red', hd()) && XCMD.isCommand('rules from Sayfa2', hd()) && XCMD.isCommand('del rule 1', hd()), 'isCommand');
+  ok(!XCMD.isCommand('rules', hd()), 'tek kelime hücre metni komut sayılmaz (list gibi)');
+});
+
+test('model cfEval: ends · date dönemi · top/bottom yüzde · simge takımı (3/4/5)', async () => {
+  const wb = hd(), R = (o, a) => Object.assign({ range: { r1: 1, c1: a, r2: 5, c2: a }, style: { bg: '#f00' } }, o);
+  ok(wb.cfEval(0, R({ type: 'ends', a: 'em' }, 0), 'Kalem', 1, 0) && !wb.cfEval(0, R({ type: 'ends', a: 'em' }, 0), 'Silgi', 3, 0), 'ends');
+  const top = R({ type: 'top', a: 20, pct: true }, 2); ok(wb.cfEval(0, top, 300, 4, 2) && !wb.cfEval(0, top, 40, 5, 2), 'top %20 = 1 hücre');
+  const bot = R({ type: 'bottom', a: 40, pct: true }, 2); ok(wb.cfEval(0, bot, 2, 3, 2) && wb.cfEval(0, bot, 5, 1, 2) && !wb.cfEval(0, bot, 20, 2, 2), 'bottom %40 = 2 hücre');
+  const ic = R({ type: 'icons', set: '5Arrows', style: {} }, 2); const a = wb.cfEval(0, ic, 300, 4, 2), b = wb.cfEval(0, ic, 2, 3, 2);
+  eq([a.icon, a.iconCount, a.iconLevel, b.icon, b.iconLevel], ['up', 5, 5, 'down', 1]);
+  const now = XF.nowSerial ? XF.nowSerial() : null;
+  if (now != null) { const d = R({ type: 'date', period: 'today' }, 4); ok(wb.cfEval(0, d, Math.floor(now), 1, 4) && !wb.cfEval(0, d, Math.floor(now) - 3, 1, 4), 'today'); }
+});
+
+test('birleşim matrisi: her komut × to / if / rows / top / color / name / then / it / live → doğru ya da açık hata (istisna yok)', async () => {
+  const cmds = ['list Ad', 'get C2:C4', 'C2:C4 * 2', 'sum Fiyat', 'avg Fiyat', 'count Ad', 'move C2:C3', 'rule Fiyat > 10', 'color red', 'link C2:C3', 'del rule 1'];
+  const sufs = [' to K1', ' if Adet > 5', ' rows 1:2', ' top 2 Adet', ' color green', ' name X', ' then it color yellow', ' live', ' to K1 then it color yellow', ' if Adet > 5 to K1 name X color green'];
+  let okN = 0, errN = 0;
+  for (const c of cmds) for (const s of sufs) {
+    const t = c + s, wb = hd(); let r;
+    try { r = await run(wb, t, { overwrite: true }); } catch (e) { throw new Error('istisna: «' + t + '» ' + e.message); }
+    if (r.ok) { okN++; ok(Array.isArray(r.messages), t); } else { errN++; ok(typeof r.error === 'string' && r.error.length > 3, 'hata metni boş: ' + t); }
+    // özet + hedef: değer JS ile aynı olmalı
+    if (r.ok && /^(sum|avg|count) /.test(c) && / to K1/.test(s)) {
+      const idx = / if Adet > 5/.test(s) ? [0, 2, 4] : [0, 1, 2, 3, 4], v = idx.map(i => HD.Fiyat[i]);
+      const want = c.startsWith('sum') ? v.reduce((a, b) => a + b, 0) : c.startsWith('avg') ? v.reduce((a, b) => a + b, 0) / v.length : v.length;
+      near(val(wb, / name X/.test(s) ? 'K2' : 'K1'), want, t);
+    }
+    if (r.ok && / live$/.test(s)) ok(wb.sheets[0].cf.length >= 1 || /^del rule/.test(c), 'live başarılıysa kural kurulmuş olmalı: ' + t);
+  }
+  ok(okN > 20 && errN > 5, 'matris dengesi ok=' + okN + ' hata=' + errN);
+});
+
+// ---------- sayfalar arası canlı liste + kuralı başka sayfalara uyarlama ----------
+function liveBook() {
+  return mk({
+    Sayfa1: [['Müşteri', 'Tutar', 'Adet'], ['Ali', 5000, 3], ['Veli', 2000, 8], ['Ayşe', 7000, 1], ['Can', 4500, 9], ['Ece', 100, 4]],
+    Sayfa2: [],
+    Sayfa3: [['Ürün', 'Fiyat'], ['A', 5000], ['B', 100], ['C', 3500]]
+  });
+}
+const YES = { confirm: async () => true };
+const IOR = g => XF.addr(g.r1, g.c1) + ':' + XF.addr(g.r2, g.c2);
+const col = (wb, sheet, c, r1, r2) => { const i = si(wb, sheet), o = []; for (let r = r1; r <= r2; r++) { const v = wb.value(i, r, c); o.push(v == null ? '' : typeof v === 'object' ? (v.code || '?') : String(v)); } return o; };
+const lstate = wb => XCMD.allLives(wb).map(x => XCMD.liveState(wb, x.ti, x.L));
+function put(wb, sheet, a, v) { const p = addr(a); wb.begin(); wb.setCell(si(wb, sheet), p.r, p.c, { v }); wb.end(); }
+
+test('canlı liste: list … to Sayfa2!A1 live — değer değişince, satır eklenince, büyüyüp küçülünce güncellenir; Ctrl+Z / yinele', async () => {
+  const wb = liveBook();
+  const r = await mustOk(wb, 'list Müşteri, Tutar if Tutar > 4000 to Sayfa2!A1 name Müşteri, Tutar live', YES);
+  has(r.messages.join(' '), 'Canlı liste');
+  eq(col(wb, 'Sayfa2', 0, 0, 4), ['Müşteri', 'Ali', 'Ayşe', 'Can', '']);
+  ok(/FILTER\(/.test(fml(wb, 'A2', 'Sayfa2')), 'hedefte dinamik dizi formülü');
+  put(wb, 'Sayfa1', 'B3', 9000);                                   // Veli girer
+  eq(col(wb, 'Sayfa2', 0, 1, 5), ['Ali', 'Veli', 'Ayşe', 'Can', '']);
+  put(wb, 'Sayfa1', 'A7', 'Yeni'); put(wb, 'Sayfa1', 'B7', 8000);  // kaynağa satır eklenir → formül yeniden kurulur
+  eq(col(wb, 'Sayfa2', 0, 1, 6), ['Ali', 'Veli', 'Ayşe', 'Can', 'Yeni', '']);
+  ok(/\$B\$7/.test(fml(wb, 'A2', 'Sayfa2')), 'formül yeni satırı kapsamalı');
+  put(wb, 'Sayfa1', 'B2', 10);                                     // küçülür: eski satır boşalır
+  eq(col(wb, 'Sayfa2', 0, 1, 6), ['Veli', 'Ayşe', 'Can', 'Yeni', '', '']);
+  wb.undo(); eq(val(wb, 'A2', 'Sayfa2'), 'Ali'); wb.redo(); eq(val(wb, 'A2', 'Sayfa2'), 'Veli');
+  // xlsx dışı JSON gidiş-dönüşü: kayıt kalır
+  const wb2 = XM.Workbook.fromJSON(wb.toJSON()); wb2.recalc(); eq(wb2.sheets[1].lives.length, 1); eq(lstate(wb2)[0], 'canlı · şu an 4 satır');
+});
+
+test('canlı liste: sort · top · unique · choose · hesap · color · new · sütun hedefi · boş sonuç doğru; desteklenmeyen birleşim açık hata', async () => {
+  const cases = [
+    ['list Müşteri, Tutar sort Tutar desc to Sayfa2!A1 live', 0, ['Ayşe', 'Ali', 'Can', 'Veli', 'Ece']],
+    ['list Müşteri top 2 Tutar to Sayfa2!A1 live', 0, ['Ayşe', 'Ali', '']],
+    ['list Müşteri if Adet > 2 sort Adet choose 2:3 to Sayfa2!A1 live', 0, ['Ece', 'Veli', '']],
+    ['list Tutar * 2 to Sayfa2!A1 live', 0, ['10000', '4000', '14000', '9000', '200']],
+    ['list Müşteri if Tutar > 99999 to Sayfa2!A1 live', 0, ['']],
+    ['list Müşteri to Sayfa2!C live color yellow', 2, ['Müşteri', 'Ali', 'Veli', 'Ayşe', 'Can', 'Ece', '']]
+  ];
+  for (const [c, cc, want] of cases) { const wb = liveBook(); await mustOk(wb, c, YES); eq(col(wb, 'Sayfa2', cc, 0, want.length - 1), want, c); }
+  { const wb = liveBook(); wb.sheets[0].cells.set(XM.key(6, 0), { v: 'Ali', f: null, s: null }); wb.recalc(); await mustOk(wb, 'list Müşteri unique to Sayfa2!A1 live', YES); eq(col(wb, 'Sayfa2', 0, 0, 5), ['Ali', 'Veli', 'Ayşe', 'Can', 'Ece', '']); }
+  { const wb = liveBook(); await mustOk(wb, 'new list Müşteri if Tutar > 4000 live', YES); eq(wb.sheets.length, 4); eq(XCMD.allLives(wb).length, 1); }
+  { const wb = liveBook(); await mustOk(wb, 'list Müşteri to Sayfa2!C live color yellow', YES); ok(wb.sheets[1].cf.some(x => x.liveOf), 'canlı listenin renk kuralı'); }
+  for (const c of ['list Müşteri append to Sayfa2!A1 live', 'list Müşteri to Sayfa2!A1 live then del live 9', 'list Müşteri if Tutar > 4000 to A3 live']) {
+    const wb = liveBook(); const r = await run(wb, c, YES); ok(!r.ok && r.error.length > 5, 'açık hata bekleniyordu: ' + c);
+  }
+});
+
+test('canlı liste: taşma ezmez · aynı hedefe ikinci komut · çakışma · döngü · kaynak sayfa silme / ad değiştirme · elle üstüne yazma · lives / del live', async () => {
+  const wb = liveBook();
+  await mustOk(wb, 'list Müşteri if Tutar > 4000 to Sayfa2!A1 live', YES);
+  put(wb, 'Sayfa2', 'A5', 'DOKUNMA');
+  put(wb, 'Sayfa1', 'B3', 9000); put(wb, 'Sayfa1', 'B6', 9000);   // 5 satıra çıkar → A5 dolu
+  eq(val(wb, 'A5', 'Sayfa2'), 'DOKUNMA'); has(lstate(wb)[0], 'TAŞIYOR');
+  put(wb, 'Sayfa2', 'A5', null); eq(lstate(wb)[0], 'canlı · şu an 5 satır');
+  // aynı hedefe ikinci komut öncekinin yerine geçer; başka canlı listenin alanına binen hata
+  await mustOk(wb, 'list Müşteri if Adet > 5 to Sayfa2!A1 live', YES); eq(XCMD.allLives(wb).length, 1); eq(col(wb, 'Sayfa2', 0, 0, 2), ['Veli', 'Can', '']);
+  ok(!(await run(wb, 'list Tutar to Sayfa2!A2 live', YES)).ok, 'çakışma hata vermeli');
+  ok(!(await run(wb, 'list Müşteri to Sayfa1!A3 live', YES)).ok, 'kendi kaynağına (döngü) hata vermeli');
+  // kaynak sayfanın adı değişir → bağ güncellenir; silinir → #REF!, Ctrl+Z geri getirir
+  wb.renameSheet(0, 'Satış'); has(fml(wb, 'A1', 'Sayfa2'), 'Satış!'); eq(val(wb, 'A1', 'Sayfa2'), 'Veli');
+  wb.removeSheet(0); has(XCMD.liveState(wb, 0, wb.sheets[0].lives[0]), 'kaynak');
+  eq(J(wb.value(0, 0, 0)), J({ code: '#REF!' }));
+  wb.undo(); eq(val(wb, 'A1', 'Sayfa2'), 'Veli'); eq(lstate(wb)[0], 'canlı · şu an 2 satır');
+  // elle üstüne yazılırsa durur; Ctrl+Z yeniden canlı
+  put(wb, 'Sayfa2', 'A1', 'elle'); has(lstate(wb)[0], 'durdu'); wb.undo(); has(lstate(wb)[0], 'canlı');
+  // lives / del live: değerler kalır, formül kalkar
+  const L = await mustOk(wb, 'lives'); eq(L.list.rows.length, 1);
+  await mustOk(wb, 'del live 1'); eq(XCMD.allLives(wb).length, 0); eq(val(wb, 'A1', 'Sayfa2'), 'Veli'); eq(fml(wb, 'A1', 'Sayfa2'), null);
+});
+
+test('kural başka sayfalarda: in Sayfa2, Sayfa3 · as · in Sayfa3!B2:B9 · rows · copy rule · rules Sayfa3 / all · del rule … in; canlı listeyle büyür', async () => {
+  const wb = liveBook();
+  let r = await run(wb, 'rule Tutar > 3000 color red in Sayfa1, Sayfa3', YES); ok(!r.ok, 'Sayfa3te Tutar yok'); has(r.error, 'as');
+  await mustOk(wb, 'rule Tutar > 3000 color red in Sayfa1, Sayfa3 as Fiyat', YES);
+  eq(wb.sheets[0].cf.length, 1); eq(wb.sheets[2].cf.length, 1); eq(wb.sheets[2].cf[0].range.c1, 1);
+  ok(wb.cfStyle(2, 1, 1) && !wb.cfStyle(2, 2, 1), 'Sayfa3 B2 kırmızı, B3 değil');
+  await mustOk(wb, 'rule Tutar > 3000 color green in Sayfa3!B2:B9', YES); eq(IOR(wb.sheets[2].cf[1].range), 'B2:B9');
+  await mustOk(wb, 'rule Tutar > 1000 color yellow rows 2:3'); eq(IOR(wb.sheets[0].cf[1].range), 'B2:B3');
+  await mustOk(wb, 'copy rule 1 to Sayfa3 as Fiyat', YES); ok(wb.sheets[2].cf.length >= 2, 'kopya');
+  r = await mustOk(wb, 'rules Sayfa3'); eq(r.list.rows.length, wb.sheets[2].cf.length);
+  r = await mustOk(wb, 'rules all'); eq(r.list.rows.length, wb.sheets[0].cf.length + wb.sheets[2].cf.length);
+  const n3 = wb.sheets[2].cf.length; await mustOk(wb, 'del rule 1 in Sayfa3'); eq(wb.sheets[2].cf.length, n3 - 1);
+  // canlı listenin sütunundaki kural liste büyüyünce büyür
+  await mustOk(wb, 'list Müşteri, Tutar if Tutar > 4000 to Sayfa2!A1 name Müşteri, Tutar live', YES);
+  await mustOk(wb, 'rule Tutar > 6000 color red in Sayfa2', YES);
+  const ru = wb.sheets[1].cf[wb.sheets[1].cf.length - 1]; ok(ru.followLive, 'kural canlı listeye bağlı');
+  const before = ru.range.r2;
+  for (let r0 = 7; r0 <= 40; r0++) { wb.sheets[0].cells.set(XM.key(r0 - 1, 0), { v: 'M' + r0, f: null, s: null }); wb.sheets[0].cells.set(XM.key(r0 - 1, 1), { v: 6500, f: null, s: null }); }
+  wb.begin(); wb.end();
+  ok(wb.sheets[1].cf[wb.sheets[1].cf.length - 1].range.r2 > before, 'kural alanı büyümeli');
+  ok(wb.cfStyle(1, 30, 1), 'yeni satır da kırmızı');
+});
+
+test('canlı liste hızı: 10 000 satırlık kaynakta bir hücre değişince yeniden hesap < 3 sn', async () => {
+  const rows = [['Müşteri', 'Tutar', 'Durum']]; for (let r = 1; r <= 10000; r++) rows.push(['M' + (r % 300), (r % 97) * 50, r % 3 ? 'Aktif' : 'Bitti']);
+  const wb = mk({ Sayfa1: rows, Sayfa2: [] });
+  await mustOk(wb, 'list Müşteri, Tutar if Durum == "Aktif" sort Tutar desc to Sayfa2!A1 live', YES);
+  let t = Date.now(); put(wb, 'Sayfa1', 'B5', 999999); const ms = Date.now() - t;
+  eq(val(wb, 'A1', 'Sayfa2'), 'M4'); console.log(`    10 000 satır canlı liste: düzenleme ${ms} ms`);
+  ok(ms < 3000, 'yavaş: ' + ms + ' ms');
+});
+
+// ---------- çalıştır ----------
+(async () => {
+  let pass = 0, failN = 0; const t0 = Date.now();
+  for (const t of tests) {
+    try { await t.fn(); pass++; console.log('  ✓ ' + t.name); }
+    catch (e) { failN++; console.log('  ✗ ' + t.name + '\n      ' + String(e && e.stack || e).split('\n').slice(0, 4).join('\n      ')); }
+  }
+  console.log(`\n${pass} geçti, ${failN} kaldı (toplam ${tests.length} test, ${Date.now() - t0} ms)`);
+  process.exit(failN ? 1 : 0);
+})();
