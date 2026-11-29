@@ -399,3 +399,17 @@ html.dark .m-pic-cell { color: #bbf7d0; }
 .m-picview { display: grid; place-items: center; max-height: 70vh; overflow: auto; background: var(--surface-2); border-radius: 12px; padding: 10px; }
 .m-picview img { max-width: 100%; height: auto; display: block; }
 @media (max-width: 760px) { .m-picgrid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; padding: 10px; } .m-pic-thumb { height: 110px; } .m-pic-thumb img { max-height: 94px; } .m-pics-n { display: none; } }
+
+/* formül balonu: formüllü hücre seçilince formül + işlev açıklaması */
+.fxtip { position: absolute; z-index: 4; display: none; max-width: min(560px, calc(100% - 60px)); padding: 6px 8px 6px 10px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.4; pointer-events: none; }
+.fxtip.m-fxtip { position: fixed; z-index: 60; max-width: min(560px, calc(100vw - 16px)); }
+.fxtip-top { display: flex; align-items: flex-start; gap: 8px; }
+.fxtip-fx { font-style: italic; font-weight: 600; color: var(--accent-2); flex: none; }
+.fxtip-f { font: 600 12.5px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; flex: 1; min-width: 0; }
+.fxtip-f .fxs { color: var(--muted); }
+.fxtip-more, .fxtip-x { pointer-events: auto; flex: none; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 4px; font: inherit; border-radius: 4px; }
+.fxtip-more { font-size: 11.5px; text-decoration: underline; }
+.fxtip-x { font-size: 15px; line-height: 1; }
+.fxtip-more:hover, .fxtip-x:hover { color: var(--text); background: var(--surface-2); }
+.fxtip-d { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+.fxtip-d b { color: var(--text); font-weight: 600; }

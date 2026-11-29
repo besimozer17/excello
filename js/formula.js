@@ -324,7 +324,7 @@ function parse(src) {
       }
       case 'cols': return { k: 'rng', sheet: t.sheet, r1: 0, c1: Math.min(t.c1, t.c2), r2: MAXR - 1, c2: Math.max(t.c1, t.c2), whole: 1 };
       case 'rows': return { k: 'rng', sheet: t.sheet, r1: Math.min(t.r1, t.r2), c1: 0, r2: Math.max(t.r1, t.r2), c2: MAXC - 1, whole: 1 };
-      case 'name': return { k: 'v', v: NAME };
+      case 'name': return { k: 'name', v: trUp(t.v) };   // LET adı (başka yerde #NAME?)
       case '{': {   // dizi sabiti: {1,2;3,4}
         const rows = [[]];
         for (;;) {
@@ -466,20 +466,36 @@ function toBool(v) {
   return VAL;
 }
 
+// Türkçe küçük harf (karşılaştırma için): toLocaleLowerCase('tr-TR') yavaş (büyük dizilerde saniyeler) → ASCII'de (I hariç) toLowerCase, öbürü önbellekli
+const LOW_C = new Map();
+function lowTR(s) {
+  if (!/[^\x00-\x48\x4a-\x7f]/.test(s)) return s.toLowerCase();
+  let v = LOW_C.get(s); if (v !== undefined) return v;
+  v = s.toLocaleLowerCase('tr-TR'); if (LOW_C.size > 20000) LOW_C.clear(); LOW_C.set(s, v); return v;
+}
 function typeRank(v) { return typeof v === 'number' ? 1 : typeof v === 'string' ? 2 : typeof v === 'boolean' ? 3 : 0; }
 function cmp(a, b) {
   if (a == null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0;
   if (b == null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
   const ta = typeRank(a), tb = typeRank(b);
   if (ta !== tb) return ta - tb;
-  if (ta === 2) { const x = a.toLocaleLowerCase('tr-TR'), y = b.toLocaleLowerCase('tr-TR'); return x < y ? -1 : x > y ? 1 : 0; }
+  if (ta === 2) { if (a === b) return 0; if (a === '' || b === '') return a === '' ? -1 : 1; const x = lowTR(a), y = lowTR(b); return x < y ? -1 : x > y ? 1 : 0; }
   if (ta === 3) return (a ? 1 : 0) - (b ? 1 : 0);
   return a < b ? -1 : a > b ? 1 : 0;
+}
+// sıralama karşılaştırması (SORT / SORTBY): cmp gibi, ama metin Türkçe alfabeyle (Excel'in sıralaması gibi: Ç C'den, Ş S'den sonra; büyük-küçük harf farksız)
+const COLL_TR = (() => { try { return new Intl.Collator('tr', { sensitivity: 'base' }); } catch (e) { return null; } })();
+function cmpSortX(a, b) {
+  if (a == null) a = typeof b === 'string' ? '' : typeof b === 'boolean' ? false : 0;
+  if (b == null) b = typeof a === 'string' ? '' : typeof a === 'boolean' ? false : 0;
+  if (typeof a === 'string' && typeof b === 'string' && COLL_TR) return COLL_TR.compare(a, b);
+  return cmp(a, b);
 }
 
 function evaluate(node, ctx) {
   switch (node.k) {
     case 'v': return node.v;
+    case 'name': { const sc = ctx.scope; return sc && sc.has(node.v) ? sc.get(node.v) : NAME; }
     case 'missing': return null;
     case 'ref': {
       const si = node.sheet == null ? ctx.si : ctx.model.sheetIndex(node.sheet);
@@ -502,6 +518,13 @@ function evaluate(node, ctx) {
       return binOp(node.op, scalar(A0), scalar(B0));
     }
     case 'call': {
+      // LET(ad1; değer1; …; sonuç): her değer bir kez hesaplanır (Excel 365)
+      if (node.name === 'LET') {
+        const A0 = node.args; if (A0.length < 3 || A0.length % 2 === 0) return VAL;
+        const sc = new Map(ctx.scope || []), c2 = Object.assign({}, ctx, { scope: sc });
+        for (let i = 0; i + 1 < A0.length; i += 2) { if (A0[i].k !== 'name') return VAL; sc.set(A0[i].v, evaluate(A0[i + 1], c2)); }
+        return evaluate(A0[A0.length - 1], c2);
+      }
       const d = FN[node.name];
       if (!d) return NAME;
       const args = node.args.map(a => d.rawRef && a.k === 'ref' ? refRange(a, ctx) : evaluate(a, ctx));
@@ -749,7 +772,7 @@ def('AND', 'VE', L, 'Tüm koşullar doğruysa DOĞRU.', [A('Koşullar', '', 'con
 def('OR', 'YADA', L, 'Herhangi biri doğruysa DOĞRU.', [A('Koşullar', '', 'cond', many)], (...a) => { let any = false; for (const v of flat(a)) { if (isErr(v)) throw v; if (v == null || typeof v === 'string') continue; any = true; if (B(v)) return true; } if (!any) throw VAL; return false; });
 def('XOR', 'ÖZELVEYA', L, 'Tek sayıda koşul doğruysa DOĞRU.', [A('Koşullar', '', 'cond', many)], (...a) => flat(a).filter(v => v != null && typeof v !== 'string' && B(v)).length % 2 === 1);
 def('NOT', 'DEĞİL', L, 'Mantıksal değeri tersine çevirir.', [A('Değer', '', 'any')], v => !B(v));
-def('IFERROR', 'EĞERHATA', L, 'Hata varsa yerine başka değer gösterir.', [A('Değer', '', 'any'), A('Hata olursa', 'Ör: 0 veya ""', 'any')], (v, a) => { v = scalar(v); return isErr(v) ? scalar(a) : v; }, { errOk: 1 });
+def('IFERROR', 'EĞERHATA', L, 'Hata varsa yerine başka değer gösterir.', [A('Değer', '', 'any'), A('Hata olursa', 'Ör: 0 veya ""', 'any')], (v, a) => { v = scalar(v); return isErr(v) ? scalar(a) : v; }, { errOk: 1, lift: 1 });
 def('IFNA', 'EĞERYOKSA', L, '#YOK hatası yerine değer gösterir.', [A('Değer', '', 'any'), A('Yoksa', '', 'any')], (v, a) => { v = scalar(v); return v === NA ? scalar(a) : v; }, { errOk: 1 });
 def('SWITCH', 'İLKEŞLEŞEN', L, 'Değeri seçeneklerle karşılaştırır.', [A('İfade', '', 'any'), A('Değer / sonuç…', '', 'any', { many: true, pair: true, pairT: ['any', 'any'], pairL: ['Eşleşecek değer', 'Sonuç'] })], (x, ...p) => { x = scalar(x); for (let i = 0; i + 1 < p.length; i += 2) if (eq(x, scalar(p[i]))) return scalar(p[i + 1]); return p.length % 2 ? scalar(p[p.length - 1]) : NA; });
 def('TRUE', 'DOĞRU', L, 'DOĞRU değeri.', [], () => true);
@@ -959,9 +982,15 @@ def('TRANSPOSE', 'DEVRİK_DÖNÜŞÜM', LK, 'Satırları sütun, sütunları sat
 def('FILTER', 'FİLTRE', LK, 'Koşula uyan satırları listeler (sonuç aşağı taşar).', [A('Listelenecek alan', 'Ör: tüm tablo', 'range'), A('Koşul', 'Ör: Şehir sütunu = Ankara', 'cond'), A('Hiç yoksa', '', 'any', { o: 1 })],
   (a, inc, ie) => { const g = grid2(a), m = grid2(inc); const byRow = m.length === g.length; const out = []; if (byRow) g.forEach((row, i) => { const v = m[i][0]; if (isErr(v)) throw v; if (v === true || (typeof v === 'number' && v !== 0)) out.push(row); }); else { const cols = []; m[0].forEach((v, j) => { if (v === true || (typeof v === 'number' && v)) cols.push(j); }); g.forEach(row => out.push(cols.map(j => row[j]))); if (!cols.length) out.length = 0; } if (!out.length) { if (ie !== undefined) return scalar(ie); throw E('#HESAP!'); } return toArr(out); }, { errOk: 1 });
 def('SORT', 'SIRALA', LK, 'Alanı sıralı olarak listeler (sonuç taşar).', [A('Alan', '', 'range'), A('Hangi sütuna göre', '1 = ilk sütun', 'num', { o: 1 }), A('Yön', '', 'enum', { o: 1, opts: [['1', 'Artan (A→Z)'], ['-1', 'Azalan (Z→A)']] })],
-  (a, k, o) => { const g = grid2(a).map(r => r.slice()); k = Math.floor(N(opt(k, 1))) - 1; o = N(opt(o, 1)); g.sort((x, y) => cmp(x[k], y[k]) * (o < 0 ? -1 : 1)); return toArr(g); });
-def('SORTBY', 'SIRALAÖLÇÜT', LK, 'Alanı başka bir sütuna göre sıralar.', [A('Alan', '', 'range'), A('Ölçüt sütunu', '', 'range'), A('Yön', '', 'enum', { o: 1, opts: [['1', 'Artan'], ['-1', 'Azalan']] })],
-  (a, by, o) => { const g = grid2(a); const b = asRange(by).list(); o = N(opt(o, 1)); const idx = g.map((_, i) => i).sort((i, j) => cmp(b[i], b[j]) * (o < 0 ? -1 : 1) || i - j); return toArr(idx.map(i => g[i])); });
+  (a, k, o) => { const g = grid2(a).map(r => r.slice()); k = Math.floor(N(opt(k, 1))) - 1; o = N(opt(o, 1)); const idx = g.map((_, i) => i).sort((i, j) => cmpSortX(g[i][k], g[j][k]) * (o < 0 ? -1 : 1) || i - j); return toArr(idx.map(i => g[i])); });
+// birden çok ölçüt (Excel gibi): SORTBY(alan; ölçüt1; yön1; ölçüt2; yön2 …) · kararlı · metin Türkçe alfabe sırasıyla (Ç, C'den sonra)
+def('SORTBY', 'SIRALAÖLÇÜT', LK, 'Alanı başka sütun(lar)a göre sıralar.', [A('Alan', '', 'range'), A('Ölçüt sütunu', '', 'range'), A('Yön', '', 'enum', { o: 1, opts: [['1', 'Artan'], ['-1', 'Azalan']] }), A('Ölçüt / yön …', 'ölçüt2; yön2 …', 'range', { o: 1, many: true })],
+  (a, ...rest) => { const g = grid2(a); const keys = []; for (let i = 0; i < rest.length; i += 2) { const b = asRange(rest[i]).list(); if (b.length !== g.length && b.length !== 1) throw VAL; keys.push({ b, o: N(opt(rest[i + 1], 1)) < 0 ? -1 : 1 }); } if (!keys.length) throw VAL; const idx = g.map((_, i) => i).sort((i, j) => { for (const k of keys) { if (k.b.length === 1) continue; const d = cmpSortX(k.b[i], k.b[j]) * k.o; if (d) return d; } return i - j; }); return toArr(idx.map(i => g[i])); });
+def('LET', 'LET', LK, 'Ara sonuçlara ad verir: LET(ad; değer; …; sonuç). Her değer bir kez hesaplanır.', [A('Ad', '', 'any'), A('Değer', '', 'any'), A('Sonuç', '', 'any', { many: true })], () => VAL);
+def('HSTACK', 'YATAYYIĞ', LK, 'Alanları yan yana birleştirir (sonuç taşar).', [A('Alan', '', 'range', many)], (...as) => { const gs = as.map(x => grid2(asRange(x))); const H = Math.max(...gs.map(g => g.length)); const out = []; for (let i = 0; i < H; i++) { const row = []; for (const g of gs) { const w = g[0] ? g[0].length : 1; for (let j = 0; j < w; j++) row.push(g.length === 1 ? g[0][j] : i < g.length ? g[i][j] : NA); } out.push(row); } return toArr(out); });
+def('VSTACK', 'DÜŞEYYIĞ', LK, 'Alanları alt alta birleştirir (sonuç taşar).', [A('Alan', '', 'range', many)], (...as) => { const gs = as.map(x => grid2(asRange(x))); const W = Math.max(...gs.map(g => g[0] ? g[0].length : 1)); const out = []; for (const g of gs) for (const r of g) { const row = r.slice(); while (row.length < W) row.push(NA); out.push(row); } return toArr(out); });
+def('DROP', 'BIRAK', LK, 'Alanın baştan / sondan belirli satırlarını atar.', [A('Alan', '', 'range'), A('Satır', 'Negatif = sondan', 'num'), A('Sütun', '', 'num', { o: 1 })], (a, r, c) => { let g = grid2(a); r = Math.trunc(N(opt(r, 0))); g = r >= 0 ? g.slice(r) : g.slice(0, g.length + r); if (c != null) { c = Math.trunc(N(c)); g = g.map(row => c >= 0 ? row.slice(c) : row.slice(0, row.length + c)); } if (!g.length || !g[0].length) throw E('#HESAP!'); return toArr(g); });
+def('CHOOSEROWS', 'SATIRSEÇ', LK, 'Alandan istenen satırları alır.', [A('Alan', '', 'range'), A('Satır numaraları', '', 'num', many)], (a, ...ks) => { const g = grid2(a); return toArr(ks.map(k => { k = Math.trunc(N(k)); const i = k < 0 ? g.length + k : k - 1; if (!k || i < 0 || i >= g.length) throw VAL; return g[i]; })); });
 def('UNIQUE', 'BENZERSİZ', LK, 'Tekrarsız (benzersiz) değerleri listeler (sonuç taşar).', [A('Alan', '', 'range'), A('Sütunlara göre', '', 'bool', { o: 1 }), A('Yalnız bir kez geçenler', '', 'bool', { o: 1 })],
   (a, bc, once) => { const g = grid2(a); const key = r => r.map(v => v == null ? '' : typeof v === 'string' ? 'S' + v.toLocaleLowerCase('tr-TR') : String(v)).join('\u0001'); const cnt = new Map(); g.forEach(r => { const k = key(r); cnt.set(k, (cnt.get(k) || 0) + 1); }); const seen = new Set(), out = []; g.forEach(r => { const k = key(r); if (seen.has(k)) return; seen.add(k); if (once != null && B(once) && cnt.get(k) > 1) return; out.push(r); }); return toArr(out); });
 def('SEQUENCE', 'SIRALI', LK, '1, 2, 3… gibi sıralı sayılar üretir (sonuç taşar).', [A('Satır sayısı', '', 'num', { def: '10' }), A('Sütun sayısı', '', 'num', { o: 1 }), A('Başlangıç', '', 'num', { o: 1 }), A('Artış', '', 'num', { o: 1 })],

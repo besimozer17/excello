@@ -493,7 +493,7 @@ function attach0(input, host, opts) {
       if (b) { e.preventDefault(); e.stopImmediatePropagation(); b.focus(); }
     }
   };
-  const onCaret = () => { if (!S.open || !S.M) return; const k = caretStep(); if (k !== S.curStep) { S.curStep = k; markCur(); renderPal(); } };
+  const onCaret = () => { if (!S.open || !S.M) return; scheduleMarks(); const k = caretStep(); if (k !== S.curStep) { S.curStep = k; markCur(); renderPal(); } };
   const onFocus = () => { S.dismissed = false; if (S.pinned && !S.open) open(); };
   const onBlur = () => setTimeout(() => { const a = document.activeElement; if (a === input || root.contains(a)) return; if (!S.pinned && S.open) close(); }, 160);
   input.addEventListener('input', onInput);
@@ -547,6 +547,9 @@ function attach0(input, host, opts) {
     S.open = false; root.classList.remove('xb-show'); if (tog) tog.classList.remove('on');
     S.sel = null; clearInterval(S.poll); clearTimeout(S.pvT); S.pvGen++;
     S.compact = false; root.classList.remove('xb-compact');
+    clearMarks();
+    if (!opts.mount) placed();
+    if (input._xf && input._xf.relocate) setTimeout(() => { try { input._xf.relocate(); } catch (e) { } }, 0);   // öneri şeridi alanın içindeydi: girdinin yanına geçer
   }
   // ---------- hata şeridi (çalıştırma sonrası) ----------
   function isBad() { const M = S.M; return !!((M && M.mode === 'command' && M.errors.length) || (S.pv && !S.pv.ok && (S.pv.kind === 'parse' || S.pv.kind === 'run' || S.pv.kind === 'formula' || S.pv.kind === 'crash'))); }
@@ -561,6 +564,8 @@ function attach0(input, host, opts) {
     if (M.mode === 'command' && M.errors.length) msgs = M.errors.map(e => (M.steps.length > 1 ? `${e.step + 1}. adım: ` : '') + e.msg);
     else if (S.pv && S.pv.error) msgs = String(S.pv.error).split('\n');
     const btn = (t, cls, f, tt) => { const x = el('button', { type: 'button', class: 'xb-btn xb-sm ' + cls, text: t, title: tt || null, onclick: f }); x.addEventListener('mousedown', e => e.preventDefault()); return x; };
+    const xf = M.mode === 'command' && !defMode && input._xf && input._xf.has() ? input._xf : null;
+    if (xf) { cbar.append(xf.box, btn('Blokları göster', 'xb-cbar-open', () => { setCompact(false); try { input.focus({ preventScroll: true }); } catch (e) { } }, 'Kutuları, parçaları ve ön izlemeyi yeniden aç'), el('button', { type: 'button', class: 'xb-ib xb-x', title: 'Gizle (Esc)', 'aria-label': 'Gizle', text: '×', onclick: () => { close(); S.dismissed = true; } })); return; }
     cbar.append(el('span', { class: 'xb-cbar-i', text: '⚠' }), el('div', { class: 'xb-cbar-m' }, ...msgs.slice(0, 3).map(m => el('div', { text: m })), msgs.length > 3 ? el('div', { class: 'xb-muted', text: `… ${msgs.length - 3} hata daha` }) : null));
     if (M.mode === 'command') for (const er of (M.errors || []).filter(e => e.fix && e.s != null).slice(0, 3))
       cbar.append(btn('Düzelt: ' + er.fix, 'xb-primary xb-fix', () => { const t = M.text; if (t.slice(er.s, er.e) === er.word) { setText(t.slice(0, er.s) + er.fix + t.slice(er.e)); refresh(true); try { input.focus({ preventScroll: true }); } catch (e) { } } }, `«${er.word}» → «${er.fix}»`));
@@ -583,7 +588,10 @@ function attach0(input, host, opts) {
     const below = vh - r.bottom - 12, above = r.top - 12;
     if (below >= 260 || below >= above) { root.style.top = (r.bottom + 6) + 'px'; root.style.bottom = ''; root.style.maxHeight = Math.max(160, below) + 'px'; }
     else { root.style.top = ''; root.style.bottom = (vh - r.top + 6) + 'px'; root.style.maxHeight = Math.max(160, above) + 'px'; }
+    placed();
   }
+  // açık öneri listeleri (komut / def / formül tamamlama) şeridin yerine göre kendini yeniden konumlasın: şeridi örtmesinler
+  function placed() { try { G.dispatchEvent(new Event('xbplace')); } catch (e) { } }
 
   // ---------- yenileme ----------
   function model(t) {
@@ -608,6 +616,7 @@ function attach0(input, host, opts) {
     if (S.focusBox) { const f = S.focusBox; S.focusBox = null; const bx = strip.querySelector(`.xb-box[data-s="${f.s}"][data-b="${f.b}"]`) || strip.querySelector('.xb-box[tabindex="0"]'); if (bx) bx.focus(); else input.focus(); }
     if (changed || force) schedulePv();
     requestAnimationFrame(place);
+    scheduleMarks();
   }
   function curBox() { return S.sel && S.M.steps[S.sel.s] ? S.M.steps[S.sel.s].boxes[S.sel.b] : null; }
   function paintHead() {
@@ -674,7 +683,7 @@ function attach0(input, host, opts) {
   function doRemove(i, j, kb) { const m2 = cloneM(S.M); const sel = OPS.remove(m2, i, j); if (kb) S.focusBox = sel || { s: 0, b: 0 }; applyM(m2, null); }
   function doMove(i, j, dir, kb) { const m2 = cloneM(S.M); const sel = OPS.move(m2, i, j, dir); if (kb) S.focusBox = sel; applyM(m2, S.sel ? sel : null); }
   function doMoveTo(fs, fb, ts, tb) { const m2 = cloneM(S.M); const sel = OPS.moveTo(m2, fs, fb, ts, tb); applyM(m2, sel); }
-  function select(i, j) { S.sel = { s: i, b: j }; S.curStep = i; markSel(); markCur(); renderEd(); renderPal(); }
+  function select(i, j) { S.sel = { s: i, b: j }; S.curStep = i; markSel(); markCur(); renderEd(); renderPal(); paintMarks(); }
 
   // ---------- BLOKLAR ----------
   function srcNode() {
@@ -710,6 +719,7 @@ function attach0(input, host, opts) {
     });
     strip.append(arrow(view.steps.length), el('div', { class: 'xb-sink', title: 'Sonuç' }, el('span', { class: 'xb-sink-t', text: S.pv && S.pv.short ? S.pv.short : 'sonuç' })));
     paintRt();
+    requestAnimationFrame(revealCur);
   }
   function boxEl(st, b, i, j, stale) {
     let K = KIND[b.kind] || ['?', 'raw'];
@@ -765,11 +775,21 @@ function attach0(input, host, opts) {
     };
     G.addEventListener('pointermove', mv); G.addEventListener('pointerup', up);
   }
-  function markSel() { strip.querySelectorAll('.xb-box').forEach(b => b.classList.toggle('xb-on', !!S.sel && +b.dataset.s === S.sel.s && +b.dataset.b === S.sel.b)); }
-  function markCur() { strip.querySelectorAll('.xb-step').forEach(g => g.classList.toggle('xb-cur', +g.dataset.step === S.curStep)); }
+  function markSel() { strip.querySelectorAll('.xb-box').forEach(b => b.classList.toggle('xb-on', !!S.sel && +b.dataset.s === S.sel.s && +b.dataset.b === S.sel.b)); revealCur(); }
+  function markCur() { strip.querySelectorAll('.xb-step').forEach(g => g.classList.toggle('xb-cur', +g.dataset.step === S.curStep)); revealCur(); }
+  // uzun komut: şerit satır sarar ve kendi içinde kayar; seçili kutu / imlecin adımı görünür alana getirilir (sayfa kaydırılmaz)
+  function revealCur() {
+    const t = strip.querySelector('.xb-box.xb-on') || strip.querySelector('.xb-step.xb-cur'); if (!t || !S.open) return;
+    const sr = strip.getBoundingClientRect(), r = t.getBoundingClientRect(); if (!sr.height) return;
+    if (r.top < sr.top + 14) strip.scrollTop -= sr.top + 14 - r.top; else if (r.bottom > sr.bottom - 4) strip.scrollTop += Math.min(r.bottom - sr.bottom + 8, r.top - sr.top - 14);
+    if (r.left < sr.left) strip.scrollLeft -= sr.left - r.left + 6; else if (r.right > sr.right) strip.scrollLeft += r.right - sr.right + 6;
+  }
   function renderErr() {
     errLine.innerHTML = '';
     const M = S.M; let msgs = [];
+    // düzeltme motorunun (duzelt.js) doğrulanmış önerisi varsa ileti + Düzelt yerine öneri kartı
+    const xf = M.mode === 'command' && !defMode && input._xf && input._xf.has() ? input._xf : null;
+    if (xf) { errLine.classList.add('show'); errLine.append(xf.box); return; }
     if (M.mode === 'command' && clean(input.value).trim()) msgs = M.errors.map(e => (M.steps.length > 1 ? `${e.step + 1}. adım: ` : '') + e.msg);
     if (M.mode === 'def' && S.defP && S.defP.errors.length) msgs = S.defP.errors.slice(0, 4).map(e => `Satır ${e.line}: ${e.msg}`);
     errLine.classList.toggle('show', msgs.length > 0);
@@ -1386,15 +1406,18 @@ function attach0(input, host, opts) {
     const K = (L && L.extras && L.extras.find(x => x.kind === 'lookup')) || {};
     const word = K.word || firstWord(b.text) || 'lookup', trw = fold(word) === 'bul';
     const other = () => ctx.sheets.find(n => n !== ctx.active && tableRowsOf(ctx.wb, n) > 0) || ctx.sheets.find(n => n !== ctx.active) || ctx.active;
-    let cell = posText(K.cell), sheet = K.sheet || other(), by = K.by ? String(K.by).replace(/`/g, '') : '', all = !!K.all || !(K.get && K.get.length), get = (K.get || []).map(x => String(x).replace(/`/g, '')), pos = posText(K.pos), names = (K.names || []).join(', '), list = !!K.list;
+    // sütun boyu (lookup Ürün in Sayfa2 get Kategori to C) · in yazılmamışsa kaynak etkin sayfa
+    const colMode = !!K.col;
+    let col = K.col ? String(K.col.v) : '', tcol = K.toCol ? (K.toCol.sheet != null ? sheetRef(K.toCol.sheet) + '!' : '') + K.toCol.v : posText(K.pos);
+    let cell = posText(K.cell), sheet = K.sheet || (K.word ? ctx.active : other()), by = K.by ? String(K.by).replace(/`/g, '') : '', all = !!K.all || !(K.get && K.get.length), get = (K.get || []).map(x => String(x).replace(/`/g, '')), pos = posText(K.pos), names = (K.names || []).join(', '), list = !!K.list;
     const same = (a, x) => norm(a) === norm(x.header || '\u0000') || String(a).toUpperCase() === x.letter;
     const gen = () => {
-      const P = [word, cell || 'K1', 'in', sheetRef(sheet)];
+      const P = colMode ? [word, identRef(col || 'A')].concat(lower(sheet) === lower(ctx.active) ? [] : ['in', sheetRef(sheet)]) : [word, cell || 'K1', 'in', sheetRef(sheet)];
       if (by) P.push('by ' + identRef(by));
       P.push((trw ? 'getir' : 'get') + ' ' + (all || !get.length ? 'all' : get.map(identRef).join(', ')));
-      if (pos) P.push('to ' + pos);
+      if (colMode) { if (tcol.trim()) P.push('to ' + tcol.trim()); } else if (pos) P.push('to ' + pos);
       const ns = names.split(',').map(x => x.trim()).filter(Boolean); if (ns.length) P.push('name ' + ns.map(titleRef).join(', '));
-      if (list) P.push('with list');
+      if (list && !colMode) P.push('with list');
       commit(P.join(' '));
     };
     const box = el('div', { class: 'xb-gr' });
@@ -1413,6 +1436,18 @@ function attach0(input, host, opts) {
       const ni = el('input', { class: 'xb-in xb-wide', value: names, spellcheck: 'false', placeholder: 'Fiyatı, Türü  (her sütuna bir başlık; boş olabilir)', 'data-g': 'names', 'aria-label': 'Başlıklar' });
       ni.addEventListener('input', () => { names = ni.value; gen(); });
       const lb = chipBtn('açılır liste (with list)', list, () => { list = !list; draw(); gen(); }, 'Arama hücresine, anahtar sütundaki değerlerden açılır liste ekler'); lb.dataset.g = 'list';
+      const txt = (val, ph, label, key, on) => { const inp = el('input', { class: 'xb-in', value: val || '', placeholder: ph, spellcheck: 'false', 'aria-label': label, 'data-g': key }); inp.addEventListener('input', () => { on(inp.value); gen(); }); return inp; };
+      if (colMode) {
+        box.append(
+          row(lab('Aranan sütun'), txt(col, 'Ürün · A', 'Aranan sütun', 'col', v => { col = v; }), el('small', { class: 'xb-ty', text: 'etkin tablonun her satırındaki değer aranır' })),
+          row(lab('Kaynak sayfa')), shChips,
+          row(lab('Anahtar sütun (by)'), bs),
+          row(lab('Getirilecek sütunlar')), gc,
+          row(lab('Hedef sütun'), txt(tcol, 'C · Kategori · Sayfa2!C', 'Hedef sütun', 'tcol', v => { tcol = v; }), el('small', { class: 'xb-ty', text: 'her satırın karşısına canlı formül' })),
+          row(lab('Başlık (name)'), ni),
+          el('p', { class: 'xb-muted', text: (cardInfo('w-lookup-col') || cardInfo('x-lookup')).desc }));
+        return;
+      }
       box.append(
         row(lab('Arama hücresi'), cellInput(cell, 'K1', 'Arama hücresi', 'cell', v => { if (v) { cell = v; gen(); } }), el('small', { class: 'xb-ty', text: 'buraya yazdığınız değer aranır' })),
         row(lab('Kaynak sayfa')), shChips,
@@ -1659,7 +1694,7 @@ function attach0(input, host, opts) {
   }
   function cloneWb(wb) {
     if (XP() && XP().cloneBook) return XP().cloneBook(wb);
-    const c = G.XM.Workbook.fromJSON(wb.toJSON()); c.active = wb.active; c.format = wb.format; c.code = wb.code || ''; return c;
+    const c = G.XM.Workbook.fromJSON(wb.toJSON()); c.active = wb.active; c.format = wb.format; c.code = wb.code || ''; if (G.XFIX && G.XFIX.isolate) G.XFIX.isolate(c); return c;
   }
   async function runPreview(force) {
     if (!S.open) return;
@@ -1675,7 +1710,7 @@ function attach0(input, host, opts) {
       else await pvCommand(out, M, text, wb, si, force);
     } catch (e) { console.error(e); out.ok = false; out.kind = 'crash'; out.error = 'Ön izleme hazırlanamadı: ' + (e && e.message || e); }
     if (gen !== S.pvGen || !S.open) return;   // iptal (yeni tuş geldi)
-    S.pv = out; S.pvText = rawText; S.counts = out.counts.slice();
+    S.pv = out; S.pvText = rawText; S.counts = out.counts.slice(); S.recs = out.recs || null; S.recText = rawText; scheduleMarks();
     if (out.kind === 'run' && out.error) S.rt = { step: out.rtStep, msg: out.error }; else S.rt = null;
     paintPv(out); paintCounts(); paintRt();
   }
@@ -1723,6 +1758,7 @@ function attach0(input, host, opts) {
     // grafik taslağı: kopyada oluşan grafikler uygulamanın kendi çizicisiyle (XC.draw)
     if (G.XC && res.charts && res.charts.length) out.charts = res.charts.slice(-3).map(c => { const k = copy.sheetIndex(c.sheet); const spec = k < 0 ? null : (copy.sheets[k].charts || []).find(q => q.id === c.id); if (!spec) return null; let data = null; try { data = G.XC.extract(copy, k, spec); } catch (e) { data = null; } const rec = res.steps.find(r => r.kind === 'graph' && r.id === c.id) || {}; return data ? { spec, data, sheet: c.sheet, anchor: rec.anchor || '', xy: !!data.xy } : null; }).filter(Boolean);
     const diff = XP() && XP().diffBooks ? XP().diffBooks(wb, copy) : null;
+    out.recs = res.steps;   // tablo vurgusu için (adım başına uyan satırlar / yazılacak hücreler)
     summarize(out, res, diff, wb, copy, si, M);
   }
   function changedSet(diff, name) {
@@ -1748,20 +1784,20 @@ function attach0(input, host, opts) {
     const fCount = () => { let n = 0; if (!diff) return 0; for (const s of diff.sheets) { if (s.isNew) continue; const ci = copy.sheetIndex(s.name); for (const g of s.ranges) for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) { const x = copy.cell(ci, r, c); if (x && x.f) n++; } } return n; };
     const parts = recs.map(r => {
       switch (r.kind) {
-        case 'del': return `${r.count} satır silinecek`;
+        case 'del': return r.mode === 'column' ? `sütun silinecek (${(r.columns || []).slice().reverse().join(', ')})` + (r.cells && r.cells.length ? ` · ${r.cells.length} hücre boşaltılacak` : '') : r.mode === 'cells' ? `${r.count} hücre boşaltılacak` : `${r.count} satır silinecek`;
         case 'move': return r.mode === 'column' ? `sütun taşınacak (${(r.columns || []).join(', ')})` : r.mode === 'sheet' ? `${r.count} satır «${r.target || '?'}» sayfasına taşınacak` : `${r.count} satır taşınacak`;
         case 'new': return `yeni sayfa: ${r.target || 'Sonuç'} (${(r.targetRows || []).length} satır)`;
         case 'to': return `«${r.target}» sayfasına ${(r.targetRows || []).length} satır eklenecek`;
         case 'copy': case 'duplicate': return `«${r.sheet}» sayfası oluşacak (kopya)`;
         case 'append': return `${r.count} satır eklenecek`;
-        case 'color': return `${r.count} satır boyanacak`;
+        case 'color': return r.cells ? `${r.count} hücre boyanacak` : `${r.count} satır boyanacak`;
         case 'agg': return 'özet formülü yazılacak';
         case 'list': return `liste: ${r.count} satır (sayfa değişmez)`;
         case 'write': return r.count === 0 || !r.cells || !r.cells.length ? 'hiçbir şey yazılmayacak (uyan satır yok)' : `${r.cells.length} hücre yazılacak → ${r.target || ''}${r.range ? ' ' + r.range : ''}`;
         case 'run': { const f = r.mode === 'formula' ? fCount() : 0; return `${r.count} satır etkilenecek` + (f ? ` · ${f} hücreye formül` : ''); }
         case 'graph': return `grafik eklenecek → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.anchor} (${GTN[r.type] || r.type}, ${r.series} seri, ${r.points} nokta${r.xy ? ', gerçek x-y' : ''})`;
         case 'pic': return `görsel eklenecek → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.anchor}` + (r.pending ? ' (çalıştırınca seçilecek)' : '');
-        case 'lookup': return `${r.cell} arama kutusu olacak → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range} (canlı formül)`;
+        case 'lookup': return r.mode === 'column' ? `her satır için arama → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range} (${r.count} satır, canlı formül)` : `${r.cell} arama kutusu olacak → ${r.sheet !== sname ? '«' + r.sheet + '» ' : ''}${r.range} (canlı formül)`;
         default: return `${r.count} satır uydu`;
       }
     });
@@ -1981,6 +2017,111 @@ function attach0(input, host, opts) {
   }
 
   // ---------- API ----------
+  // ---------- tablo vurgusu: imlecin / seçili kutunun parçası (ve aynı adımın öteki parçaları) tabloda kutunun rengiyle ----------
+  // host.marks('xb', [...]) — klasik: ızgaranın önizleme katmanı (formül yardımcısıyla ortak), modern: hücre sınıfı.
+  // Motorun ön izleme kaydı (rec.rows / rec.cells, yazılacak hücreler) varsa o kullanılır; yoksa (büyük tablo, ön izleme
+  // istekle) kutu metnindeki sütun adları / harfleri / adresler. Büyük aralıklar tek çerçeve (hücre hücre değil).
+  const MKC = { sel: '#2563eb', out: '#7c3aed', act: '#c2410c', agg: '#0f766e', fn: '#15803d', fx: '#15803d', raw: '#71717a' };
+  function mkColor(cls) { let v = ''; try { v = getComputedStyle(root).getPropertyValue('--xb-' + cls).trim(); } catch (e) { v = ''; } return /^#[0-9a-f]{6}$/i.test(v) ? v : (MKC[cls] || '#2563eb'); }
+  function scheduleMarks() { if (!host.marks) return; clearTimeout(S.mkT); S.mkT = setTimeout(paintMarks, 120); }
+  function clearMarks() {
+    clearTimeout(S.mkT); strip.querySelectorAll('.xb-lit').forEach(x => x.classList.remove('xb-lit'));
+    if (host.marks && S.marked) { S.marked = false; try { host.marks('xb', null); } catch (e) { } }
+  }
+  function focusBoxIdx() {
+    const M = S.M; if (!M || !M.steps.length) return null;
+    if (S.sel && M.steps[S.sel.s] && M.steps[S.sel.s].boxes[S.sel.b]) return S.sel;
+    const p = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const i = Math.max(0, Math.min(caretStep(), M.steps.length - 1)), st = M.steps[i]; if (!st || !st.boxes.length) return null;
+    let j = 0; st.boxes.forEach((b, k) => { if (b.s <= p) j = k; });
+    return { s: i, b: j };
+  }
+  function runsOf(list) { const v = [...new Set(list)].sort((a, b) => a - b), out = []; for (const x of v) { const L = out[out.length - 1]; if (L && x === L[1] + 1) L[1] = x; else out.push([x, x]); } return out; }
+  function capRects(out, cap) {
+    if (out.length <= cap) return out;
+    const g = { r1: Infinity, c1: Infinity, r2: -1, c2: -1 }; for (const q of out) { g.r1 = Math.min(g.r1, q.r1); g.c1 = Math.min(g.c1, q.c1); g.r2 = Math.max(g.r2, q.r2); g.c2 = Math.max(g.c2, q.c2); }
+    return out.slice(0, cap - 1).concat([Object.assign(g, { outline: true })]);
+  }
+  // [[r, c], …] → dikdörtgenler: sütun başına ardışık satır dizileri, aynı dizili komşu sütunlar birleşir
+  function rectsOf(cells) {
+    const byC = new Map(); for (const [r, c] of cells) { if (!byC.has(c)) byC.set(c, []); byC.get(c).push(r); }
+    const out = []; let prev = null;
+    for (const c of [...byC.keys()].sort((a, b) => a - b)) {
+      const runs = runsOf(byC.get(c)), key = runs.map(x => x[0] + '-' + x[1]).join(',');
+      if (prev && prev.key === key && prev.c2 === c - 1) { prev.c2 = c; prev.rects.forEach(g => { g.c2 = c; }); continue; }
+      prev = { key, c2: c, rects: runs.map(([r1, r2]) => ({ r1, r2, c1: c, c2: c })) }; out.push(...prev.rects);
+    }
+    return capRects(out, 240);
+  }
+  function rowRects(rows, c1, c2) { return capRects(runsOf(rows).map(([r1, r2]) => ({ r1, r2, c1, c2 })), 240); }
+  // kutu metnindeki adresler (F2, B2:D4, Sayfa2!A1) ve sütun adları / harfleri (Tutar, `Birim Fiyat`, K)
+  function textRefs(text, T, wb, si) {
+    const cols = [], cells = [], used = [];
+    const s = String(text || '').replace(/"(?:[^"\\]|\\.)*"/g, m => ' '.repeat(m.length));
+    const reA = /(?:('(?:[^']|'')+'|[\p{L}_][\p{L}\p{N}_.]*)!)?(?<![\p{L}\p{N}_])(\$?[A-Z]{1,3}\$?\d+)(?::(\$?[A-Z]{1,3}\$?\d+))?(?![\p{L}\p{N}_])/gu;
+    let m;
+    while ((m = reA.exec(s))) {
+      const sh = m[1] ? m[1].replace(/^'|'$/g, '').replace(/''/g, "'") : null, k = sh ? wb.sheetIndex(sh) : si;
+      const a = XF().parseAddr(m[2].replace(/\$/g, '')), b = m[3] ? XF().parseAddr(m[3].replace(/\$/g, '')) : a;
+      if (a && b && k >= 0) cells.push({ si: k, r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) });
+      used.push([m.index, m.index + m[0].length]);
+    }
+    const reW = /`([^`]+)`|([\p{L}_][\p{L}\p{N}_]*)/gu;
+    while ((m = reW.exec(s))) {
+      if (used.some(u => m.index >= u[0] && m.index < u[1])) continue;
+      const n = m[1] || m[2];
+      if (!m[1] && (isKw(fold(n)) || EN.has(fold(n)) || EN_X.has(fold(n)) || LOGIC_L.has(n) || CONSTS.has(n) || COLOR_EN.includes(fold(n)))) continue;
+      let c = T.byKey ? T.byKey.get(norm(n)) : undefined;
+      if (c == null && /^[A-Z]{1,3}$/.test(n)) c = XF().colIndex(n);
+      if (c != null && c >= 0 && !cols.includes(c)) cols.push(c);
+    }
+    return { cols, cells };
+  }
+  function boxMarks(i, j, strong) {
+    const st = S.M.steps[i], b = st && st.boxes[j]; if (!b || b.kind === 'raw') return [];
+    const ctx = srcCtx(i) || S.ctx; if (!ctx || !ctx.T || !ctx.wb) return [];
+    const wb = ctx.wb, si = ctx.si, T = ctx.T, shName = wb.sheets[si] ? wb.sheets[si].name : '';
+    let K = KIND[b.kind] || ['?', 'raw']; if (b.kind === 'to' && b.appendTo) K = ['Sona ekle', 'out'];
+    const color = mkColor(K[1]), r1 = T.start, r2 = Math.max(T.start, T.dataLast);
+    const recs = S.recs && S.recText === input.value ? S.recs.filter(r => r.step === i || (r.step == null && S.M.steps.length === 1)) : [];
+    const out = [], w = strong ? 2.5 : 1.5;
+    const push = (g, o) => out.push(Object.assign({ si: g.si != null ? g.si : si, r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, color, width: w, dash: !!strong, fill: strong ? '24' : '12' }, o || {}));
+    const ref = textRefs(b.text, T, wb, si);
+    const colsOf = () => ref.cols.forEach(c => push({ r1, r2, c1: c, c2: c }));
+    const rowsRec = recs.find(r => r.rows && r.rows.length && (!r.sheet || lower(r.sheet) === lower(shName)));
+    const cellRec = recs.find(r => r.cells && r.cells.length && (r.kind === 'color' || r.kind === 'del'));
+    const wRec = recs.find(r => r.kind === 'write' && r.cells && r.cells.length);
+    if (['if', 'rows', 'choose', 'all', 'unique', 'sort', 'top', 'bottom', 'frows', 'from'].includes(b.kind)) {
+      if (rowsRec && T.c1 >= T.c0) rowRects(rowsRec.rows.map(r => r - 1), T.c0, T.c1).forEach(g => push(g, { head: false, dash: false, width: 1, fill: strong ? '22' : '10' }));
+      colsOf(); ref.cells.forEach(g => push(g));
+    } else if (b.kind === 'color' || b.kind === 'del') {
+      if (cellRec) rectsOf(cellRec.cells).forEach(g => push(g, { fill: '33', head: false }));
+      else if (rowsRec && T.c1 >= T.c0) rowRects(rowsRec.rows.map(r => r - 1), T.c0, T.c1).forEach(g => push(g, { head: false }));
+      else { colsOf(); ref.cells.forEach(g => push(g)); }
+    } else if (['to', 'new', 'fto', 'name', 'link', 'append'].includes(b.kind)) {
+      const tsi = wRec && wRec.target ? wb.sheetIndex(wRec.target) : si;
+      if (wRec && tsi >= 0 && b.kind === 'name' && wRec.header != null) { const cs = runsOf(wRec.cells.map(q => q[1])); cs.forEach(([c1, c2]) => push({ si: tsi, r1: wRec.header - 1, r2: wRec.header - 1, c1, c2 }, { fill: '33' })); }
+      else if (wRec && tsi >= 0) rectsOf(wRec.cells).forEach(g => push(Object.assign(g, { si: tsi }), { fill: '30', head: false }));
+      else { ref.cells.forEach(g => push(g)); colsOf(); }
+    } else { colsOf(); ref.cells.forEach(g => push(g)); }
+    if (strong && out.length) { const t = b.text.replace(/\s+/g, ' ').trim(); out[out.length - 1].label = K[0] + ': ' + (t.length > 34 ? t.slice(0, 32) + '…' : t); }
+    return out;
+  }
+  function paintMarks() {
+    clearTimeout(S.mkT);
+    if (!host.marks) return;
+    strip.querySelectorAll('.xb-lit').forEach(x => x.classList.remove('xb-lit'));
+    if (!S.open || S.compact || defMode || !S.M || !clean(input.value).trim()) { clearMarks(); return; }
+    const f = focusBoxIdx(); if (!f) { clearMarks(); return; }
+    let list = [];
+    try {
+      S.M.steps[f.s].boxes.forEach((b, j) => { if (j !== f.b) list.push(...boxMarks(f.s, j, false)); });
+      list.push(...boxMarks(f.s, f.b, true));   // odaktaki parça en üstte çizilir
+    } catch (e) { console.warn('blok vurgusu', e); list = []; }
+    if (list.length > 600) list = list.slice(-600);
+    const bx = strip.querySelector(`.xb-box[data-s="${f.s}"][data-b="${f.b}"]`); if (bx && list.length) bx.classList.add('xb-lit');
+    if (list.length) { S.marked = true; try { host.marks('xb', list); } catch (e) { } } else clearMarks();
+  }
   function detach() {
     close();
     input.removeEventListener('input', onInput); input.removeEventListener('keydown', onKey, true);
@@ -1996,6 +2137,8 @@ function attach0(input, host, opts) {
     open() { S.dismissed = false; open(); },
     close, toggle, detach,
     preview: force => runPreview(!!force),
+    // düzeltme şeridi değişti: hata satırı / hata şeridi yeniden çizilir
+    paintErr() { if (!S.open) return; renderErr(); if (S.compact) fillCbar(); requestAnimationFrame(place); },
     // testler ve hata ayıklama için salt okunur durum
     state() {
       const M = S.M || { mode: 'command', steps: [], errors: [] };

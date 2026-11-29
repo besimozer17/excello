@@ -123,6 +123,7 @@ function mount(host) {
   };
   buildTabs();
   panels.push(panel);
+  infoHost = host;   // Bilgi (F1) bu arayüzün tablosuyla çalışır
   if (LS.get('open', false)) setOpen(true);
   return panel;
 }
@@ -160,6 +161,412 @@ function help() {
   </ul>
   <p>Her komut tek adımda geri alınır (Ctrl+Z).</p>`;
   U.dialog({ title: icon('info') + ' Nasıl yazılır?', body, wide: true, cls: 'xp-helpdlg', buttons: [{ text: 'Tamam', kind: 'primary', value: true }] });
+}
+
+// ================= Bilgi (?) · F1: komut sözlüğü, örnekler gerçekten çalıştırılarak =================
+// Girdiler motorun sözlüğünden (XCMD.CARDS: sözlük `W(` + tarif `K(` girdileri; klasik formül kartları hariç) okunur: motora yeni
+// sözcük / tarif eklenince burada kendiliğinden görünür. Her girdinin örneği minik örnek tabloda (XCMD.sample, örnek formül sütunları
+// atılmış) motorla GERÇEKTEN çalıştırılır; önce → sonra tablosu (değişen hücreler işaretli) ya da liste / grafik gösterilir. Örnek
+// çalışmazsa girdi gizlenmez: motorun hata iletisi görünür. "Dene" kullanıcının tablosunda ön izlemeyle çalışır (onaysız yazmaz).
+let infoHost = null, infoDlg = null, infoSeq = 0;
+const INFO_IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAYAAAD+Bd/7AAAAE0lEQVR42mP8z8DwnwEJMDIwAAAiNgYBVlJd8QAAAABJRU5ErkJggg==';
+// örnek görsel: tanınır minik manzara (gök, güneş, tepeler); çizilemezse düz PNG
+let infoImgUrl = null;
+function infoImg() {
+  if (infoImgUrl) return infoImgUrl;
+  try {
+    const cv = document.createElement('canvas'); cv.width = 80; cv.height = 60; const x = cv.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 0, 60); g.addColorStop(0, '#38bdf8'); g.addColorStop(1, '#e0f2fe'); x.fillStyle = g; x.fillRect(0, 0, 80, 60);
+    x.fillStyle = '#fbbf24'; x.beginPath(); x.arc(60, 16, 8, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#22c55e'; x.beginPath(); x.moveTo(0, 60); x.lineTo(0, 42); x.quadraticCurveTo(22, 24, 46, 44); x.quadraticCurveTo(64, 34, 80, 40); x.lineTo(80, 60); x.fill();
+    x.fillStyle = '#15803d'; x.beginPath(); x.moveTo(0, 60); x.lineTo(0, 52); x.quadraticCurveTo(40, 40, 80, 54); x.lineTo(80, 60); x.fill();
+    infoImgUrl = cv.toDataURL('image/png');
+  } catch (e) { infoImgUrl = INFO_IMG; }
+  return infoImgUrl;
+}
+function infoCards() { return ((XC() && XC().CARDS) || []).filter(c => !(c.kind === 'formula' && !c.dict)); }
+function infoGroup(c) { return c.dict ? String(c.cat || '').replace(/^Sözlük\s*·\s*/, '') : 'Tarif · ' + c.cat; }
+const firstSentence = s => { s = String(s || ''); const m = /^.*?[.!?](?=\s|$)/.exec(s); return m ? m[0] : s; };
+function infoBook() {
+  const wb = XC().sample(), sh = wb.sheets[0];
+  for (const k of [...sh.cells.keys()]) if (XM.kc(k) >= 10) sh.cells.delete(k);   // M:N örnek formül sütunları: tablo minik kalsın
+  delete sh.colW[12]; delete sh.colW[13];
+  wb.recalc(); wb.undoS = []; wb.redoS = []; wb.dirty = false;
+  return wb;
+}
+const defName = t => (/^\s*def\s+([\p{L}_][\p{L}\p{N}_]*)/u.exec(t) || [])[1] || '';
+// örneği örnek kitabın kopyasında çalıştırır → { ok, error, before, after, res, how }
+const infoCache = new Map();
+async function infoRun(c) {
+  const key = c.id + '\u0001' + c.template;
+  if (infoCache.has(key)) return infoCache.get(key);
+  const t = String(c.template || ''), before = infoBook(); infoBlankTargets(before, t);
+  const after = cloneBook(before);
+  const opts = { si: 0, overwrite: true,
+    choose: async b => { let r = null; try { r = b.search('Kalem'); if (!r || !(r.rows || []).length) r = b.search(''); } catch (e) { r = null; } const rows = r && r.rows ? r.rows.slice(0, 1).map(x => x.row) : []; return rows.length ? { term: 'Kalem', rows } : null; },
+    pick: async i => [1, Math.min(3, Math.max(1, (i && i.total) || 3))].filter((v, k, a) => a.indexOf(v) === k),
+    pickImage: async () => [{ data: infoImg(), ext: 'png', w: 80, h: 60, name: 'örnek görsel' }],
+    confirm: async () => true };
+  let out;
+  try {
+    if (c.kind === 'def' || XC().isDef(t)) {
+      const n = defName(t);
+      after.code = upsertDef(after.code || '', t.trim());
+      const res = n ? await XC().run(after, n + '()', opts) : { ok: false, error: 'def adı okunamadı' };
+      out = { ok: !!res.ok, error: res.error, res, how: 'Fonksiyon eklenip ' + n + '() çalıştırıldı' };
+    } else if (t[0] === '=') {
+      const plan = XC().formulaTo ? XC().formulaTo(t, after, 0) : null;
+      if (plan && plan.ok) { XC().applyFormulaTo(after, 0, plan); after.recalc(); out = { ok: true, res: { messages: [plan.cells.length + ' satıra formül yazıldı (' + plan.letter + ')'] }, how: 'Formül sütuna uygulandı' }; }
+      else if (plan && !plan.ok) out = { ok: false, error: plan.error };
+      else { after.patchCell(0, 1, 10, { f: X.toStore(t.slice(1)), v: null }); after.recalc(); out = { ok: true, res: { messages: ['K2 = ' + after.display(0, 1, 10)] }, how: 'Formül K2 hücresine yazıldı' }; }
+    } else {
+      const res = await XC().run(after, t, opts);
+      out = { ok: !!res.ok, error: res.error, res };
+    }
+  } catch (e) { out = { ok: false, error: 'Beklenmeyen hata: ' + (e && e.message || e) }; }
+  out.before = before; out.after = after;
+  infoCache.set(key, out);
+  return out;
+}
+// örnek tabloda örneğin çağırdığı fonksiyonun sütunu (ör. Tutar) zaten dolu: önce → sonra boş görünmesin diye o sütun boşaltılır
+function infoBlankTargets(wb, t) {
+  const names = new Set(); const n = defName(t); if (n) names.add(n);
+  for (const m of String(t).replace(/^\s*def\s[^\n]*/i, '').matchAll(/([\p{L}_][\p{L}\p{N}_]*)\s*\(\s*\)/gu)) names.add(m[1]);
+  if (!names.size) return;
+  const sh = wb.sheets[0]; let cols = []; try { cols = XC().columns(wb, 0); } catch (e) { cols = []; }
+  const want = new Set([...names].map(x => fold(x)));
+  for (const c of cols) {
+    if (!c.header || !want.has(fold(String(c.header)))) continue;
+    for (const [k, x] of [...sh.cells]) if (XM.kc(k) === c.index && XM.kr(k) > 0) { if (x.s) sh.cells.set(k, { v: null, f: null, s: x.s }); else sh.cells.delete(k); }
+  }
+  wb.recalc();
+}
+// açık zeminli hücrede (koyu temada da) okunur yazı rengi
+let colorCtx = null;
+function inkFor(bg) {
+  try {
+    colorCtx = colorCtx || document.createElement('canvas').getContext('2d');
+    colorCtx.fillStyle = '#000'; colorCtx.fillStyle = String(bg);
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(colorCtx.fillStyle); if (!m) return null;
+    const [r, g, b] = m.slice(1).map(x => parseInt(x, 16));
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#18181b' : '#fafafa';
+  } catch (e) { return null; }
+}
+// minik tablo: başlık satırı + verilen satırlar, verilen sütunlar; mark: 'r,c' → sınıf
+function miniTbl(wb, si, rows, cols, mark, strike) {
+  const tbl = h('table', { class: 'xi-tbl' });
+  let hr = 0; try { const T = XC().table(wb, si); if (T && T.hr >= 0) hr = T.hr; } catch (e) { }
+  tbl.append(h('thead', null, h('tr', null, h('th', { class: 'xi-rn' }), ...cols.map(c => h('th', { text: X.colName(c) })))));
+  const tb = h('tbody'); let prev = null;
+  // hücreye bağlı görseller: bağlı oldukları hücrede küçük resim (grafik örneklerindeki gibi gerçekten görünür)
+  const pics = new Map(); ((wb.sheets[si] && wb.sheets[si].images) || []).forEach(im => { const k = im.row + ',' + im.col; if (!pics.has(k)) pics.set(k, im); });
+  for (const r of [hr].concat(rows.filter(x => x !== hr))) {
+    if (prev != null && r > prev + 1 && prev !== hr) tb.append(h('tr', { class: 'xi-gap' }, h('td', { colspan: cols.length + 1, text: '⋯' })));
+    prev = r;
+    const tr = h('tr', { class: (r === hr ? 'xi-hr' : '') + (strike && strike.has(r) ? ' xi-strike' : '') }, h('th', { class: 'xi-rn', text: String(r + 1) }));
+    for (const c of cols) {
+      let txt = ''; try { const v = wb.value(si, r, c); txt = v == null || v === '' ? '' : wb.display(si, r, c); } catch (e) { txt = ''; }
+      const cell = wb.cell(si, r, c), st = (cell && cell.s) || {};
+      const td = h('td', { text: txt.length > 22 ? txt.slice(0, 21) + '…' : txt, title: txt });
+      if (st.bg) { td.style.background = st.bg; const ink = st.fc ? null : inkFor(st.bg); if (ink) td.style.color = ink; }
+      if (st.fc) td.style.color = st.fc; if (st.b || r === hr) td.style.fontWeight = '700';
+      let v = null; try { v = wb.value(si, r, c); } catch (e) { }
+      if (typeof v === 'number') td.classList.add('n');
+      const k = mark && mark.get(r + ',' + c); if (k) td.classList.add(k);
+      const im = pics.get(r + ',' + c);
+      if (im && im.data) {
+        const nm = im.alt || 'görsel', sz = im.w > 0 && im.h > 0 ? ' · ' + im.w + ' x ' + im.h + ' piksel' : ' · hücreye sığar';
+        td.classList.add('xi-pic'); td.title = 'Görsel: ' + nm + sz;
+        td.prepend(h('img', { class: 'xi-img', src: im.data, alt: nm, style: im.w > 0 && im.h > 0 ? { aspectRatio: im.w + ' / ' + im.h } : null }));
+      }
+      tr.append(td);
+    }
+    tb.append(tr);
+  }
+  tbl.append(tb);
+  return h('div', { class: 'xi-tw' }, tbl);
+}
+// örnek metnindeki sütunlar (başlık adı / harf / adres)
+function refCols(wb, si, text) {
+  const out = new Set(); let cols = []; try { cols = XC().columns(wb, si); } catch (e) { cols = []; }
+  const by = new Map(cols.filter(c => c.header).map(c => [fold(String(c.header).replace(/\s+/g, '_')), c.index]));
+  const s = String(text || '').replace(/"(?:[^"\\]|\\.)*"/g, ' ');
+  for (const m of s.matchAll(/(?:[\p{L}_][\p{L}\p{N}_]*!)?([\p{L}_][\p{L}\p{N}_]*)/gu)) {
+    if (/!/.test(m[0])) continue;   // başka sayfanın sütunu
+    const w = m[1], k = by.get(fold(w));
+    if (k != null) { out.add(k); continue; }
+    const a = /^([A-Z]{1,2})(\d*)$/.exec(w); if (a) out.add(X.colIndex(a[1]));
+  }
+  return [...out].filter(c => c >= 0 && c < 30);
+}
+// görsel farkı (hücre farkına girmez): sayfa başına eklenen / kaldırılan / taşınan-boyutlanan görsellerin hücreleri + kısa özet
+function picDiff(B, A) {
+  const out = { n: 0, sheets: [], text: '' }; let add = 0, del = 0, chg = 0; const at = [];
+  const key = im => [im.row, im.col, im.w || 0, im.h || 0, im.data && im.data.length, im.alt || ''].join('|');
+  A.sheets.forEach((s, si) => {
+    const bi = B.sheetIndex(s.name), before = bi >= 0 ? (B.sheets[bi].images || []) : [], after = s.images || [];
+    const bk = new Map(before.map(im => [key(im), im])), ak = new Set(after.map(key)), cells = [];
+    after.forEach(im => { if (bk.has(key(im))) return; const was = before.find(x => x.data === im.data && x.alt === im.alt && !ak.has(key(x))); if (was) chg++; else { add++; at.push(X.addr(im.row, im.col)); } cells.push([im.row, im.col]); });
+    before.forEach(im => { if (ak.has(key(im)) || after.some(x => x.data === im.data && x.alt === im.alt && !bk.has(key(x)))) return; del++; cells.push([im.row, im.col]); });
+    if (cells.length) out.sheets.push({ si, cells });
+  });
+  out.n = add + del + chg;
+  out.text = [add ? add + ' görsel eklendi' + (at.length ? ' (' + at.slice(0, 3).join(', ') + ')' : '') : '', chg ? chg + ' görsel taşındı / boyutlandı' : '', del ? del + ' görsel kaldırıldı' : ''].filter(Boolean).join(', ');
+  return out;
+}
+function infoView(c, o) {
+  const box = h('div', { class: 'xi-run' });
+  if (!o.ok) { box.append(h('div', { class: 'xi-err', role: 'alert' }, h('b', { text: 'Örnek bu tabloda çalışmadı: ' }), String(o.error || 'bilinmeyen hata'))); return box; }
+  const res = o.res || {}, msgs = (res.messages || []).filter(Boolean);
+  if (o.how || msgs.length) box.append(h('div', { class: 'xi-msg' }, o.how ? h('b', { text: o.how + (msgs.length ? ': ' : '') }) : null, msgs.join(' ')));
+  const B = o.before, A = o.after;
+  if (res.list) {
+    const L = res.list, heads = L.headers || [], rows = (L.rows || []).slice(0, 6);
+    const tbl = h('table', { class: 'xi-tbl' }, h('thead', null, h('tr', null, h('th', { class: 'xi-rn', text: '#' }), ...heads.map(x => h('th', { text: String(x) })))),
+      h('tbody', null, ...rows.map((r, i) => h('tr', null, h('th', { class: 'xi-rn', text: String((L.rowNumbers && L.rowNumbers[i]) || i + 1) }), ...r.map(v => { const s = v == null ? '' : typeof v === 'number' ? X.formatValue(v, Number.isInteger(v) ? '#,##0' : '#,##0.##') : String(v && v.text != null ? v.text : v); return h('td', { class: typeof v === 'number' ? 'n' : '', text: s.length > 22 ? s.slice(0, 21) + '…' : s }); })))));
+    const n = (L.rows || []).length;
+    box.append(h('div', { class: 'xi-ba xi-one' }, h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap', text: 'Sonuç listesi (' + n + ' satır' + (n > 6 ? ', ilk 6' : '') + ') · tablo değişmez' }), h('div', { class: 'xi-tw' }, tbl))));
+    return box;
+  }
+  const d = diffBooks(B, A), pd = picDiff(B, A);
+  const charts = (res.charts || []).map(ch => { const k = A.sheetIndex(ch.sheet); const spec = k < 0 ? null : (A.sheets[k].charts || []).find(q => q.id === ch.id); let data = null; try { data = spec && G.XC ? G.XC.extract(A, k, spec) : null; } catch (e) { data = null; } return data ? { spec, data } : null; }).filter(Boolean);
+  if (!d.total && !pd.n && !charts.length) {
+    // yine de örneğin baktığı sütunlar görünsün (neden değişmediği anlaşılsın)
+    let cols = refCols(A, 0, c.template); if (cols.length && cols[0] !== 0) cols.unshift(0); cols = cols.slice(0, 7);
+    box.append(h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap', text: 'Tabloda değişen hücre yok' + (cols.length ? ' · örnek tablonun ilgili sütunları' : '') }), cols.length ? miniTbl(A, 0, [1, 2, 3, 4], cols) : null));
+    return box;
+  }
+  if (d.total || pd.n) {
+    const ps0 = pd.sheets[0];
+    const s = d.sheets.find(x => x.si === A.active) || d.sheets[0] || (ps0 ? { name: A.sheets[ps0.si].name, si: ps0.si, isNew: false, ranges: [] } : null);
+    if (s) {
+      const asi = s.si, bsi = s.isNew ? -1 : B.sheetIndex(s.name);
+      const ch = new Set(); const chRows = new Set(), chCols = new Set();
+      for (const g of s.ranges) for (let r = g.r1; r <= g.r2 && ch.size < 4000; r++) for (let cc = g.c1; cc <= g.c2 && ch.size < 4000; cc++) { ch.add(r + ',' + cc); chRows.add(r); chCols.add(cc); }
+      const ps = pd.sheets.find(x => x.si === asi);   // eklenen / taşınan / boyutlanan görseller: hücreleri değişmiş sayılır
+      if (ps) ps.cells.forEach(([r, cc]) => { ch.add(r + ',' + cc); chRows.add(r); chCols.add(cc); });
+      const stepRows = new Set(); (res.steps || []).forEach(x => (x.rows || []).forEach(r => { if (typeof r === 'number') stepRows.add(r - 1); }));
+      let cols = s.isNew ? [] : [...new Set([...chCols].concat(refCols(B, bsi >= 0 ? bsi : 0, c.template)))].sort((a, b) => a - b);
+      if (s.isNew) { const dm = A.dims(asi); for (let k = 0; k < Math.min(6, dm.cols); k++) cols.push(k); }
+      if (!cols.length) cols = [0, 1, 2, 3];
+      if (cols[0] !== 0 && cols.length < 7) cols.unshift(0);
+      const keep = [...chCols].filter(x => cols.includes(x)); while (cols.length > 7) { const i = cols.findIndex(x => !keep.includes(x) && x !== 0); cols.splice(i >= 0 ? i : cols.length - 1, 1); }
+      let rows = [...chRows].filter(r => r > 0).sort((a, b) => a - b);
+      if (!rows.length) rows = [...stepRows].filter(r => r > 0).sort((a, b) => a - b);
+      if (!rows.length) rows = [1, 2, 3, 4];
+      const more = rows.length > 6 ? rows.length - 6 : 0; rows = rows.slice(0, 6);
+      const isDel = (res.steps || []).some(x => x.kind === 'del' || x.kind === 'move');
+      const mk = new Map(); ch.forEach(k => mk.set(k, 'xi-ch'));
+      const bmk = new Map(); ch.forEach(k => bmk.set(k, 'xi-will'));
+      const strike = isDel ? new Set([...stepRows]) : null;
+      const left = bsi >= 0 ? miniTbl(B, bsi, rows, cols, bmk, strike) : h('div', { class: 'xi-tw xi-none', text: '«' + s.name + '» sayfası henüz yok' });
+      const right = miniTbl(A, asi, rows, cols, mk);
+      box.append(h('div', { class: 'xi-ba' },
+        h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap', text: 'Önce · ' + (bsi >= 0 ? B.sheets[bsi].name : s.name) }), left),
+        h('div', { class: 'xi-arrow', 'aria-hidden': 'true', text: '→' }),
+        h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap', text: 'Sonra · ' + s.name + (s.isNew ? ' (yeni sayfa)' : '') + ' · ' + [d.cells || d.newRows || d.newCols || d.newSheets.length || d.removed.length || !pd.n ? diffSummary(d) : '', pd.text].filter(Boolean).join(', ') + (more ? ' · ' + more + ' satır daha' : '') }), right)));
+    }
+  }
+  for (const cht of charts.slice(0, 1)) {
+    const round = /pie|doughnut/.test(cht.spec.type || ''), w = 320, hh = round ? 240 : 190, cv = h('canvas', { class: 'xi-chart', role: 'img', 'aria-label': 'Grafik', style: { width: w + 'px', height: hh + 'px' } });
+    box.append(h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap', text: 'Grafik (' + (cht.spec.type || 'column') + ')' }), cv));
+    const dark = document.documentElement.classList.contains('dark');
+    setTimeout(() => { try { G.XC.draw(cv, Object.assign({}, cht.spec, { w, h: hh }), cht.data, dark ? { bg: '#18181b', fg: '#e4e4e7', muted: '#a1a1aa', grid: '#3f3f46' } : null); } catch (e) { console.warn(e); } }, 0);
+  }
+  return box;
+}
+// "Dene": kullanıcının tablosunda, ön izlemeyle (klasikte de); def / formül→sütun kopyada denenir, onaylanınca yazılır
+async function infoTry(host, c) {
+  const t = String(c.template || '');
+  if (c.kind === 'def' || XC().isDef(t)) {
+    const n = defName(t), wb = host.wb();
+    const copy = cloneBook(wb); copy.code = upsertDef(copy.code || '', t.trim());
+    const r = n ? await XC().run(copy, n + '()', { si: host.si() }) : { ok: false, error: 'def adı okunamadı' };
+    if (!r.ok) { showError(r.error || 'Çalışmadı', n + '()'); return r; }
+    if (!(await confirmPreview({ title: n + '() — fonksiyon eklenip çalıştırılsın mı?', before: wb, after: copy, note: (r.messages || []).join(' ') }))) { U.toast('Vazgeçildi; tabloya bir şey yazılmadı'); return null; }
+    wb.code = upsertDef(wb.code || '', t.trim()); wb.dirty = true;
+    const r2 = await XC().run(wb, n + '()', { si: host.si(), overwrite: true });
+    report(host, n + '()', r2, false, {}); panels.forEach(p => p.refresh()); return r2;
+  }
+  if (t[0] === '=') {
+    const wb = host.wb(), plan = XC().formulaTo ? XC().formulaTo(t, wb, host.si()) : null;
+    if (!plan) { host.insertText(t); U.toast('Formül çubuğa yazıldı: hücreyi seçip Enter'); return null; }
+    if (!plan.ok) { showError(plan.error, t); return null; }
+    const copy = cloneBook(wb); XC().applyFormulaTo(copy, host.si(), XC().formulaTo(t, copy, host.si())); copy.recalc();
+    if (!(await confirmPreview({ title: t, before: wb, after: copy }))) { U.toast('Vazgeçildi; tabloya bir şey yazılmadı'); return null; }
+    XC().applyFormulaTo(wb, host.si(), plan); try { host.refresh(); } catch (e) { } return { ok: true };
+  }
+  const ph = Object.assign(Object.create(host), { preview: true });
+  return runCommand(ph, t);
+}
+// imleçteki sözcüğün girdisi (F1 bağlamı): çubuk / hücre düzenleyicisi
+function infoContext() {
+  const a = document.activeElement; if (!a || !/^(INPUT|TEXTAREA)$/.test(a.nodeName) || a.selectionStart == null) return null;
+  const v = a.value, p = a.selectionStart, L = v.slice(0, p), R = v.slice(p);
+  if (!XC() || !XC().wordInfo) return null;
+  // imleçteki sözcük; sözlükte yoksa (sütun adı, sayı, boşluk) soldaki en yakın sözlük sözcüğü (ör. "Adet" → if)
+  const words = [...(L + ((/^[\p{L}\p{N}_]*/u.exec(R) || [''])[0])).replace(/"(?:[^"\\]|\\.)*"?/g, ' ').matchAll(/[\p{L}_][\p{L}\p{N}_]*/gu)].map(m => m[0]);
+  for (let i = words.length - 1; i >= 0; i--) {
+    let c = null; try { c = XC().wordInfo(words[i]); } catch (e) { c = null; }
+    if (c) return c.id;
+  }
+  return null;
+}
+function info(host, o) {
+  host = host || infoHost; o = o || {};
+  if (!host) return null;
+  if (infoDlg && infoDlg.back.isConnected) { const q = infoDlg.body.querySelector('.xi-q'); if (o.focus) infoDlg.focusId(o.focus); else if (q) q.focus(); return infoDlg; }
+  hideFloating();
+  const back = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.nodeName) ? document.activeElement : null;   // kapanınca yazmaya buradan devam
+  const cards = infoCards();
+  const root = h('div', { class: 'xi-root' });
+  const q = h('input', { class: 'inp xi-q', type: 'search', placeholder: 'Ara: list, renk, lookup, sonra, sil…', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Bilgide ara', value: o.query || '' });
+  const cnt = h('small', { class: 'xi-cnt' });
+  const chips = h('div', { class: 'xi-chips', role: 'tablist', 'aria-label': 'Gruplar' });
+  const listId = 'xi-list-' + (++infoSeq);
+  const list = h('div', { class: 'xi-list', id: listId, role: 'tabpanel', 'aria-label': 'Girdiler' });
+  if (o.mine && G.XFIX) root.append(mineSec(host, o.mine, () => d));
+  root.append(h('div', { class: 'xi-top' }, h('span', { class: 'xi-qi', html: icon('search') }), q, cnt), chips,
+    h('p', { class: 'xi-lead', html: 'Her örnek aşağıdaki minik örnek tabloda <b>gerçekten çalıştırıldı</b>: soldaki tablo önce, sağdaki sonra. <b>Dene</b> sizin tablonuzda ön izlemeyle çalışır (onaylamadan yazmaz). F1: imleçteki sözcüğün girdisi · Enter: ilk sonuca geç.' }), list);
+  const groups = [...new Set(cards.map(infoGroup))];
+  let grp = 'Tümü';
+  // grup çipleri tek Tab durağı (roving tabindex): ←/→ · Home/End gezer, Enter / Boşluk seçer; Tab doğrudan girdilere geçer
+  const chipEls = () => [...chips.querySelectorAll('.xi-chip')];
+  const setGrp = g => { grp = g; chipEls().forEach(b => { const on = b.dataset.g === g; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1; }); };
+  ['Tümü'].concat(groups).forEach(g => chips.append(h('button', { class: 'xi-chip' + (g === grp ? ' on' : ''), type: 'button', role: 'tab', 'aria-controls': listId, 'aria-selected': g === grp ? 'true' : 'false', tabindex: g === grp ? '0' : '-1', 'data-g': g, text: g,
+    onclick: e => { setGrp(g); draw(); e.currentTarget.focus(); } })));
+  chips.addEventListener('keydown', e => {
+    const all = chipEls(), i = all.indexOf(document.activeElement); if (i < 0) return;
+    const k = e.key, n = all.length;
+    const j = k === 'ArrowRight' ? (i + 1) % n : k === 'ArrowLeft' ? (i - 1 + n) % n : k === 'Home' ? 0 : k === 'End' ? n - 1 : -1;
+    if (j < 0) return;
+    e.preventDefault(); e.stopPropagation();
+    all.forEach((b, x) => { b.tabIndex = x === j ? 0 : -1; }); all[j].focus(); all[j].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  // gruptan çıkınca Tab durağı yeniden seçili çipte (geri dönünce seçili gruptan başlanır)
+  chips.addEventListener('focusout', e => { if (!chips.contains(e.relatedTarget)) chipEls().forEach(b => { b.tabIndex = b.dataset.g === grp ? 0 : -1; }); });
+  const io = G.IntersectionObserver ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); fill(e.target); } }), { root: null, rootMargin: '300px' }) : null;
+  const byId = new Map(cards.map(c => [c.id, c]));
+  function fill(el) {
+    if (el._filled) return; el._filled = true;
+    const c = byId.get(el.dataset.id), slot = el.querySelector('.xi-slot'); if (!c || !slot) return;
+    slot.classList.add('xi-busy'); slot.textContent = 'Örnek çalıştırılıyor…';
+    infoRun(c).then(o2 => { slot.classList.remove('xi-busy'); slot.textContent = ''; slot.append(infoView(c, o2)); el.classList.toggle('xi-bad', !o2.ok); el.dataset.ok = o2.ok ? '1' : '0'; })
+      .catch(e => { slot.classList.remove('xi-busy'); slot.textContent = 'Örnek çalıştırılamadı: ' + (e && e.message || e); el.dataset.ok = '0'; el.classList.add('xi-bad'); });
+  }
+  function entry(c) {
+    const syn = c.syn ? h('em', { class: 'xi-syn', text: c.syn }) : null;
+    const ex = String(c.template || ''), multi = /\n/.test(ex);
+    const code = c.kind === 'def' ? h('pre', { class: 'xi-code', html: ex.split('\n').map(hlPyLine).join('\n') })
+      : ex[0] === '=' ? h('pre', { class: 'xi-code', text: ex }) : h('pre', { class: 'xi-code' + (multi ? ' ml' : ''), html: hlCommand(ex).html });
+    const rest = String(c.desc || '').slice(firstSentence(c.desc).length).trim();
+    const more = rest || c.ex2 ? h('details', { class: 'xi-more' }, h('summary', { text: 'Ayrıntı' }), rest ? h('p', { text: rest }) : null, c.ex2 ? h('p', null, h('small', { text: 'Ayrıca: ' }), h('code', { text: c.ex2 })) : null) : null;
+    const acts = h('div', { class: 'xi-acts' },
+      h('button', { class: 'xp-btn sm primary', type: 'button', 'data-act': 'try', title: 'Tablonuzda ön izlemeyle dener; onaylamadan yazmaz', onclick: async () => { d.hide(true); let r = null; try { r = await infoTry(host, c); } catch (e) { console.error(e); } if (!d.back.isConnected) return; if (r && (r.ok || !r.cancelled)) d.close(null); else d.hide(false); } }, h('span', { html: icon('eye') }), 'Dene'),
+      c.kind !== 'def' ? h('button', { class: 'xp-btn sm', type: 'button', 'data-act': 'bar', onclick: () => { d.close(null); host.insertText(ex); } }, h('span', { html: icon('plus') }), 'Çubuğa yaz') : null,
+      h('button', { class: 'xp-btn sm', type: 'button', 'data-act': 'copy', onclick: () => { copyText(ex); U.toast('✓ Kopyalandı'); } }, h('span', { html: icon('copy') }), 'Kopyala'));
+    const el = h('article', { class: 'xi-e', 'data-id': c.id },
+      h('div', { class: 'xi-h' }, h('span', { class: 'xi-k k-' + (c.kind || 'command'), text: c.kind === 'def' ? 'def' : ex[0] === '=' ? 'fx' : '›_' }), h('b', { class: 'xi-t', text: c.title }), syn),
+      h('p', { class: 'xi-s', text: firstSentence(c.desc) }), code, more, h('div', { class: 'xi-slot' }), acts);
+    if (io) io.observe(el); else setTimeout(() => fill(el), 0);
+    return el;
+  }
+  function draw() {
+    list.innerHTML = '';
+    const ql = q.value.trim();
+    let vis = cards.filter(c => (grp === 'Tümü' || infoGroup(c) === grp) && cardScore(c, ql) < 9);
+    if (ql) vis = vis.slice().sort((a, b) => cardScore(a, ql) - cardScore(b, ql));
+    cnt.textContent = vis.length + ' girdi';
+    if (!vis.length) { list.append(h('p', { class: 'xi-muted', text: '«' + ql + '» için girdi yok. Başka bir sözcük deneyin (Türkçe de olur: renk, sil, getir…).' })); return; }
+    if (ql) { vis.forEach(c => list.append(entry(c))); return; }
+    // «sizin yazdığınız» açıkken ilgili girdi listenin başında (genel anlatım + örnek)
+    const pin = o.mine && o.focus && grp === 'Tümü' ? vis.find(c => c.id === o.focus) : null;
+    if (pin) { list.append(h('h3', { class: 'xi-g', text: 'İlgili girdi · ' + pin.title })); const el = entry(pin); el.classList.add('xi-focus'); list.append(el); vis = vis.filter(c => c !== pin); }
+    for (const g of [...new Set(vis.map(infoGroup))]) { list.append(h('h3', { class: 'xi-g', text: g })); vis.filter(c => infoGroup(c) === g).forEach(c => list.append(entry(c))); }
+  }
+  q.addEventListener('input', draw);
+  q.addEventListener('keydown', e => { e.stopPropagation();
+    if (e.key === 'Enter' || (e.key === 'ArrowDown' && q.selectionStart === q.value.length)) {   // ilk sonucun "Dene" düğmesine geç (Tab ile öbürleri)
+      const b = list.querySelector('.xi-e.xi-focus [data-act=try]') || list.querySelector('.xi-e [data-act=try]'); if (b) { e.preventDefault(); b.focus(); b.closest('.xi-e').scrollIntoView({ block: 'nearest' }); } return;
+    }
+    if (e.key === 'Escape') { e.preventDefault(); if (q.value) { q.value = ''; draw(); } else d.close(null); } });
+  const d = U.dialog({ title: icon('info') + ' Bilgi · komutlar ve örnekler', body: root, wide: true, cls: 'xi-dlg', onClose: () => { if (io) io.disconnect(); document.removeEventListener('keydown', onKey, true); if (infoDlg === d) infoDlg = null; if (back && back.isConnected && !U.topDialog()) setTimeout(() => { const ae = document.activeElement; if (!U.topDialog() && (!ae || ae === document.body || !ae.isConnected || d.back.contains(ae))) back.focus(); }, 0); } });
+  const onKey = e => { if (U.topDialog() !== d) return; if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); d.close(null); } };
+  document.addEventListener('keydown', onKey, true);
+  d.focusId = id => {
+    const c = byId.get(id); if (!c) return;
+    if (q.value) { q.value = ''; } if (grp !== 'Tümü') setGrp('Tümü');
+    draw();
+    const el = list.querySelector('.xi-e[data-id="' + CSS.escape(id) + '"]'); if (!el) return;
+    el.classList.add('xi-focus'); fill(el);
+    setTimeout(() => { el.scrollIntoView({ block: 'start' }); try { q.focus({ preventScroll: true }); } catch (e) { } }, 30);
+  };
+  infoDlg = d;
+  draw();
+  if (o.mine) setTimeout(() => { const b = root.querySelector('.xi-mine .xf-fix') || q; try { b.focus({ preventScroll: true }); } catch (e) { } }, 40);
+  else if (o.focus) d.focusId(o.focus); else setTimeout(() => q.focus(), 40);
+  return d;
+}
+// F1: Bilgi (imleçteki sözcüğün girdisiyle); tarayıcının yardım sekmesi açılmaz
+document.addEventListener('keydown', e => {
+  if (e.key !== 'F1' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!infoHost) return;
+  e.preventDefault(); e.stopPropagation();
+  const id = infoContext();
+  // odaktaki girdide hata / şüpheli sonuç varsa Bilgi en üstte kullanıcının kendi yazdığını (yanlış → doğru) gösterir
+  const xf = G.XFIX && G.XFIX.mine ? G.XFIX.mine(document.activeElement) : null;
+  if (xf && !(infoDlg && infoDlg.back.isConnected)) { xf.help(id ? { focus: id } : {}); return; }
+  info(infoHost, id ? { focus: id } : {});
+}, true);
+// «Sizin yazdığınız»: kullanıcının metnini (ya da düzeltilmiş halini) KENDİ tablosunun kopyasında çalıştırır → infoView için { ok, before, after, res }
+async function mineRun(host, text, m) {
+  const wb = host.wb(), si = host.si ? host.si() : wb.active, rep = m.rep;
+  const before = cloneBook(wb), after = cloneBook(wb); let out;
+  try {
+    if (rep.kind === 'def') {
+      const upto = text.slice(0, rep.span ? Math.max(rep.span[0], 0) + 1 : text.length), names = [...upto.matchAll(/^def\s+([\p{L}_][\p{L}\p{N}_]*)/gmu)].map(x => x[1]);
+      const n = names.pop() || defName(text); after.code = text;
+      const res = n ? await XC().runDef(after, n, { si, overwrite: true, confirm: async () => true }) : { ok: false, error: 'def adı okunamadı' };
+      out = { ok: !!res.ok, error: res.error, res, how: n + '() çalıştırıldı' };
+    } else if (text.trim()[0] === '=') {
+      const plan = XC().formulaTo ? XC().formulaTo(text, after, si) : null;
+      if (plan && plan.ok) { XC().applyFormulaTo(after, si, plan); after.recalc(); out = { ok: true, res: { messages: [plan.cells.length + ' satıra formül yazıldı (' + plan.letter + ')'] } }; }
+      else if (plan) out = { ok: false, error: plan.error };
+      else {
+        let a = m.cell; if (!a) { try { a = host.activeCell(); } catch (e) { a = null; } }
+        const r = a && a.r != null ? a.r : 0, c = a && a.c != null ? a.c : 0;
+        after.patchCell(si, r, c, { f: X.toStore(text.trim().slice(1)), v: null }); after.recalc();
+        out = { ok: true, res: { messages: [X.addr(r, c) + ' = ' + after.display(si, r, c)] } };
+      }
+    } else {
+      const res = await XC().run(after, text, { si, overwrite: true, choose: async () => null, pick: async () => null, confirm: async () => true, pickImage: async () => [{ data: infoImg(), ext: 'png', w: 80, h: 60, name: 'örnek görsel' }] });
+      out = { ok: !!(res.ok || res.cancelled), error: res.cancelled ? 'Çalıştırınca bir değer sorulacak; ön izleme yapılamadı' : res.error, res };
+    }
+  } catch (e) { out = { ok: false, error: 'Beklenmeyen hata: ' + (e && e.message || e) }; }
+  out.before = before; out.after = after;
+  return out;
+}
+function mineSec(host, m, getD) {
+  const rep = m.rep, sel = Math.min(m.sel || 0, Math.max(0, rep.cands.length - 1)), c = rep.cands[sel];
+  const sec = h('section', { class: 'xi-mine', 'aria-label': 'Sizin yazdığınız' });
+  sec.append(h('h3', { class: 'xi-g', text: rep.level === 'warn' ? 'Sizin yazdığınız · çalışıyor ama sonuç şüpheli' : 'Sizin yazdığınız · ' + (c ? 'yanlış → doğru' : 'anlaşılmadı') }));
+  const go = cc => { getD().close(null); setTimeout(() => m.apply(cc), 0); };
+  sec.append(G.XFIX.card(rep, { sel, fixLabel: 'Düzelt ve çubuğa yaz', onFix: go, onPick: i => go(rep.cands[i]) }));
+  if (c && rep.kind !== 'def') {
+    const tryB = h('button', { class: 'xp-btn sm', type: 'button', 'data-act': 'try-mine', title: 'Düzeltilmiş hali tablonuzda ön izlemeyle dener; onaylamadan yazmaz',
+      onclick: async () => { const d = getD(); d.hide(true); let r = null; try { r = await infoTry(host, { template: c.fixed, kind: 'command' }); } catch (e) { console.error(e); } if (!d.back.isConnected) return; if (r && (r.ok || !r.cancelled)) d.close(null); else d.hide(false); } }, h('span', { html: icon('eye') }), 'Dene');
+    const acts = sec.querySelector('.xf-acts'); if (acts) acts.insertBefore(tryB, acts.children[1] || null);
+  }
+  const slot = h('div', { class: 'xi-slot xi-busy', text: 'Tablonuzda çalıştırılıyor…' }); sec.append(slot);
+  (async () => {
+    const pv = [];
+    if (rep.level === 'warn' || !c) pv.push([c ? 'Şimdiki sonuç' : 'Yazdığınız · tablonuzda', rep.text]);
+    if (c) pv.push([rep.level === 'warn' ? 'Önerilen sonuç' : 'Düzeltilmiş hal · tablonuzda (önce → sonra)', c.fixed]);
+    const wrap = h('div', { class: pv.length > 1 ? 'xi-two' : 'xi-one1' });
+    for (const [cap, text] of pv) { const o2 = await mineRun(host, text, m); wrap.append(h('div', { class: 'xi-side' }, h('small', { class: 'xi-cap xi-capm', text: cap }), infoView({ template: text }, o2))); }
+    slot.classList.remove('xi-busy'); slot.textContent = ''; slot.append(wrap);
+  })().catch(e => { slot.classList.remove('xi-busy'); slot.textContent = 'Ön izleme hazırlanamadı: ' + (e && e.message || e); });
+  return sec;
 }
 
 // ================= Komut sözdizimi renklendirme =================
@@ -206,17 +613,36 @@ let errBox = null;
 function hideError() { if (errBox) { errBox.remove(); errBox = null; } }
 function showError(msg, line, fx) {
   hideError();
-  // yazım hatası önerisi: tek tıkla düzelt (sessizce kendiliğinden düzeltilmez)
-  const fixBtns = fx && fx.fixes ? fx.fixes.map(f => h('button', { class: 'xp-btn sm primary xp-fix', title: f.line, text: f.word === '*' ? 'Hepsini düzelt' : 'Düzelt: ' + f.fix, onclick: () => { hideError(); fx.run(f.line); } })) : [];
+  const host = (fx && fx.host) || infoHost;
+  const useX = !!(G.XFIX && line && host && host.wb);
+  // yazım hatası önerisi: tek tıkla düzelt (sessizce kendiliğinden düzeltilmez). Düzeltme motoru varsa öneri kartı: Düzelt metni çubuğa yazar, Enter uygular
+  const fixBtns = !useX && fx && fx.fixes ? fx.fixes.map(f => h('button', { class: 'xp-btn sm primary xp-fix', title: f.line, text: f.word === '*' ? 'Hepsini düzelt' : 'Düzelt: ' + f.fix, onclick: () => { hideError(); fx.run(f.line); } })) : [];
+  const slot = useX ? h('div', { class: 'xp-eb-fix' }) : null;
+  const toBar = c => { hideError(); try { host.insertText(c.fixed); } catch (e) { console.error(e); } };
+  const mineHelp = rep => { hideError(); info(host, { focus: rep.entry, mine: { rep, sel: 0, apply: toBar, host } }); };
   errBox = h('div', { class: 'xp-errbox', role: 'alert' },
     h('div', { class: 'xp-eb-head' }, h('span', { html: icon('info') }), h('b', { text: 'Komut çalışmadı' }), h('button', { class: 'xp-ib', 'aria-label': 'Kapat', html: icon('x'), onclick: hideError })),
     line ? h('code', { class: 'xp-eb-line', html: hlCommand(line).html }) : null,
-    h('div', { class: 'xp-eb-msg', text: msg }),
-    h('div', { class: 'xp-eb-foot' }, ...fixBtns, h('button', { class: 'xp-link', text: 'Nasıl yazılır?', onclick: () => { hideError(); help(); } })));
+    h('div', { class: 'xp-eb-msg', text: msg }), slot,
+    h('div', { class: 'xp-eb-foot' }, ...fixBtns, h('button', { class: 'xp-link', text: 'Nasıl yazılır?', onclick: () => { if (slot && slot._rep) mineHelp(slot._rep); else { hideError(); help(); } } })));
   document.body.append(errBox);
-  const me = errBox; setTimeout(() => { if (errBox === me) hideError(); }, 14000);
+  const me = errBox; let keep = false; setTimeout(function tm() { if (errBox !== me) return; if (keep || me.matches(':hover') || me.contains(document.activeElement)) { keep = false; setTimeout(tm, 6000); return; } hideError(); }, 14000);
+  if (useX) {
+    let a = null; try { a = host.activeCell ? host.activeCell() : null; } catch (e) { a = null; }
+    G.XFIX.check(line, { wb: host.wb(), si: host.si ? host.si() : host.wb().active, active: a && a.r != null ? { r: a.r, c: a.c } : null }).then(rep => {
+      if (errBox !== me || !rep) return;
+      slot._rep = rep; keep = true;
+      slot.append(G.XFIX.card(rep, { onFix: toBar, onHelp: () => mineHelp(rep), noHead: true }));
+      me.classList.add('xf-has');
+      const old = me.querySelector('.xp-eb-foot .xp-link'); if (old) old.remove();
+    });
+  }
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && errBox) hideError(); }, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && errBox) hideError();
+  // Ctrl+. : hata kutusundaki öneriyi çubuğa yaz
+  if (errBox && (e.ctrlKey || e.metaKey) && (e.key === '.' || e.code === 'Period')) { const b = errBox.querySelector('.xf-fix'); if (b && !(document.activeElement && document.activeElement._xf && document.activeElement._xf.has())) { e.preventDefault(); e.stopImmediatePropagation(); b.click(); } }
+}, true);
 
 const floating = [];
 function hideFloating() { floating.forEach(f => { try { f(); } catch (e) { } }); }
@@ -225,6 +651,8 @@ function hideFloating() { floating.forEach(f => { try { f(); } catch (e) { } });
 function cloneBook(wb) {
   const c = XM.Workbook.fromJSON(wb.toJSON());
   c.active = wb.active; c.format = wb.format; c.code = wb.code || '';
+  // fromJSON(toJSON()) sayfa dizilerini asıl kitapla paylaşıyor: ön izlemede çalışan `rule` / `color … live` asıl kitabın kurallarını değiştiriyordu
+  for (const s of c.sheets) { for (const k of ['cf', 'dv', 'charts', 'merges', 'lives']) if (Array.isArray(s[k])) { try { s[k] = JSON.parse(JSON.stringify(s[k])); } catch (e) { s[k] = s[k].slice(); } } if (Array.isArray(s.images)) s.images = s.images.map(im => Object.assign({}, im)); s.colW = Object.assign({}, s.colW); s.rowH = Object.assign({}, s.rowH); if (s.filter && typeof s.filter === 'object') s.filter = JSON.parse(JSON.stringify(s.filter)); }
   return c;
 }
 function sameStyle(a, b) { if (a === b) return true; if (!a || !b) return !a && !b; return JSON.stringify(a) === JSON.stringify(b); }
@@ -603,7 +1031,7 @@ function report(host, line, res, silent, opts) {
   pushHist({ line, ok: !!res.ok, t: Date.now(), msg: res.ok ? (res.messages || []).join(' ') : res.error || '' });
   if (!res.ok) {
     if (res.cancelled) { if (!silent) U.toast('İptal edildi'); }
-    else { state.lastError = { line, msg: res.error, t: Date.now() }; if (!silent) showError(res.error || 'Bilinmeyen hata', line, res.fixes && res.fixes.length ? { fixes: res.fixes, run: fx => runCommand(host, fx, Object.assign({}, opts || {})) } : null); }
+    else { state.lastError = { line, msg: res.error, t: Date.now() }; if (!silent) showError(res.error || 'Bilinmeyen hata', line, Object.assign({ host }, res.fixes && res.fixes.length ? { fixes: res.fixes, run: fx => runCommand(host, fx, Object.assign({}, opts || {})) } : {})); }
     panels.forEach(p => p._softRefresh('hist'));
     return;
   }
@@ -904,11 +1332,42 @@ function applyDialog(host, kind, o) {
 }
 
 // ================= Komut çubuğu davranışı =================
-const ENG_KW = ['new', 'all', 'wot', 'only', 'rows', 'first', 'last', 'if', 'and', 'or', 'not', 'to', 'copy', 'duplicate', 'choose', 'append', 'color', 'del', 'move', 'list', 'sum', 'avg', 'count', 'min', 'max', 'none',
-  'end', 'start', 'up', 'down', 'left', 'right', 'son', 'baş', 'yukarı', 'aşağı', 'sol', 'sağ',
-  'name', 'link', 'unique', 'sort', 'asc', 'desc', 'top', 'bottom', 'apply', 'value', 'column', 'sheet', 'cell'];
-const CMD_START = /^(new|list|del|move|color|append|copy|duplicate|rows|choose|sum|avg|count|min|max|to)\b/i;
-function classify(text, wb) {
+// Anahtar kelimeler motordan üretilir (elle tutulan liste yok): sözlük girdilerinin adları + Türkçe karşılıkları (XCMD.CARDS, dict),
+// ayrıştırıcının sözcükleri (XCMD.KEYWORDS) ve grafik türleri. Motor yeni sözcük kazanınca (lookup, rule, then, live…) kendiliğinden girer.
+// Konum / yön sözcükleri sözlükte ayrı girdi olmadığı için küçük sabit ekle tamamlanır.
+const KW_EXTRA = ['first', 'last', 'none', 'end', 'start', 'up', 'down', 'left', 'right', 'son', 'baş', 'yukarı', 'aşağı', 'sol', 'sağ', 'asc', 'desc', 'column', 'sheet', 'cell', 'in', 'and', 'or', 'not'];
+let kwCache = null;
+function engineWords() {
+  const C = (XC() && XC().CARDS) || [], KW = (XC() && XC().KEYWORDS) || {};
+  const key = C.length + ':' + Object.keys(KW).length;
+  if (kwCache && kwCache.key === key) return kwCache;
+  const words = new Map(), starts = new Set();
+  const add = (w, card) => {
+    w = String(w || '').trim(); if (w.length < 2 || !/^[\p{L}][\p{L} ]*$/u.test(w) || w.length > 18 || /^[A-ZÇĞİÖŞÜ]/.test(w)) return;
+    const k = lower(w); if (!words.has(k)) words.set(k, { w, card: card || null });
+  };
+  for (const c of C) {
+    if (!c.dict) continue;
+    const t = String(c.title || ''), first = t.split(/[\s·(]/)[0];
+    if (!/^[a-z]+$/.test(first)) continue;   // «Satır içi hesap», «Shift+Enter», «Sayfa2!Fiyat»: sözcük değil, açıklama girdisi
+    add(first, c);
+    if (/^[a-z]+ [a-z]+$/.test(t)) add(t, c);                    // iki sözcüklü sözcük: same row · with list · copy all
+    else { const m = /^([a-z]+ [a-z]+)\b/.exec(t); if (m && /^(same row|with list|copy all|add to|append to)$/.test(m[1])) add(m[1], c); }
+    String(c.syn || '').split(',').forEach(s => add(s.trim(), c));
+  }
+  // komut başı olabilen sözcükler: sözlük / tarif örneklerinin ilk sözcüğü (list, lookup, graph, rule…) + ayrıştırıcının ana komutları
+  for (const c of C) { const m = /^\s*([\p{L}]+)(?=[\s]|$)/u.exec(String(c.example || '')); if (m && (words.has(lower(m[1])) || KW[fold(m[1])])) starts.add(lower(m[1])); }
+  for (const k of Object.keys(KW)) { const v = KW[k]; if (['list', 'new', 'del', 'move', 'color', 'append', 'copy', 'duplicate', 'rows', 'choose', 'sum', 'avg', 'count', 'min', 'max', 'to', 'unique', 'sort', 'top', 'bottom'].includes(v)) starts.add(k); }
+  for (const k of Object.keys(KW)) add(KW[k]);
+  try { Object.keys(XC().GTYPES || {}).forEach(g => { if (/^[a-z]+$/.test(g)) add(g); }); } catch (e) { }
+  KW_EXTRA.forEach(w => add(w));
+  kwCache = { key, list: [...words.values()], starts };
+  return kwCache;
+}
+const fold = s => (XC() && XC().fold ? XC().fold(s) : lower(s));
+// metin komut sözcüğüyle mi başlıyor (rozet / ipucu için)
+function cmdStart(text) { const m = /^\s*([\p{L}]+)/u.exec(String(text || '')); return !!m && engineWords().starts.has(lower(m[1])); }
+function classify(text, wb, enter) {
   const t = String(text || '');
   if (!t.trim()) return null;
   if (t[0] === '=') return 'formula';
@@ -917,6 +1376,8 @@ function classify(text, wb) {
   let isC = false; try { isC = XC().isCommand(t, wb); } catch (e) { isC = false; }
   // yazım hatası düzeltilince komut oluyorsa komut sayılır: çalıştırınca «`color` mı?» + Düzelt düğmesi çıkar (hücreye yazılmaz)
   if (!isC) { try { isC = !!(XC().typoLine && XC().typoLine(t, wb)); } catch (e) { isC = false; } }
+  // Enter'da: düzeltme motoru komuta çevirebiliyorsa (list Fiat → list Fiyat) yine komut: hücreye metin yazılmaz, hata + öneri çıkar
+  if (!isC && enter && G.XFIX && G.XFIX.quickFix) { try { isC = !!G.XFIX.quickFix(t, wb); } catch (e) { isC = false; } }
   return isC ? 'command' : 'value';
 }
 const BADGE = { formula: ['Formül', 'f'], command: ['Komut', 'c'], value: ['Değer', 'v'], def: ['def', 'd'] };
@@ -924,24 +1385,50 @@ function completions(text, cursor, host) {
   const before = text.slice(0, cursor);
   const m = /([\p{L}_][\p{L}\p{N}_]*)$/u.exec(before);
   const prefix = m ? m[1] : '';
-  if (!prefix || text.trim().startsWith('=') || text.startsWith("'")) return [];
+  if (text.trim().startsWith('=') || text.startsWith("'")) return [];
+  // boşluktan sonra (henüz harf yok) yalnız bağlam listesi: `color ` → renkler · `to ` / `in ` → sayfalar · `in Sayfa2 ` → o sayfanın başlıkları
+  const bare = !prefix;
+  if (bare && !/\S\s$/.test(before)) return [];
   const pre = before.slice(0, before.length - prefix.length);
   const prevWord = (/([\p{L}_][\p{L}\p{N}_]*)\s*$/u.exec(pre) || [])[1] || '';
-  const looksCmd = /\s/.test(before) || CMD_START.test(text) || /\(/.test(text);
+  const EW = engineWords(), KW = XC().KEYWORDS || {};
+  const looksCmd = /\s/.test(before) || cmdStart(text) || /\(/.test(text);
   const wb = host.wb(), si = host.si();
-  const lp = lower(prefix), out = [], seen = new Set();
-  const add = (label, insert, detail, kind) => { const k = lower(insert); if (seen.has(k) || !lower(label).startsWith(lp) || lower(insert) === lp) return; seen.add(k); out.push({ label, insert, detail, kind }); };
-  const pw = lower(prevWord);
-  if (['to', 'append'].includes(pw) || /\b(move|copy\s+all)\s+to\s*$/i.test(pre)) wb.sheets.forEach(s => add(s.name, /\s/.test(s.name) ? '"' + s.name + '"' : s.name, 'Sayfa', 'sheet'));
-  if (pw === 'color') Object.keys(XC().COLORS || {}).forEach(c => add(c, c, 'Renk', 'color'));
-  let defs = {}; try { defs = XC().parseDefs(wb.code || '').defs; } catch (e) { }
-  Object.keys(defs).forEach(n => add(n + '()', n + '()', 'Fonksiyon (def)', 'def'));
-  if (looksCmd) {
-    let cols = []; try { cols = XC().columns(wb, si); } catch (e) { }
-    cols.forEach(c => { if (c.header) add(c.header, String(c.header).replace(/\s+/g, '_'), 'Sütun ' + c.letter, 'col'); });
+  const lp = lower(prefix), fp = fold(prefix), out = [], seen = new Set();
+  const add = (label, insert, detail, kind) => { const k = lower(insert); if (seen.has(k) || !(lower(label).startsWith(lp) || fold(label).startsWith(fp)) || lower(insert) === lp) return; seen.add(k); out.push({ label, insert, detail, kind }); };
+  const pw = lower(prevWord), pwk = KW[fold(prevWord)] || pw;
+  // `to K` / `append AB`: büyük harfle yazılmış sütun harfi tam bir hedeftir; öneri listesi blok şeridini örtmesin
+  if (['to', 'append'].includes(pwk) && /^[A-Z]{1,3}$/.test(prefix)) return [];
+  const sheetIns = n => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(n) ? n : '"' + n + '"';
+  // bağlama göre: renk sözcüğünden sonra renkler · to / append / in / from / move … to sonrası sayfalar
+  if (pwk === 'color') {
+    // boşluktan hemen sonra her renk bir kez (İngilizce ad, Türkçesi açıklamada); harf yazılınca Türkçe adlar da eşleşir
+    const CO = XC().COLORS || {}, byHex = new Map();
+    Object.keys(CO).forEach(c => { if (/^[a-z]+$/.test(c)) { const k = String(CO[c]); if (!byHex.has(k)) byHex.set(k, []); byHex.get(k).push(c); } });
+    for (const [hex, names] of byHex) {
+      const det = hex === 'null' ? 'Rengi kaldırır' : 'Renk' + (names.length > 1 ? ' · ' + names.slice(1).join(', ') : '');
+      (bare ? names.slice(0, 1) : names).forEach(c => { const n0 = out.length; add(c, c, det, 'color'); if (out.length > n0 && hex !== 'null') out[out.length - 1].sw = hex; });
+    }
+    if (out.length) return out.slice(0, 9).map(x => Object.assign(x, { start: cursor - prefix.length, end: cursor }));   // renk yerinde yalnız renkler
   }
-  if (looksCmd || !pre.trim()) ENG_KW.forEach(k => add(k, k, 'Anahtar kelime', 'kw'));
-  if (!looksCmd && !Object.keys(defs).some(n => lower(n).startsWith(lp)) && !ENG_KW.some(k => k.startsWith(lp))) return [];
+  if (['to', 'append', 'in', 'from', 'on'].includes(pwk) || /\b(move|copy\s+all)\s+to\s*$/i.test(pre)) wb.sheets.forEach((s, i) => { if (i !== si || pwk === 'to') add(s.name, sheetIns(s.name), 'Sayfa', 'sheet'); });
+  let defs = {}; try { defs = XC().parseDefs(wb.code || '').defs; } catch (e) { }
+  const colsOf = k => { try { return XC().columns(wb, k); } catch (e) { return []; } };
+  if (bare) {
+    if (!out.length) {   // `in Sayfa2 ` hemen sonrası: o sayfanın başlıkları
+      const sm = /\b(?:in|from)\s+("([^"]+)"|[\p{L}_][\p{L}\p{N}_]*)\s+$/iu.exec(pre), osi = sm ? wb.sheetIndex(sm[2] || sm[1]) : -1;
+      if (osi >= 0 && osi !== si) colsOf(osi).forEach(c => { if (c.header) add(c.header, String(c.header).replace(/\s+/g, '_'), wb.sheets[osi].name + ' · sütun ' + c.letter, 'col'); });
+    }
+    return out.slice(0, 9).map(x => Object.assign(x, { start: cursor, end: cursor }));
+  }
+  // `lookup … in Sayfa2 get | by …` · `from Sayfa2`: o sayfanın başlıkları önce (fonksiyonlardan da önce)
+  const sm = looksCmd ? /\b(?:in|from)\s+("([^"]+)"|[\p{L}_][\p{L}\p{N}_]*)/iu.exec(before) : null, osi = sm ? wb.sheetIndex(sm[2] || sm[1]) : -1;
+  if (osi >= 0 && osi !== si) colsOf(osi).forEach(c => { if (c.header) add(c.header, String(c.header).replace(/\s+/g, '_'), wb.sheets[osi].name + ' · sütun ' + c.letter, 'col'); });
+  Object.keys(defs).forEach(n => add(n + '()', n + '()', 'Fonksiyon (def)', 'def'));
+  if (looksCmd) colsOf(si).forEach(c => { if (c.header) add(c.header, String(c.header).replace(/\s+/g, '_'), 'Sütun ' + c.letter, 'col'); });
+  const kwDetail = x => { const d = x.card ? String(x.card.desc || '').split(/(?<=[.!?])\s/)[0] : ''; return d ? (d.length > 70 ? d.slice(0, 68) + '…' : d) : 'Anahtar kelime'; };
+  if (looksCmd || !pre.trim()) EW.list.forEach(x => add(x.w, x.w, kwDetail(x), 'kw'));
+  if (!looksCmd && !Object.keys(defs).some(n => lower(n).startsWith(lp)) && !EW.list.some(x => lower(x.w).startsWith(lp))) return [];
   return out.slice(0, 9).map(x => Object.assign(x, { start: cursor - prefix.length, end: cursor }));
 }
 // var olan bir <input>'a rozet, tamamlama, geçmiş ve komut algılama ekler.
@@ -956,15 +1443,19 @@ function attachBar(input, host, opts) {
   floating.push(() => { clearTimeout(T); closeAc(); hint.classList.remove('show'); });
   const place = el => {
     const r = input.getBoundingClientRect(); const off = el === ac && hint.classList.contains('show') ? hint.offsetHeight + 4 : 0;
-    el.style.left = Math.max(6, Math.min(r.left, innerWidth - 300)) + 'px'; el.style.top = (r.bottom + 4 + off) + 'px'; el.style.minWidth = Math.min(r.width, 520) + 'px';
+    el.style.minWidth = Math.min(r.width, 520, innerWidth - 12) + 'px';
+    // öneri listesi açık blok şeridini örtmez (şerit alttaysa yukarı açılır); ipucu kutusu şerit açıkken zaten gizli
+    if (el === ac && U.floatPlace) { U.floatPlace(ac, { left: r.left, top: r.top, bottom: r.bottom + off }); return; }
+    el.style.left = Math.max(6, Math.min(r.left, innerWidth - 300)) + 'px'; el.style.top = (r.bottom + 4 + off) + 'px';
   };
   const closeAc = () => { items = []; ac.classList.remove('show'); };
   const paintAc = () => {
     ac.innerHTML = '';
     if (!items.length) { ac.classList.remove('show'); return; }
     items.forEach((it, i) => ac.append(h('button', { class: 'xp-ac-i' + (i === act ? ' on' : ''), type: 'button', onmousedown: e => e.preventDefault(), onclick: () => choose(it) },
-      h('span', { class: 'xp-ac-k xp-k-' + it.kind, text: it.kind === 'kw' ? 'K' : it.kind === 'col' ? 'S' : it.kind === 'def' ? 'ƒ' : it.kind === 'sheet' ? '▦' : '●' }), h('b', { text: it.label }), h('small', { text: it.detail }))));
-    place(ac); ac.classList.add('show');
+      h('span', { class: 'xp-ac-k xp-k-' + it.kind, text: it.kind === 'kw' ? 'K' : it.kind === 'col' ? 'S' : it.kind === 'def' ? 'ƒ' : it.kind === 'sheet' ? '▦' : '●', style: it.sw ? { color: it.sw, background: it.sw, boxShadow: 'inset 0 0 0 1px rgba(0,0,0,.18)' } : null }), h('b', { text: it.label }), h('small', { text: it.detail }))));
+    ac.classList.add('show'); place(ac);   // önce görünür: konum hesabı listenin ölçüsünü kullanır
+    const on = ac.querySelector('.xp-ac-i.on'); if (on && on.scrollIntoView && (ac.scrollHeight > ac.clientHeight)) on.scrollIntoView({ block: 'nearest' });
   };
   const choose = it => {
     input.setRangeText(it.insert, it.start, it.end, 'end');
@@ -977,6 +1468,7 @@ function attachBar(input, host, opts) {
     if (blocked) { hint.classList.remove('show'); ac.classList.remove('show'); }
     if (!active) { hint.classList.remove('show'); const f = t.startsWith('=') && t.length > 1; badge.className = 'xp-badge' + (f ? ' show xp-b-f' : ''); badge.textContent = f ? 'Formül' : ''; return; }
     const k = classify(t, host.wb());
+    if (input._xf && document.activeElement !== input) input._xf.schedule();   // klasik: hücre içinde yazılırken çubuk olay almaz
     if (!k) { badge.className = 'xp-badge'; badge.textContent = ''; } else { badge.className = 'xp-badge show xp-b-' + BADGE[k][1]; badge.textContent = BADGE[k][0]; }
     // `=D2*E2 to F [rows …]`: formül sütuna yazılacak; ne olacağını önceden söyle
     if (k === 'formula' && /\sto\s/i.test(t) && XC() && XC().formulaTo) {
@@ -992,7 +1484,7 @@ function attachBar(input, host, opts) {
       }
     }
     // komut ipucu şeridi
-    if (k === 'command' || (k === 'value' && CMD_START.test(t.trim()) && /\s/.test(t.trim()))) {
+    if (k === 'command' || (k === 'value' && cmdStart(t) && /\s/.test(t.trim()))) {
       const r = hlCommand(t);
       hint.innerHTML = '';
       hint.append(h('div', { class: 'xp-hint-code', html: r.html }));
@@ -1047,12 +1539,15 @@ function attachBar(input, host, opts) {
   input.addEventListener('focus', () => { quiet = false; });
   input.addEventListener('bargrow', () => { if (hint.classList.contains('show')) place(hint); if (ac.classList.contains('show')) place(ac); });
   addEventListener('resize', () => { if (ac.classList.contains('show')) place(ac); if (hint.classList.contains('show')) place(hint); });
-  const blok = G.XBLOK && opts.blok !== false ? G.XBLOK.attach(input, host, {}) : null;
-  return { update, refresh: sched, close() { closeAc(); hint.classList.remove('show'); }, badge, blok, detach() { badge.remove(); hint.remove(); ac.remove(); if (blok) blok.detach(); } };
+  addEventListener('xbplace', () => { if (ac.classList.contains('show')) place(ac); });   // blok şeridi açıldı / yer değiştirdi
+  // hata düzeltme şeridi (duzelt.js): tamamlama listesinden SONRA, blok alanından ÖNCE bağlanır → Esc sırası: liste → şerit → blok / pencere
+  const xf = G.XFIX && G.XFIX.attach && opts.fix !== false ? G.XFIX.attach(input, host, { active: opts.active }) : null;
+  const blok =G.XBLOK && opts.blok !== false ? G.XBLOK.attach(input, host, {}) : null;
+  return { update, refresh: sched, close() { closeAc(); hint.classList.remove('show'); }, badge, blok, xf, detach() { badge.remove(); hint.remove(); ac.remove(); if (blok) blok.detach(); if (xf) xf.detach(); } };
 }
 // çubuktan gelen metni işler: formül / değer → host.setCell, komut → runCommand
 function submit(host, text) {
-  const k = classify(text, host.wb());
+  const k = classify(text, host.wb(), true);
   let a = null; try { a = host.activeCell(); } catch (e) { a = null; }
   // etkin hücre motorun "yeri göstermiş oluyoruz" kuralı için verilir (boş ve tablo dışındaysa sonuç oraya yazılır)
   if (k === 'command') return runCommand(host, text, a && a.r != null ? { active: { r: a.r, c: a.c } } : {});
@@ -1086,6 +1581,10 @@ function commandBar(host, opts) {
     if (classify(t, host.wb()) === 'command' || (r && r.ok !== undefined)) { inp.value = ''; }
     el.update();
   };
+  // formül yardımcısı (yalnız `=` ile başlayan metinde; komutlar kendi tamamlamasıyla): attachBar'dan ÖNCE bağlanır ki
+  // liste açıkken Tab / Enter / Esc listeye gitsin, çubuğun "çalıştır"ına değil
+  if (U.formulaAutocomplete) U.formulaAutocomplete(inp, () => host.wb(), () => { let a = null; try { a = host.activeCell(); } catch (e) { a = null; } return { si: host.si ? host.si() : host.wb().active, r: a && a.r != null ? a.r : -1, c: a && a.c != null ? a.c : 0 }; },
+    { formulaOnly: true, preview: m => { if (host.marks) host.marks('fx', m ? [Object.assign({ color: '#f59e0b' }, m)] : null); } });
   const bar = attachBar(inp, host, { enter: true, badgeParent: badgeBox, onEnter: t => doSubmit(t), onHistory: paintOv });
   inp.addEventListener('input', paintOv);
   inp.addEventListener('scroll', syncScroll);
@@ -1112,6 +1611,92 @@ function commandBar(host, opts) {
 
 // ================= Hazır sekmeler =================
 // 1) Fonksiyonlar (def editörü)
+// ================= def kod kutusunda tamamlama =================
+// Yazarken: Python sözcükleri (if / elif / else / return / and / or / not / in / True / False / None / def), sütun başlıkları (harfiyle),
+// tanımlı def adları (Ad()), hazır işlevler (round( …; motorun BUILTINS listesinden), noktadan sonra metin yöntemleri (.upper() …; METHODS).
+// `def ` sonrası ve parametre parantezinde yalnız sütunlar (ad = hedef sütun, parametre = girdi sütunu). Dize / yorum içinde açılmaz.
+// Tuşlar: ↑↓ gez · Tab seçer · Enter yalnız ↑↓ ile gezildiyse seçer (yoksa yeni satır) · Esc kapatır · Ctrl+Boşluk elle açar.
+const PY_WORDS = [['if', 'if ', 'koşul'], ['elif', 'elif ', 'başka koşul'], ['else', 'else:', 'hiçbiri değilse'], ['return', 'return ', 'sonucu döndür'], ['and', 'and ', 've'], ['or', 'or ', 'veya'],
+  ['not', 'not ', 'değil'], ['in', 'in ', 'içinde (ör. Durum in ("A", "B"))'], ['True', 'True', 'doğru'], ['False', 'False', 'yanlış'], ['None', 'None', 'boş'], ['def', 'def ', 'yeni fonksiyon']];
+function caretXY(ta) {
+  const cs = getComputedStyle(ta), m = document.createElement('div');
+  ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'tabSize', 'paddingTop', 'paddingLeft', 'paddingRight', 'borderTopWidth', 'borderLeftWidth', 'boxSizing', 'textIndent'].forEach(p => { m.style[p] = cs[p]; });
+  Object.assign(m.style, { position: 'fixed', left: '-9999px', top: '0', visibility: 'hidden', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', wordBreak: cs.wordBreak, width: ta.clientWidth + 'px' });
+  m.textContent = ta.value.slice(0, ta.selectionStart);
+  const sp = document.createElement('span'); sp.textContent = '​'; m.append(sp); document.body.append(m);
+  const r = ta.getBoundingClientRect(), x = r.left + sp.offsetLeft - ta.scrollLeft, y = r.top + sp.offsetTop - ta.scrollTop, lh = sp.offsetHeight || parseFloat(cs.lineHeight) || 18;
+  m.remove();
+  return { x, y, bottom: y + lh };
+}
+function defCompletions(text, cursor, host, forced) {
+  const ls = text.lastIndexOf('\n', cursor - 1) + 1, line = text.slice(ls, cursor);
+  // dize / yorum içinde değil mi
+  let q = null; for (let i = 0; i < line.length; i++) { const ch = line[i]; if (q) { if (ch === '\\') i++; else if (ch === q) q = null; } else if (ch === '"' || ch === "'") q = ch; else if (ch === '#') return null; }
+  if (q) return null;
+  const tm = /[\p{L}_][\p{L}\p{N}_]*$/u.exec(line), tok = tm ? tm[0] : '';
+  const before = line.slice(0, line.length - tok.length), method = /\.\s*$/.test(before) && /[\p{L}\p{N}_)"\]]\.\s*$/u.test(before);
+  if (!tok && !method && !forced) return null;
+  if (tok && /^\d/.test(tok)) return null;
+  const fp = fold(tok), out = [], seen = new Set();
+  const add = (label, insert, detail, kind) => { const k = label; if (seen.has(k) || (fp && !fold(label).startsWith(fp)) || (tok && label === tok && insert === tok)) return; seen.add(k); out.push({ label, insert, detail, kind, start: cursor - tok.length, end: cursor }); };
+  if (method) { ((XC() && XC().METHODS) || []).forEach(n => add(n, n + '()', 'Metin yöntemi', 'fn')); return out.slice(0, 12); }
+  const wb = host.wb(), si = host.si ? host.si() : wb.active;
+  let cols = []; try { cols = XC().columns(wb, si).filter(c => c.header); } catch (e) { cols = []; }
+  const colItems = () => cols.forEach(c => { const n = String(c.header).replace(/\s+/g, '_'); add(n, n, 'Sütun ' + c.letter, 'col'); });
+  const defHead = /^\s*def\s+[\p{L}\p{N}_]*$/u.test(line) || (/^\s*def\s+[\p{L}_][\p{L}\p{N}_]*\s*\([^)]*$/u.test(line));
+  if (defHead) { colItems(); if (/^\s*def\s+[\p{L}\p{N}_]*$/u.test(line)) cols.forEach(c => { const L = c.letter; if (!fp || L.toLowerCase().startsWith(fp)) add(L, L, 'Sütun harfi · ' + c.header, 'col'); }); return out.slice(0, 12); }
+  let defs = {}; try { defs = XC().parseDefs(text).defs; } catch (e) { defs = {}; }
+  const lineStart = !before.trim();
+  PY_WORDS.forEach(([w, ins, d]) => { if (lineStart || !['elif', 'else', 'def'].includes(w)) add(w, ins, 'Python · ' + d, 'kw'); });
+  Object.keys(defs).forEach(n => add(n + '()', n + '()', 'Fonksiyon (def)', 'def'));
+  colItems();
+  ((XC() && XC().BUILTINS) || []).forEach(n => add(n + '()', n + '(', 'Hazır işlev', 'fn'));
+  return out.slice(0, 12);
+}
+function attachDefAc(ta, host) {
+  const ac = h('div', { class: 'xp-ac xp-defac', role: 'listbox', 'aria-label': 'Kod tamamlama' }); document.body.append(ac);
+  let items = [], act = 0, moved = false;
+  const close = () => { items = []; ac.classList.remove('show'); };
+  const choose = it => {
+    if (!it) return;
+    ta.setRangeText(it.insert, it.start, it.end, 'end');
+    // argümanlı yöntemde imleç parantez içine (replace(…)); upper() / strip() gibi argümansızlarda sonda kalır
+    if (/\(\)$/.test(it.insert) && it.kind === 'fn' && !/^(upper|lower|strip|lstrip|rstrip|title)\(\)$/.test(it.insert)) { const p = ta.selectionStart - 1; ta.setSelectionRange(p, p); }
+    close(); ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus();
+  };
+  const paint = () => {
+    ac.innerHTML = '';
+    if (!items.length) { ac.classList.remove('show'); return; }
+    items.forEach((it, i) => ac.append(h('button', { class: 'xp-ac-i' + (i === act ? ' on' : ''), type: 'button', onmousedown: e => e.preventDefault(), onclick: () => choose(it) },
+      h('span', { class: 'xp-ac-k xp-k-' + it.kind, text: it.kind === 'kw' ? 'K' : it.kind === 'col' ? 'S' : it.kind === 'def' ? 'ƒ' : '()' }), h('b', { text: it.label }), h('small', { text: it.detail }))));
+    ac.classList.add('show'); place();
+    const on = ac.querySelector('.xp-ac-i.on'); if (on && on.scrollIntoView && ac.scrollHeight > ac.clientHeight) on.scrollIntoView({ block: 'nearest' });
+  };
+  // imleç satırının altı / üstü; açık def blok şeridini örtmez (U.floatPlace)
+  const place = () => { if (!ac.classList.contains('show') || !ta.isConnected) return; const p = caretXY(ta); U.floatPlace(ac, { left: p.x, top: p.y, bottom: p.bottom }); };
+  addEventListener('xbplace', place);
+  const update = forced => {
+    if (document.activeElement !== ta || ta.selectionStart !== ta.selectionEnd) { close(); return; }
+    let r = null; try { r = defCompletions(ta.value, ta.selectionStart, host, forced); } catch (e) { r = null; }
+    items = r || []; act = 0; moved = false; paint();
+  };
+  ta.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === ' ' || e.code === 'Space')) { e.preventDefault(); e.stopImmediatePropagation(); update(true); return; }
+    if (!items.length || !ac.classList.contains('show')) return;
+    const mods = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mods) { e.preventDefault(); e.stopImmediatePropagation(); act = (act + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; moved = true; paint(); return; }
+    if ((e.key === 'Tab' && !mods) || (e.key === 'Enter' && moved && !mods)) { e.preventDefault(); e.stopImmediatePropagation(); choose(items[act]); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); return; }
+    if (e.key === 'Enter' || /^(Arrow|Home|End|Page)/.test(e.key)) close();
+  }, true);
+  ta.addEventListener('input', () => update(false));
+  ta.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ta) close(); }, 150));
+  ta.addEventListener('mousedown', close);
+  floating.push(close);
+  return { close, isOpen: () => ac.classList.contains('show'), el: ac };
+}
+
 function renderFuncs(el, host, panel) {
   el.innerHTML = '';
   const gutter = h('div', { class: 'xp-gutter' });
@@ -1129,8 +1714,12 @@ function renderFuncs(el, host, panel) {
     h('p', { class: 'xp-muted xp-tip', html: 'Ad = hedef sütun, parametreler = girdi sütunları (başlık adı ya da harf). <code>def Tutar(Adet, Fiyat): return Adet * Fiyat</code>' }),
     code, errs,
     h('div', { class: 'xp-sub' }, 'Tanımlı fonksiyonlar'), list);
+  const defAc = attachDefAc(ta, host);   // blok alanından önce: liste açıkken Esc / Tab önce listeye gider
+  // def kodunda hata / şüpheli sonuç önerisi: hata listesinin altında (liste → şerit → blok Esc sırası)
+  const fixSlot = h('div', { class: 'xp-fixslot' });
+  if (G.XFIX && G.XFIX.attach) { errs.insertAdjacentElement('afterend', fixSlot); G.XFIX.attach(ta, host, { mode: 'def', mount: fixSlot }); }
   if (G.XBLOK) G.XBLOK.attach(ta, host, { mode: 'def' });
-  const st = { wb: host.wb(), code: host.wb().code || '' };
+  const st ={ wb: host.wb(), code: host.wb().code || '' };
   el._xp = st;
   ta.value = st.code;
   let T = 0;
@@ -1196,6 +1785,8 @@ function renderFuncs(el, host, panel) {
       let ind = (/^\s*/.exec(line) || [''])[0]; if (/:\s*(#.*)?$/.test(line)) ind += '    ';
       ta.setRangeText('\n' + ind, a, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input'));
     } else if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); clearTimeout(T); save(); }
+    // Esc sırası: önce tamamlama listesi, sonra blok şeridi (ikisi de kendi yakalayıcısında), sonra kod kutusundan çık (kaydeder)
+    else if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); ta.blur(); }
     e.stopPropagation();
   });
   function renderList() {
@@ -1225,7 +1816,7 @@ function renderFuncs(el, host, panel) {
       list.append(h('div', { class: 'xp-fn bad' }, h('div', { class: 'xp-fn-h' }, h('b', { class: 'xp-fn-n', text: k }), h('span', { class: 'xp-tag warn', text: 'hatalı' }), h('button', { class: 'xp-link', text: 'satır ' + f.line, onclick: () => gotoLine(f.line) })), h('small', { class: 'xp-muted', text: f.msg })));
     }
   }
-  st.paint = paint; st.renderList = renderList; st.ta = ta;
+  st.paint = paint; st.renderList = renderList; st.ta = ta; st.ac = defAc;
   paint(); renderList();
 }
 function updateFuncs(el, host) {
@@ -1245,6 +1836,18 @@ function rowRelative(text) {
     if (!a.ar) return true;
   }
   return false;
+}
+
+// sözlük / kart araması: 0 ad tam · 1 ad başı · 2 Türkçe karşılık · 3 ad içinde · 5 açıklama / örnek · 9 uymuyor (Türkçe harf duyarsız)
+const ff = s => (U.foldTr ? U.foldTr(s) : lower(s));
+function cardScore(c, q) {
+  if (!q) return 0;
+  const f = ff(q), t = ff(c.title), w = t.split(/[\s·(,/]+/).filter(Boolean);
+  if (t === f || w[0] === f) return 0;
+  if (w.some(x => x.startsWith(f))) return 1;
+  if (String(c.syn || '').split(',').some(s => ff(s.trim()).startsWith(f))) return 2;
+  if (t.includes(f)) return 3;
+  return ff(c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + c.example + ' ' + (c.ex2 || '') + ' ' + (c.en || '') + ' ' + c.cat).includes(f) ? 5 : 9;
 }
 
 // 2) Formül kartları
@@ -1310,8 +1913,9 @@ function renderCards(el, host, panel) {
   function draw() {
     listEl.innerHTML = '';
     const ql = lower(q.value.trim());
-    const match = c => (cat === 'Tümü' || c.cat === cat) && (!ql || lower(c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + c.example + ' ' + (c.ex2 || '') + ' ' + (c.en || '') + ' ' + c.cat).includes(ql));
-    const vis = cards.filter(match);
+    // aramada önce adı / Türkçe karşılığı uyanlar (renk → color), sonra açıklamasında geçenler; gruplar en iyi eşleşmesine göre sıralanır
+    const vis = cards.filter(c => (cat === 'Tümü' || c.cat === cat) && cardScore(c, ql) < 9);
+    if (ql) vis.sort((a, b) => cardScore(a, ql) - cardScore(b, ql));
     if (!vis.length) { listEl.append(h('p', { class: 'xp-muted', text: 'Eşleşen kart yok.' })); return; }
     if (!ql && cat === 'Tümü') {
       const rec = LS.get('recent', []).map(id => cards.find(c => c.id === id)).filter(Boolean);
@@ -1358,6 +1962,7 @@ registerTab({ id: 'hist', title: 'Geçmiş', icon: 'clock', order: 30, render: r
 G.XP = {
   mount, registerTab, runCommand, chooseBox, pickBox, listView, previewGrid, confirmPreview, withPreview, selectionMenu, formulaFromSelection, commandBar, attachBar, addImages, readImageBlob, isImageFile, pickImages, PIC_MAX,
   // ek yardımcılar (AI sekmesi ve testler için)
+  info, infoRun, infoCards, engineWords, defCompletions, completions,
   tabs, help, classify, submit, diffBooks, cloneBook, upsertDef, hlCommand, showError, state, panels
 };
 })(window);

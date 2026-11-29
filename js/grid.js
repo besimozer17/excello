@@ -98,7 +98,7 @@ class Grid {
   }
 
   // ---------- çizim ----------
-  render() { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this.draw(); }); }
+  render() { if (this._raf) return; this._raf = requestAnimationFrame(() => { this._raf = 0; this.draw(); if (this.app.placeFxTip) this.app.placeFxTip(); }); }
   draw() {
     if (!this.app.wb) return;
     this.geo();
@@ -353,10 +353,37 @@ class Grid {
     return out;
   }
   rectOf(g) { const x = this.xOf(g.c1), y = this.yOf(g.r1); return { x, y, w: this.colX[g.c2 + 1] - this.colX[g.c1], h: this.rowY[g.r2 + 1] - this.rowY[g.r1] }; }
+  // önizleme çerçeveleri: setMarks('fx' | 'xb', [{ si, r1, c1, r2, c2, color, label?, fill?, dash? }]) — boş liste / null katmanı kaldırır
+  setMarks(owner, list) {
+    if (!this.pvMarks) this.pvMarks = {};
+    if (list && list.length) this.pvMarks[owner] = list;
+    else if (this.pvMarks[owner]) delete this.pvMarks[owner];
+    else return;
+    if (!Object.keys(this.pvMarks).length) this.pvMarks = null;
+    this.render();
+  }
+  drawPvMarks(ctx) {
+    const nR = Math.max(1, this.rowY.length - 1), nC = Math.max(1, this.colX.length - 1);
+    for (const k in this.pvMarks) for (const m of this.pvMarks[k]) {
+      if (m.si !== this.si || m.r1 >= nR || m.c1 >= nC) continue;
+      const g = { r1: Math.max(0, m.r1), c1: Math.max(0, m.c1), r2: Math.min(m.r2, nR - 1), c2: Math.min(m.c2, nC - 1) };
+      const q = this.rectOf(g), color = m.color || '#f59e0b';
+      if (m.fill !== false) { ctx.fillStyle = color + (m.fill || '1f'); ctx.fillRect(q.x, q.y, q.w, q.h); }
+      ctx.setLineDash(m.dash === false ? [] : [6, 3]); ctx.strokeStyle = color; ctx.lineWidth = m.width || 2.5;
+      ctx.strokeRect(q.x + 1.5, q.y + 1.5, q.w - 3, q.h - 3); ctx.setLineDash([]); ctx.lineWidth = 1;
+      if (m.label) {
+        ctx.font = '600 11px ' + (getComputedStyle(document.body).fontFamily || 'sans-serif');
+        const tw = ctx.measureText(m.label).width + 10, lx = Math.max(this.hw(), q.x), ly = Math.max(this.hh(), q.y - 17);
+        ctx.fillStyle = color; ctx.fillRect(lx, ly, tw, 16); ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillText(m.label, lx + 5, ly + 8.5);
+      }
+    }
+  }
   drawSel(rg) {
     const ctx = this.ctx, col = this.col, app = this.app;
     // formül başvuru vurguları
     if (this.refMarks) for (const m of this.refMarks) { if (m.si !== this.si) continue; const q = this.rectOf(m); ctx.fillStyle = m.color + '22'; ctx.fillRect(q.x, q.y, q.w, q.h); ctx.strokeStyle = m.color; ctx.lineWidth = 2; ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); }
+    // geçici önizleme katmanı (formül yardımcısı, blok şeridi): sahibine göre ayrı, refMarks'a dokunmaz
+    if (this.pvMarks) this.drawPvMarks(ctx);
     // kopya çerçevesi
     if (app.clip && app.clip.si === this.si) { const q = this.rectOf(app.clip); ctx.setLineDash([5, 4]); ctx.strokeStyle = col.accent; ctx.lineWidth = 2; ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); ctx.setLineDash([]); }
     if (app.clipExtra) { ctx.setLineDash([5, 4]); ctx.strokeStyle = col.accent; ctx.lineWidth = 2; for (const g of app.clipExtra) { if (g.si !== this.si) continue; const q = this.rectOf(g); ctx.strokeRect(q.x + 1, q.y + 1, q.w - 2, q.h - 2); } ctx.setLineDash([]); }
@@ -473,10 +500,22 @@ class Grid {
     this.syncInputs(el); this.updateRefMarks();
   }
 
+  // ızgaraya tıklama / dokunma odağı ızgaraya alır: panelin def kod kutusu, arama kutusu gibi başka bir yazı alanında kalan odak
+  // bırakılır (mousedown varsayılanı engellendiği için tarayıcı bırakmıyordu; def blok şeridi açık kalıp çubuğu örtüyordu).
+  // O alanın blur'u kendi işini yapar: def kutusu kaydeder (metin kaybolmaz), blok şeridi kapanır (sabitlenmemişse).
+  // Hücre düzenleyicisi / formül çubuğu (başvuru ekleme), hücre seçme kipi ve pencereler dokunulmaz.
+  releaseFocus() {
+    const a = document.activeElement;
+    if (!a || a === document.body || a === this.editor || a === this.app.fInput || this.wrap.contains(a)) return;
+    if ((this.app.pick && this.app.pick.active) || (a.closest && a.closest('.dlg-back'))) return;
+    try { a.blur(); } catch (e) { }
+  }
+
   bindMouse() {
     const sc = this.scroller; let drag = null;
     sc.addEventListener('mousedown', e => {
       if (e.button !== 0 || e.target.closest('.chart')) return;
+      this.releaseFocus();
       const p = this.local(e); let h = this.hit(p.x, p.y); this.app.closePopups && this.app.closePopups();
       if (h.t === 'pic' || h.t === 'picH') {
         // başvuru seçerken / hücre seçme kipinde / Ctrl ile çoklu seçimde görsel yok sayılır (altındaki hücre seçilir)
@@ -594,6 +633,7 @@ class Grid {
       if (e.target.closest('.chart')) return;
       if (e.touches.length === 2) { if (T && T.timer) clearTimeout(T.timer); const [a, b] = e.touches; T = { mode: 'pinch', d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z0: this.z }; e.preventDefault(); return; }
       if (e.touches.length > 2) return;
+      if (e.touches.length === 1) this.releaseFocus();
       const p = pt(e.touches[0]); let h = this.hit(p.x, p.y);
       const pickMode = this.app.pick && this.app.pick.active;
       if ((h.t === 'pic' || h.t === 'picH') && (pickMode || this.app.selectMode || this.app.multiMode || (this.editing && this.canInsertRef()))) h = this.hit(p.x, p.y, true);
@@ -679,7 +719,8 @@ class Grid {
   syncInputs(from) { const t = from.value; if (from !== this.editor) this.editor.value = t; if (from !== this.app.fInput) this.app.fInput.value = t; this.fitEditor(); }
   bindEditor() {
     const ed = this.editor;
-    U.formulaAutocomplete(ed, () => this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c });
+    U.formulaAutocomplete(ed, () => this.wb, () => this.editing ? { si: this.editing.si, r: this.editing.r, c: this.editing.c } : { si: this.si, r: this.app.sel.r, c: this.app.sel.c },
+      { preview: g => this.setMarks('fx', g ? [Object.assign({ color: '#f59e0b' }, g)] : null) });
     ed.addEventListener('input', () => { this._refIns = null; this.syncInputs(ed); this.updateRefMarks(); this.app.onEditInput && this.app.onEditInput(ed.value); });
     ed.addEventListener('keydown', e => this.editorKey(e, ed));
     ed.addEventListener('blur', () => { setTimeout(() => { if (!this.editing || this.editing.src !== 'cell') return; const ae = document.activeElement; if (ae === ed || ae === this.app.fInput) return; if (this.app.keepEdit) return; this.commitEdit(); }, 120); });
@@ -770,7 +811,7 @@ class Grid {
   }
   cancelEdit() { const ed = this.editing; this.endEdit(); if (ed && ed.si !== this.si) { this.wb.active = ed.si; this.app.refreshSheet(); } }
   endEdit() {
-    this.editing = null; this.refMarks = null; this._refIns = null;
+    this.editing = null; this.refMarks = null; this._refIns = null; if (this.pvMarks && this.pvMarks.fx) { delete this.pvMarks.fx; if (!Object.keys(this.pvMarks).length) this.pvMarks = null; }
     this.editor.style.display = 'none'; this.wrap.classList.remove('editing'); this.editor.blur();
     if (document.activeElement === this.app.fInput) this.app.fInput.blur();
     this.app.onSelChange(); this.render(); this.app.focusGrid();

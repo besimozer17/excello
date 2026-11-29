@@ -208,3 +208,20 @@ html.dark .xb-pv-chart { background: #18181b; }
 .xb-cbar .xb-btn { color: var(--text, #18181b); }
 .xb-cbar .xb-btn.xb-primary { color: #fff; }
 html.dark .xb-cbar .xb-btn.xb-primary { color: #04210f; }
+
+/* --- uzun komut (29.11.2026): şerit tek satırda yatay kayıyordu, sağdaki adımlar / kutular (kaynak, süzgeç, hesap, hedef…)
+   görünmüyordu ve kutu metni tek satırda kırpılıyordu. Artık adımlar ve kutular satır sarar, şerit kendi içinde dikey kayar,
+   seçili kutu / imlecin adımı kendiliğinden görünür alana gelir (blok.js revealCur). --- */
+.xb-strip { flex-wrap: wrap; align-content: flex-start; row-gap: 20px; overflow-x: hidden; overflow-y: auto; max-height: min(42vh, 360px); }
+.xb-step { flex-wrap: wrap; row-gap: 16px; max-width: 100%; min-width: 0; }
+.xb-box { max-width: min(300px, 100%); }
+.xb-t { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.xb-box.xb-on .xb-t { -webkit-line-clamp: 8; }
+.xb-strip.xb-stale::before { position: static; flex-basis: 100%; margin: -12px 0 0; }
+/* tabloda vurgulanan parça (tablodaki çerçeveyle aynı renk) */
+.xb-box.xb-lit { outline: 2px dashed var(--xb-c); outline-offset: 2px; }
+@media (max-width: 560px) {
+  .xb-strip { max-height: 34vh; padding: 16px 4px 8px; }
+  .xb-arrow { width: 30px; }
+  .xb-box { max-width: 100%; }
+}

@@ -204,6 +204,27 @@ function refToRange(ref) {
 }
 const rangeRef = g => X.addr(g.r1, g.c1) + (g.r2 !== g.r1 || g.c2 !== g.c1 ? ':' + X.addr(g.r2, g.c2) : '');
 
+// Excel'e ifade (expression) olarak yazılan metin / boş / yinelenen kurallarını geri tanır: formül, kuralın sol üst hücresine
+// bakıyorsa yerel türe döner (contains · notcontains · begins · ends · blank · notblank · dup · unique); değilse null (formül kalır)
+function cfTextRule(f, g) {
+  if (!f) return null;
+  const S = '"((?:[^"]|"")*)"', C = '\\$?([A-Z]{1,3})\\$?(\\d+)';
+  const un = s => s.replace(/""/g, '"'), unw = s => un(s).replace(/~([~*?])/g, '$1');
+  const tl = (L, n) => !g || (X.colIndex(L) === g.c1 && +n - 1 === g.r1);
+  const pats = [
+    [new RegExp('^ISNUMBER\\(SEARCH\\(' + S + ',' + C + '\\)\\)$'), m => tl(m[2], m[3]) && { type: 'contains', a: unw(m[1]) }],
+    [new RegExp('^NOT\\(ISERROR\\(SEARCH\\(' + S + ',' + C + '\\)\\)\\)$'), m => tl(m[2], m[3]) && { type: 'contains', a: unw(m[1]) }],
+    [new RegExp('^AND\\(LEN\\(' + C + '\\)>0,ISERROR\\(SEARCH\\(' + S + ',' + C + '\\)\\)\\)$'), m => tl(m[1], m[2]) && m[1] === m[4] && m[2] === m[5] && { type: 'notcontains', a: unw(m[3]) }],
+    [new RegExp('^ISERROR\\(SEARCH\\(' + S + ',' + C + '\\)\\)$'), m => tl(m[2], m[3]) && { type: 'notcontains', a: unw(m[1]) }],
+    [new RegExp('^LEFT\\(' + C + ',LEN\\(' + S + '\\)\\)=' + S + '$'), m => tl(m[1], m[2]) && m[3] === m[4] && { type: 'begins', a: un(m[3]) }],
+    [new RegExp('^RIGHT\\(' + C + ',LEN\\(' + S + '\\)\\)=' + S + '$'), m => tl(m[1], m[2]) && m[3] === m[4] && { type: 'ends', a: un(m[3]) }],
+    [new RegExp('^LEN\\(TRIM\\(' + C + '\\)\\)=0$'), m => tl(m[1], m[2]) && { type: 'blank' }],
+    [new RegExp('^LEN\\(TRIM\\(' + C + '\\)\\)>0$'), m => tl(m[1], m[2]) && { type: 'notblank' }],
+    [new RegExp('^COUNTIF\\(\\$([A-Z]{1,3})\\$(\\d+):\\$([A-Z]{1,3})\\$(\\d+),' + C + '\\)(>1|=1)$'), m => g && X.colIndex(m[1]) === g.c1 && +m[2] - 1 === g.r1 && X.colIndex(m[3]) === g.c2 && +m[4] - 1 === g.r2 && tl(m[5], m[6]) && { type: m[7] === '>1' ? 'dup' : 'unique' }]
+  ];
+  for (const [re, fn] of pats) { const m = re.exec(f); if (m) { const o = fn(m); if (o) return o; } }
+  return null;
+}
 async function readExcelJS(buf) {
   await needExcelJS();
   const ewb = new G.ExcelJS.Workbook(); await ewb.xlsx.load(buf);
@@ -296,15 +317,23 @@ async function readExcelJS(buf) {
           const num = x => { const v = parseFloat(x); return isNaN(v) ? String(x || '').replace(/^"|"$/g, '') : v; };
           let o = null;
           if (ru.type === 'cellIs') { const map = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', between: 'between', equal: 'eq', notEqual: 'ne' }; if (map[ru.operator]) o = { type: map[ru.operator], a: num(ru.formulae && ru.formulae[0]), b: num(ru.formulae && ru.formulae[1]) }; }
-          else if (ru.type === 'containsText') o = { type: ru.operator === 'notContains' ? 'notcontains' : ru.operator === 'beginsWith' ? 'begins' : 'contains', a: ru.text };
+          else if (ru.type === 'containsText' && (ru.operator === 'containsBlanks' || ru.operator === 'notContainsBlanks')) o = { type: ru.operator === 'containsBlanks' ? 'blank' : 'notblank' };
+          else if (['containsText', 'notContainsText', 'beginsWith', 'endsWith'].includes(ru.type)) {
+            // ExcelJS metin özniteliğini okumaz: metin formülden çıkarılır (NOT(ISERROR(SEARCH("x",A1))) · LEFT(A1,LEN("x"))="x" …)
+            const ty = ru.type === 'notContainsText' || ru.operator === 'notContains' ? 'notcontains' : ru.type === 'beginsWith' || ru.operator === 'beginsWith' ? 'begins' : ru.type === 'endsWith' || ru.operator === 'endsWith' ? 'ends' : 'contains';
+            const fx = ru.formulae && ru.formulae[0] ? cfTextRule(X.fromFile(String(ru.formulae[0]))) : null;
+            const a = ru.text != null ? ru.text : fx ? fx.a : null;
+            if (a != null) o = { type: ty, a };
+          }
+          else if (ru.type === 'timePeriod' && ru.timePeriod) o = { type: 'date', period: ru.timePeriod };
           else if (ru.type === 'colorScale') { const cs = (ru.color || []).map(colorOf); o = { type: 'scale', c1: cs[0], c2: cs.length > 2 ? cs[1] : null, c3: cs[cs.length - 1] }; }
           else if (ru.type === 'dataBar') o = { type: 'bar', color: colorOf(ru.color) || '#4f8ef7' };
           else if (ru.type === 'duplicateValues') o = { type: 'dup' };
           else if (ru.type === 'uniqueValues') o = { type: 'unique' };
-          else if (ru.type === 'top10') o = { type: ru.bottom ? 'bottom' : 'top', a: ru.rank || 10 };
+          else if (ru.type === 'top10') { o = { type: ru.bottom ? 'bottom' : 'top', a: ru.rank || 10 }; if (ru.percent) o.pct = true; }
           else if (ru.type === 'aboveAverage') o = { type: ru.aboveAverage === false ? 'below' : 'above' };
-          else if (ru.type === 'iconSet') o = { type: 'icons' };
-          else if (ru.type === 'expression' && ru.formulae && ru.formulae[0]) o = { type: 'formula', formula: X.fromFile(String(ru.formulae[0])) };
+          else if (ru.type === 'iconSet') { o = { type: 'icons' }; if (ru.iconSet && ru.iconSet !== '3Arrows') o.set = ru.iconSet; }
+          else if (ru.type === 'expression' && ru.formulae && ru.formulae[0]) { const ff = X.fromFile(String(ru.formulae[0])); o = cfTextRule(ff, g) || { type: 'formula', formula: ff }; }
           if (o) { o.range = { ...g }; o.style = st; s.cf.push(o); }
         }
       }
@@ -314,6 +343,27 @@ async function readExcelJS(buf) {
   if (meta && meta.sheets) meta.sheets.forEach(ms => {
     const s = wb.sheets.find(x => x.name === ms.name); if (!s) return;
     s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf;
+    if (Array.isArray(ms.lives)) s.lives = ms.lives.filter(L => L && typeof L.f === 'string' && typeof L.cmd === 'string' && typeof L.src === 'string' && L.r >= 0 && L.c >= 0);
+    // kural sırası ve türleri tutuyorsa komut metni geri konur (Excel'de kural eklenip silindiyse dokunulmaz)
+    // kural üstverisi (kaynak komut metni · canlı): Excel kaydederken kuralları alana göre yeniden sıralar → tür + alanla eşlenir,
+    // hepsi eşlenirse Excello'daki sıra (öncelik) da geri kurulur; alanı olmayan eski kayıt sırayla eşlenir
+    if (Array.isArray(ms.cfx) && ms.cfx.length === s.cf.length) {
+      const gk = g => g ? [g.r1, g.c1, g.r2, g.c2].join(',') : '';
+      let pairs = null;
+      if (ms.cfx.every(x => !x || x.g)) {
+        const used = new Set(); pairs = [];
+        for (const x of ms.cfx) {
+          if (!x) { pairs.push(null); continue; }
+          const j = s.cf.findIndex((ru, k) => !used.has(k) && ru.type === x.t && gk(ru.range) === x.g);
+          if (j < 0) { pairs = null; break; }
+          used.add(j); pairs.push(j);
+        }
+        if (pairs && pairs.every(j => j != null)) s.cf = pairs.map(j => s.cf[j]);   // tam eşleşme: özgün sıra
+        else if (pairs) { const left = s.cf.filter((ru, k) => !used.has(k)); s.cf = pairs.map(j => j == null ? left.shift() : s.cf[j]); }
+        if (pairs) pairs = pairs.map((j, i) => j == null ? null : i);
+      } else if (ms.cfx.every((x, i) => !x || x.t === s.cf[i].type)) pairs = ms.cfx.map((x, i) => x ? i : null);
+      if (pairs) ms.cfx.forEach((x, i) => { if (x && pairs[i] != null) { const ru = s.cf[pairs[i]]; if (x.src) ru.src = x.src; if (x.live) ru.live = true; if (x.lo) ru.liveOf = x.lo; if (x.fl) ru.followLive = x.fl; } });
+    }
     // grafikler dosyaya RESİM olarak da gömülür (Excel'de görünsün diye): geri okurken görsel sayılmaz, grafik üstveriden canlı gelir.
     // Tanıma: yazarken kaydedilen parmak izi (Excel resmi aynen saklar); o yoksa (eski dosya) grafik bağlantı hücresi + boyutu.
     if (s.charts.length && s.images.length) {
@@ -531,19 +581,24 @@ async function writeExcelJS(wb, fmt) {
       let rule = null; const map = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', between: 'between', eq: 'equal', ne: 'notEqual' };
       const tl = X.addr(ru.range.r1, ru.range.c1);
       if (map[ru.type]) rule = { type: 'cellIs', operator: map[ru.type], formulae: ru.type === 'between' ? [q(ru.a), q(ru.b)] : [q(ru.a)], style: st };
-      else if (ru.type === 'contains') rule = { type: 'containsText', operator: 'containsText', text: String(ru.a), style: st };
-      else if (ru.type === 'notcontains') rule = { type: 'containsText', operator: 'notContains', text: String(ru.a), style: st };
-      else if (ru.type === 'begins') rule = { type: 'containsText', operator: 'beginsWith', text: String(ru.a), style: st };
+      // metin kuralları ifade olarak: ExcelJS containsText'in metin özniteliğini yazmaz, notContains / beginsWith türlerini geçersiz yazar
+      // (okurken cfTextRule yerel türe geri çevirir). SEARCH joker karakterleri (* ? ~) ~ ile kaçırılır.
+      else if (ru.type === 'contains' || ru.type === 'notcontains' || ru.type === 'begins' || ru.type === 'ends') {
+        const t = String(ru.a == null ? '' : ru.a), sq = '"' + t.replace(/"/g, '""') + '"', sw = '"' + t.replace(/[~*?]/g, '~$&').replace(/"/g, '""') + '"';
+        const ff = ru.type === 'contains' ? `ISNUMBER(SEARCH(${sw},${tl}))` : ru.type === 'notcontains' ? `AND(LEN(${tl})>0,ISERROR(SEARCH(${sw},${tl})))` : ru.type === 'begins' ? `LEFT(${tl},LEN(${sq}))=${sq}` : `RIGHT(${tl},LEN(${sq}))=${sq}`;
+        rule = { type: 'expression', formulae: [ff], style: st };
+      }
+      else if (ru.type === 'date' && ru.period) rule = { type: 'timePeriod', timePeriod: ru.period, style: st };
       else if (ru.type === 'scale') rule = { type: 'colorScale', cfvo: ru.c2 ? [{ type: 'min' }, { type: 'percentile', value: 50 }, { type: 'max' }] : [{ type: 'min' }, { type: 'max' }], color: (ru.c2 ? [ru.c1 || '#f8696b', ru.c2, ru.c3 || '#63be7b'] : [ru.c1 || '#f8696b', ru.c3 || '#63be7b']).map(argb) };
       else if (ru.type === 'bar') rule = { type: 'dataBar', cfvo: [{ type: 'min' }, { type: 'max' }], color: argb(ru.color || '#4f8ef7') };
-      else if (ru.type === 'top' || ru.type === 'bottom') rule = { type: 'top10', rank: ru.a || 10, bottom: ru.type === 'bottom', style: st };
+      else if (ru.type === 'top' || ru.type === 'bottom') rule = { type: 'top10', rank: ru.a || 10, percent: !!ru.pct, bottom: ru.type === 'bottom', style: st };
       else if (ru.type === 'above' || ru.type === 'below') rule = { type: 'aboveAverage', aboveAverage: ru.type === 'above', style: st };
       else if (ru.type === 'dup') rule = { type: 'expression', formulae: [`COUNTIF(${rangeRef({ ...ru.range, r1: ru.range.r1, c1: ru.range.c1 }).replace(/([A-Z]+)(\d+)/g, '$$$1$$$2')},${tl})>1`], style: st };
       else if (ru.type === 'unique') rule = { type: 'expression', formulae: [`COUNTIF(${rangeRef(ru.range).replace(/([A-Z]+)(\d+)/g, '$$$1$$$2')},${tl})=1`], style: st };
       else if (ru.type === 'blank') rule = { type: 'expression', formulae: [`LEN(TRIM(${tl}))=0`], style: st };
       else if (ru.type === 'notblank') rule = { type: 'expression', formulae: [`LEN(TRIM(${tl}))>0`], style: st };
       else if (ru.type === 'neg') rule = { type: 'cellIs', operator: 'lessThan', formulae: ['0'], style: st };
-      else if (ru.type === 'icons') rule = { type: 'iconSet', iconSet: '3Arrows', cfvo: [{ type: 'percent', value: 0 }, { type: 'percent', value: 33 }, { type: 'percent', value: 67 }] };
+      else if (ru.type === 'icons') { const n = /^[45]/.test(ru.set || '') ? +ru.set[0] : 3; rule = { type: 'iconSet', iconSet: ru.set || '3Arrows', cfvo: ({ 3: [0, 33, 67], 4: [0, 25, 50, 75], 5: [0, 20, 40, 60, 80] })[n].map(value => ({ type: 'percent', value })) }; }
       else if (ru.type === 'formula') { const ff = X.toFile(ru.formula); if (ff) rule = { type: 'expression', formulae: [ff], style: st }; }
       if (rule) { rule.priority = 1; try { ws.addConditionalFormatting({ ref, rules: [rule] }); } catch (e) { } }
     }
@@ -570,10 +625,14 @@ async function writeExcelJS(wb, fmt) {
       if (image.w > 0 && image.h > 0) { mi.w = image.w; mi.h = image.h; if (image.stretch) mi.st = 1; } if (image.alt) mi.alt = image.alt; imeta.push(mi);
     }
     const ms = { name: s.name, charts: s.charts }; if (cimg.length) ms.cimg = cimg; if (imeta.length) ms.images = imeta;
+    // canlı kuralın komut metni / işareti (rule …: Excel'de görünmez, geri açınca rules listesinde ve büyüyen tabloda kullanılır)
+    if (s.cf.some(ru => ru.src || ru.live)) ms.cfx = s.cf.map(ru => ru.src || ru.live ? Object.assign({ t: ru.type, g: [ru.range.r1, ru.range.c1, ru.range.r2, ru.range.c2].join(','), src: ru.src || null, live: !!ru.live }, ru.liveOf ? { lo: ru.liveOf } : {}, ru.followLive ? { fl: ru.followLive } : {}) : null);
+    // canlı listeler (list … to Sayfa2!A1 live): formül Excel'de de canlıdır; kayıt, Excello'da tablo büyüyünce formülü yeniden kurmak için
+    if (s.lives && s.lives.length) ms.lives = s.lives.map(L => { const o = Object.assign({}, L); delete o.off; return o; });
     meta.sheets.push(ms);
   }
   if (wb.code && String(wb.code).trim()) meta.code = String(wb.code);
-  if (meta.code || meta.sheets.some(m => (m.charts && m.charts.length) || m.images)) {
+  if (meta.code || meta.sheets.some(m => (m.charts && m.charts.length) || m.images || m.cfx || m.lives)) {
     // gizli (veryHidden) sayfa: yalnız düz metin, formül yok; hücre başına en çok 32 000 karakter
     const ms = ewb.addWorksheet('_excello', { state: 'veryHidden' });
     const j = JSON.stringify(meta); for (let i = 0, n = 1; i < j.length && n <= 400; i += 32000, n++) ms.getCell('A' + n).value = j.slice(i, i + 32000);

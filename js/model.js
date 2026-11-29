@@ -18,6 +18,7 @@ class Sheet {
     this.cf = [];          // koşullu biçim kuralları
     this.dv = [];          // veri doğrulama
     this.charts = [];      // grafikler
+    this.lives = [];       // canlı listeler (js/cmd.js: list … to Sayfa2!A1 live)
     this.images = [];      // hücrelere bağlı görseller
     this.filter = null;    // {r1,c1,r2,c2, crit:{col:[değerler]}}
     this.freezeR = 0; this.freezeC = 0;
@@ -33,6 +34,7 @@ function cloneSheet(s) {
   n.merges = s.merges.map(m => ({ ...m }));
   n.cf = JSON.parse(JSON.stringify(s.cf)); n.dv = JSON.parse(JSON.stringify(s.dv)); n.charts = JSON.parse(JSON.stringify(s.charts));
   n.images = (s.images || []).map(x => ({ ...x }));
+  n.lives = JSON.parse(JSON.stringify(s.lives || []));
   n.filter = s.filter ? JSON.parse(JSON.stringify(s.filter)) : null;
   n.freezeR = s.freezeR; n.freezeC = s.freezeC; n.sectionTemplate = !!s.sectionTemplate; n.grid = s.grid;
   return n;
@@ -79,7 +81,7 @@ class Workbook {
   // Hesaplanmış değer
   value(si, r, c) {
     const cell = this.sheets[si] && this.sheets[si].cells.get(key(r, c));
-    if (!cell || (cell.f == null && (cell.v == null || cell.v === '') && this.sheets[si]._spill)) { const sh = this.sheets[si]; if (sh && sh._spillVer === this.ver) { const sp = sh._spill.get(key(r, c)); if (sp) return sp.v; } return null; }
+    if (!cell || (cell.f == null && (cell.v == null || cell.v === '') && this.sheets[si]._spill)) { const sh = this.sheets[si]; if (sh && sh._spillVer === this.ver) { if (sh._dynPend && sh._dynPend.size) this._flushDyn(si, r, c); const sp = sh._spill.get(key(r, c)); if (sp) return sp.v; } return null; }
     if (cell.f == null) return cell.v === undefined ? null : cell.v;
     if (cell._ver === this.ver) return cell._v;
     if (cell._busy) return X.E('#DÖNGÜ!');
@@ -114,18 +116,32 @@ class Workbook {
     const f0 = g[0][0]; return f0 == null ? 0 : f0;
   }
   spillAt(si, r, c) { const sh = this.sheets[si]; return sh._spillVer === this.ver && sh._spill ? sh._spill.get(key(r, c)) || null : null; }
-  // Tüm formülleri satır sırasıyla hesapla (derin özyinelemeyi önler)
+  // Önce bütün sayfaların taşma haritası sıfırlanır (başka sayfadan okunan dizi sonucu kaybolmasın), canlı listeler eşitlenir
+  // (XCMD.liveSync: kaynak tablonun boyu değiştiyse formül yeniden kurulur), sonra dizi formülleri, sonra öbürleri hesaplanır.
   recalc() {
-    this.ver++;
-    const DYN = /(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|TRANSPOSE|TEXTSPLIT|RANDARRAY|TAKE|CHOOSECOLS)\(/;
-    for (let si = 0; si < this.sheets.length; si++) {
-      const sh = this.sheets[si]; sh._spill = new Map(); sh._spillVer = this.ver;
-      const ks = [], first = []; for (const [k, c] of sh.cells) if (c.f != null) { (c._sp || DYN.test(c.f) || /^[^(]*:/.test(c.f) ? first : ks).push(k); }
-      first.sort((a, b) => a - b); ks.sort((a, b) => a - b);
-      for (const k of first) this.value(si, kr(k), kc(k));
-      for (const k of ks) this.value(si, kr(k), kc(k));
+    const DYN = /\b(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|TRANSPOSE|TEXTSPLIT|RANDARRAY|TAKE|DROP|CHOOSECOLS|CHOOSEROWS|HSTACK|VSTACK)\(/;
+    const reset = () => { this.ver++; for (const sh of this.sheets) { sh._spill = new Map(); sh._spillVer = this.ver; sh._dynPend = null; } };
+    reset();
+    if (!this._liveBusy && G.XCMD && G.XCMD.liveSync && this.sheets.some(s => s.lives && s.lives.length)) {
+      this._liveBusy = true; let ch = false;
+      try { ch = G.XCMD.liveSync(this); } catch (e) { console.warn('canlı liste eşitlenemedi', e); } finally { this._liveBusy = false; }
+      if (ch) reset();
     }
+    const plan = this.sheets.map(sh => {
+      const anchors = new Set((sh.lives || []).map(L => key(L.r, L.c)));
+      const ks = [], first = []; for (const [k, c] of sh.cells) if (c.f != null) { (c._sp || anchors.has(k) || DYN.test(c.f) || /^[^(]*:/.test(c.f) ? first : ks).push(k); }
+      first.sort((a, b) => a - b); ks.sort((a, b) => a - b);
+      sh._dynPend = first.length ? new Set(first) : null;
+      return { first, ks };
+    });
+    plan.forEach((p, si) => { for (const k of p.first) this.value(si, kr(k), kc(k)); });
+    plan.forEach((p, si) => { this.sheets[si]._dynPend = null; for (const k of p.ks) this.value(si, kr(k), kc(k)); });
     this.sheets.forEach(s => s._cfCache = null);
+  }
+  // boş hücre okunurken: henüz hesaplanmamış, sol-üstte kalan dizi formülleri önce hesaplanır (taşan sonucu okunabilsin)
+  _flushDyn(si, r, c) {
+    const sh = this.sheets[si], P = sh._dynPend; if (!P || !P.size || sh._spillVer !== this.ver) return;
+    for (const k of [...P]) { if (kr(k) > r || kc(k) > c) continue; P.delete(k); const cell = sh.cells.get(k); if (cell && !cell._busy) this.value(si, kr(k), kc(k)); }
   }
   numFmt(si, r, c) { const cell = this.cell(si, r, c); if (cell && cell.s && cell.s.nf) return cell.s.nf; const sp = this.spillAt(si, r, c); if (sp) { const sh = this.sheets[si], top = sh.cells.get(key(kr(sp.src), c)) || sh.cells.get(sp.src); return top && top.s && top.s.nf; } return undefined; }
   display(si, r, c) { const v = this.value(si, r, c); return X.formatValue(v, this.numFmt(si, r, c)); }
@@ -146,6 +162,18 @@ class Workbook {
   }
 
   // ---- düzenleme (geri alınabilir) ----
+  // Yapıştırılan formül kayınca boş hücrelere bakıp 0 / boş / hata veriyorsa (kaynakta anlamlı değer varken) DEĞER olarak bırakılır.
+  // items: [{ r, c, cv }] (cv = kaynaktaki hesaplanmış değer). İşlem (begin … end) İÇİNDE çağrılır. Dönen: değere çevrilenler [{ r, c, f }].
+  keepPastedValues(si, items) {
+    const isErr = v => v && typeof v === 'object' && v.code != null;
+    const blank = v => v == null || v === '' || v === 0 || isErr(v);
+    const todo = items.filter(x => { const cell = this.cell(si, x.r, x.c); return cell && cell.f != null && !blank(x.cv); });
+    if (!todo.length) return [];
+    this.recalc();
+    const out = [];
+    for (const x of todo) { const nv = this.value(si, x.r, x.c); if (blank(nv)) { out.push({ r: x.r, c: x.c, f: this.cell(si, x.r, x.c).f }); this.patchCell(si, x.r, x.c, { v: x.cv, f: null }); } }
+    return out;
+  }
   begin() { if (!this.tx) this.tx = { cells: new Map(), sheets: new Map(), list: null, depth: 0 }; this.tx.depth++; }
   end() {
     const t = this.tx; if (!t) return; if (--t.depth > 0) return; this.tx = null;
@@ -210,6 +238,12 @@ class Workbook {
     this.sheets.forEach((s, i) => { if (s.cf.some(rule => rule.type === 'formula')) this.snapSheet(i); });
     this.forEachFormula((ss, r, c, cell) => { const nf = X.renameSheetInFormula(cell.f, old, name); if (nf !== cell.f) this.patchCell(ss, r, c, { f: nf }); });
     this.sheets.forEach(s => s.cf.forEach(rule => { if (rule.type === 'formula' && rule.formula) rule.formula = X.renameSheetInFormula(rule.formula, old, name); }));
+    // canlı listeler: kaynak sayfa adı, kayıtlı formül ve komut metni yeni adla (yoksa liste "elle değişti" sayılıp durardı)
+    const q = n => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(n) ? n : '"' + n.replace(/"/g, '') + '"', esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    this.sheets.forEach((s, i) => { if (!(s.lives && s.lives.length)) return; this.snapSheet(i); s.lives.forEach(L => {
+      if (L.f) L.f = X.renameSheetInFormula(L.f, old, name);
+      if (L.src === old) { L.src = name; L.cmd = String(L.cmd || '').replace(new RegExp('(^|[^\\p{L}\\p{N}_"])("?)' + esc(old) + '\\2(?=!)', 'gu'), (m, a) => a + q(name)).replace(new RegExp('((?:^|\\s)(?:from|kaynak)\\s+)("?)' + esc(old) + '\\2(?![\\p{L}\\p{N}_])', 'giu'), (m, a) => a + q(name)); }
+    }); });
     this.sheets[si].name = name; this.end(); return true;
   }
   duplicateSheet(si) { this.begin(); this.snapList(); const n = cloneSheet(this.sheets[si]); let b = n.name + ' (2)', i = 2; while (this.sheetIndex(b) >= 0) b = n.name + ' (' + (++i) + ')'; n.name = b; this.sheets.splice(si + 1, 0, n); this.active = si + 1; this.end(); }
@@ -439,6 +473,27 @@ class Workbook {
       case 'contains': return txt.includes(at) && v != null ? sty : null;
       case 'notcontains': return !txt.includes(at) && v != null ? sty : null;
       case 'begins': return txt.startsWith(at) && v != null ? sty : null;
+      case 'ends': return txt.endsWith(at) && v != null && v !== '' ? sty : null;
+      case 'date': {
+        // tarih dönemi (Excel'in "Tarih: …" kuralı; hafta pazar günü başlar, Excel gibi)
+        if (num == null) return null;
+        const d = Math.floor(num), t = Math.floor(X.nowSerial()), wd = ((t - 1) % 7 + 7) % 7 + 1;   // WEEKDAY: 1 = pazar
+        const ym = s => { const x = X.serialToDate(s); return x.getUTCFullYear() * 12 + x.getUTCMonth(); };
+        let ok = false;
+        switch (rule.period) {
+          case 'today': ok = d === t; break;
+          case 'yesterday': ok = d === t - 1; break;
+          case 'tomorrow': ok = d === t + 1; break;
+          case 'last7Days': ok = t - d <= 6 && d <= t; break;
+          case 'thisWeek': ok = t - d <= wd - 1 && d - t <= 7 - wd; break;
+          case 'lastWeek': ok = t - d >= wd && t - d < wd + 7; break;
+          case 'nextWeek': ok = d - t > 7 - wd && d - t < 15 - wd; break;
+          case 'thisMonth': ok = ym(d) === ym(t); break;
+          case 'lastMonth': ok = ym(d) === ym(t) - 1; break;
+          case 'nextMonth': ok = ym(d) === ym(t) + 1; break;
+        }
+        return ok ? sty : null;
+      }
       case 'blank': return v == null || v === '' ? sty : null;
       case 'notblank': return v != null && v !== '' ? sty : null;
       case 'formula': {
@@ -457,14 +512,23 @@ class Workbook {
         return result === true || typeof result === 'number' && result !== 0 ? sty : null;
       }
       case 'dup': case 'unique': { if (v == null || v === '') return null; const k = typeof v === 'string' ? v.toLocaleLowerCase('tr-TR') : String(v); const n = st().counts.get(k) || 0; return (rule.type === 'dup' ? n > 1 : n === 1) ? sty : null; }
-      case 'top': { if (num == null) return null; const s = st().sorted; const k = Math.max(1, Math.round(a || 10)); return num >= s[Math.max(0, s.length - k)] ? sty : null; }
-      case 'bottom': { if (num == null) return null; const s = st().sorted; const k = Math.max(1, Math.round(a || 10)); return num <= s[Math.min(s.length - 1, k - 1)] ? sty : null; }
+      // en büyük / küçük N ya da %N (Excel: adet = taban(sayı × N / 100), en az 1)
+      case 'top': { if (num == null) return null; const s = st().sorted; const k = rule.pct ? Math.max(1, Math.floor(s.length * (a || 10) / 100)) : Math.max(1, Math.round(a || 10)); return num >= s[Math.max(0, s.length - k)] ? sty : null; }
+      case 'bottom': { if (num == null) return null; const s = st().sorted; const k = rule.pct ? Math.max(1, Math.floor(s.length * (a || 10) / 100)) : Math.max(1, Math.round(a || 10)); return num <= s[Math.min(s.length - 1, k - 1)] ? sty : null; }
       case 'above': return num != null && num > st().avg ? sty : null;
       case 'below': return num != null && num < st().avg ? sty : null;
       case 'neg': return num != null && num < 0 ? sty : null;
       case 'scale': { if (num == null) return null; const s = st(); const t = s.max === s.min ? 0.5 : (num - s.min) / (s.max - s.min); return { bg: mix(rule.c1 || '#f8696b', rule.c3 || '#63be7b', t, rule.c2 || '#ffeb84') }; }
       case 'bar': { if (num == null) return null; const s = st(); const lo = Math.min(0, s.min), hi = Math.max(0, s.max); return { bar: hi === lo ? 0 : (num - lo) / (hi - lo), barColor: rule.color || '#4f8ef7' }; }
-      case 'icons': { if (num == null) return null; const s = st(); const t = s.max === s.min ? 1 : (num - s.min) / (s.max - s.min); return { icon: t >= 0.67 ? 'up' : t >= 0.33 ? 'mid' : 'down' }; }
+      case 'icons': {
+        // simge takımı (3Arrows · 3Flags · 4Rating · 5Quarters …): n simge, eşikler yüzde (3: 33/67 · 4: 25/50/75 · 5: 20/40/60/80)
+        // icon: up / mid / down (çizim için en yakın üç düzey) · iconLevel: 1 (en düşük) … n · iconSet: takım adı
+        if (num == null) return null; const s = st(); const t = s.max === s.min ? 1 : (num - s.min) / (s.max - s.min);
+        const n = /^[345]/.test(rule.set || '') ? +rule.set[0] : 3, TH = { 3: [0.33, 0.67], 4: [0.25, 0.5, 0.75], 5: [0.2, 0.4, 0.6, 0.8] }[n];
+        let lv = 1; TH.forEach((x, i) => { if (t >= x) lv = i + 2; });
+        const icon = n === 3 ? (lv === 3 ? 'up' : lv === 2 ? 'mid' : 'down') : (lv === n ? 'up' : lv === 1 ? 'down' : 'mid');
+        return { icon, iconLevel: lv, iconCount: n, iconSet: rule.set || '3Arrows' };
+      }
     }
     return null;
   }
@@ -495,7 +559,7 @@ class Workbook {
       sheets: this.sheets.map(s => ({
         name: s.name, cells: Array.from(s.cells, ([k, c]) => [k, c.v, c.f, c.s]),
         colW: s.colW, rowH: s.rowH, hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
-        merges: s.merges, cf: s.cf, dv: s.dv, charts: s.charts, images: s.images, filter: s.filter, freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
+        merges: s.merges, cf: s.cf, dv: s.dv, charts: s.charts, images: s.images, lives: s.lives && s.lives.length ? s.lives : undefined, filter: s.filter, freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
       }))
     };
   }
@@ -504,7 +568,7 @@ class Workbook {
     for (const so of o.sheets) {
       const s = new Sheet(so.name);
       for (const [k, v, f, st] of so.cells) s.cells.set(k, { v: v == null ? null : v, f: f == null ? null : f, s: st || null });
-      Object.assign(s, { colW: so.colW || {}, rowH: so.rowH || {}, merges: so.merges || [], cf: so.cf || [], dv: so.dv || [], charts: so.charts || [], images: so.images || [], filter: so.filter || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
+      Object.assign(s, { colW: so.colW || {}, rowH: so.rowH || {}, merges: so.merges || [], cf: so.cf || [], dv: so.dv || [], charts: so.charts || [], images: so.images || [], lives: Array.isArray(so.lives) ? so.lives : [], filter: so.filter || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
       s.hiddenR = new Set(so.hiddenR || []); s.hiddenC = new Set(so.hiddenC || []); s.filterR = new Set(so.filterR || []);
       wb.sheets.push(s);
     }

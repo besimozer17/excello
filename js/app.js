@@ -208,6 +208,63 @@ class App {
     if (this.pick && this.pick.active) { const ref = this.refText(s, si, this.pick.baseSi); this.pick.onChange(ref); $('#pickRef').textContent = ref; }
     this.updateFxHint();
     if (this.fbarX && !this.grid.editing) this.fbarX.refresh();
+    set('fxtip', U.fxTipOn());
+    this.updateFxTip();
+  }
+  // formül balonu: formüllü tek hücre seçilince üstünde formül (Türkçe, başvurular renkli) + işlev açıklaması; başvurulan aralıklar tabloda aynı renkle çerçevelenir
+  fxTipWanted() {
+    const g = this.grid, s = this.sel, wb = this.wb, si = wb.active;
+    if (!wb || g.editing || !U.fxTipOn() || (this.sels && this.sels.length) || U.topDialog()) return null;
+    const m = wb.mergeAt(si, s.r, s.c);
+    const one = (s.r1 === s.r2 && s.c1 === s.c2) || (m && m.r1 === s.r1 && m.r2 === s.r2 && m.c1 === s.c1 && m.c2 === s.c2);
+    const cell = one ? wb.cell(si, s.r, s.c) : null;
+    if (!cell || cell.f == null) return null;
+    const key = si + ':' + s.r + ':' + s.c + ':' + cell.f;
+    return this._fxOff === key ? null : { key, cell, si, r: s.r, c: s.c };
+  }
+  updateFxTip() {
+    const g = this.grid, w = this.fxTipWanted();
+    if (!w) { this.hideFxTip(); return; }
+    if (!this.fxTip) {
+      this.fxTip = h('div', { class: 'fxtip', role: 'tooltip' });
+      this.fxTip.addEventListener('mousedown', e => e.stopPropagation());
+      g.wrap.appendChild(this.fxTip);
+    }
+    if (this._fxKey !== w.key) {
+      const info = U.fxInfo(this.wb, w.si, w.cell.f);
+      this.fxTip.innerHTML = '';
+      const code = h('code', { class: 'fxtip-f', html: info.html });   // balon tıklamayı alttaki hücreye geçirir (pointer-events: none); düzenleme F2 / çift tık
+      const x = h('button', { class: 'fxtip-x', type: 'button', title: 'Bu hücrede gizle (hepsini kapatmak: Görünüm › Formül balonu)', 'aria-label': 'Gizle', text: '×' });
+      x.onclick = () => { this._fxOff = w.key; this.hideFxTip(); };
+      const more = h('button', { class: 'fxtip-more', type: 'button', text: 'Açıkla' });
+      more.onclick = () => U.alert(X.addr(w.r, w.c) + ' hücresindeki formül:\n=' + info.disp + '\n\n' + X.describeFormula(w.cell.f) + '\n\nGeçerli sonuç: ' + this.wb.display(w.si, w.r, w.c), 'Formül açıklaması');
+      this.fxTip.append(h('div', { class: 'fxtip-top' }, h('span', { class: 'fxtip-fx', text: 'ƒx' }), code, more, x));
+      if (info.desc) this.fxTip.append(h('div', { class: 'fxtip-d', html: info.desc }));
+      this._fxKey = w.key; this._fxMarks = info.marks;
+    }
+    this.fxTip.style.display = 'block';
+    if (g.refMarks !== this._fxMarks) { g.refMarks = this._fxMarks; g.render(); }
+    this.placeFxTip();
+  }
+  hideFxTip() {
+    if (this.fxTip) this.fxTip.style.display = 'none';
+    this._fxKey = null;
+    const g = this.grid; if (g && !g.editing && this._fxMarks && g.refMarks === this._fxMarks) { g.refMarks = null; g.render(); }
+    this._fxMarks = null;
+  }
+  placeFxTip() {
+    const t = this.fxTip; if (!t || t.style.display === 'none') return;
+    const g = this.grid, w = this.fxTipWanted();
+    if (!w || w.key !== this._fxKey) { this.updateFxTip(); return; }
+    if (g.refMarks !== this._fxMarks) { g.refMarks = this._fxMarks; g.render(); }
+    const q = g.cellRect(w.r, w.c), hw = g.hw(), hh = g.hh(), W = g.W, H = g.H;
+    if (q.y + q.h < hh || q.y > H || q.x + q.w < hw || q.x > W) { t.style.visibility = 'hidden'; return; }
+    t.style.visibility = 'visible';
+    const tw = t.offsetWidth, th = t.offsetHeight;
+    let left = Math.max(hw + 2, Math.min(q.x, W - tw - 8));
+    let top = q.y - th - 6; if (top < hh + 2) top = q.y + q.h + 6;   // önce hücrenin üstü, yer yoksa altı
+    if (top + th > H - 4) top = Math.max(hh + 2, H - th - 4);
+    t.style.left = left + 'px'; t.style.top = top + 'px';
   }
   updateFxHint() {
     const c = this.wb.cell(this.wb.active, this.sel.r, this.sel.c); const b = $('#btnFx');
@@ -268,7 +325,7 @@ class App {
     opts = opts || {};
     const wb = this.wb; const cell = wb.cell(si, r, c); const st = cell && cell.s;
     // = ile başlamayan ve komut olan metin hücreye yazılmaz, komut olarak çalışır (hücreye yazmak için başına ')
-    if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && (G.XCMD.isCommand(text, wb) || (G.XCMD.typoLine && G.XCMD.typoLine(text, wb)))) {
+    if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && (G.XCMD.isCommand(text, wb) || (G.XCMD.typoLine && G.XCMD.typoLine(text, wb)) || (G.XFIX && G.XFIX.quickFix(text, wb)))) {
       this._skipMove = true; const line = text;
       // komutun yazıldığı hücre etkin hücredir: boş ve tablonun dışındaysa sonuç oraya yazılır (list A choose 1,3)
       setTimeout(() => G.XP.runCommand(this.host, line, si === wb.active ? { active: { r, c } } : {}), 0);
@@ -766,6 +823,7 @@ class App {
       else if (!tr && gh % H === 0 && gw % W === 0 && (gh > H || gw > W) && gh < nR && gw < nC) { rr = gh; cc = gw; }
       return { r1: g.r1, c1: g.c1, rows: rr, cols: cc };
     });
+    const pasted = [];
     wb.begin();
     if (cd.cut) { if (cd.si !== si || true) wb.snapSheet(cd.si); for (let r = cd.g.r1; r <= cd.g.r2; r++) for (let c = cd.g.c1; c <= cd.g.c2; c++) wb.setCell(cd.si, r, c, null); }
     if (mode !== 'values' && mode !== 'formats') wb.snapSheet(si);
@@ -778,19 +836,27 @@ class App {
       if (!src) { wb.setCell(si, r, c, null); continue; }
       const f = src.f != null ? (cd.cut ? src.f : X.shiftFormula(src.f, r - (src.r0 != null ? src.r0 : cd.g.r1 + sr), c - (src.c0 != null ? src.c0 : cd.g.c1 + sc))) : null;
       wb.setCell(si, r, c, { v: src.v, f, s: src.s });
+      if (f != null && !cd.cut) pasted.push({ r, c, cv: src.cv });
     }
+    const kept = pasted.length ? wb.keepPastedValues(si, pasted) : [];
     if (mode !== 'values' && mode !== 'formats' && cd.merges.length && !tr) { const sh = wb.sheet; for (const job of jobs) for (const m of cd.merges) sh.merges.push({ r1: job.r1 + m.r1, c1: job.c1 + m.c1, r2: job.r1 + m.r2, c2: job.c1 + m.c2 }); }
     wb.end();
     if (cd.cut) { this.clipData = null; this.clip = null; }
     if (jobs.length === 1) { const job = jobs[0]; this.setSel({ r: job.r1, c: job.c1, r1: job.r1, c1: job.c1, r2: job.r1 + job.rows - 1, c2: job.c1 + job.cols - 1 }); }
-    else { this.grid.render(); U.toast('✓ ' + jobs.length + ' yere yapıştırıldı'); }
+    else { this.grid.render(); if (!kept.length) U.toast('✓ ' + jobs.length + ' yere yapıştırıldı'); }
+    this.keptToast(si, kept);
+  }
+  // Formül kayınca boş hücrelere bakacağı için değer olarak yapıştırılanlar: bilgi + tek tıkla "formül olarak yapıştır"
+  keptToast(si, kept) {
+    if (!kept || !kept.length) return;
+    U.toast(`✓ Değerler yapıştırıldı (${kept.length} formül burada boş hücrelere bakıp 0 verecekti)`, { action: { text: 'Formül olarak yapıştır', onClick: () => { const wb = this.wb; wb.begin(); for (const k of kept) wb.patchCell(si, k.r, k.c, { f: k.f, v: null }); wb.end(); this.grid.render(); } } });
   }
   // Kopyalanan TEK hücre + Ctrl ile çoklu seçim: seçili bütün parçalara yapışır (formül her hedefe göre kaydırılır)
   pasteOneToAll(cd, mode) {
     const wb = this.wb, si = wb.active, src = cd.cells[0][0];
     const r0 = src && src.r0 != null ? src.r0 : cd.g.r1, c0 = src && src.c0 != null ? src.c0 : cd.g.c1;
     const cells = this.targetCells(this.allRanges(), si), shift = src && src.f != null ? makeShifter(src.f) : null;
-    let n = 0, bad = 0;
+    let n = 0, bad = 0; const pasted = [];
     wb.begin();
     for (const [r, c] of cells) {
       if (mode === 'formats') { wb.patchCell(si, r, c, { s: src && src.s }); n++; continue; }
@@ -798,8 +864,11 @@ class App {
       if (!src) { wb.setCell(si, r, c, null); n++; continue; }
       let f = null; if (shift) { f = shift(r - r0, c - c0); if (f == null) { bad++; continue; } }
       wb.setCell(si, r, c, { v: src.v, f, s: src.s }); n++;
+      if (f != null) pasted.push({ r, c, cv: src.cv });
     }
+    const kept = pasted.length ? wb.keepPastedValues(si, pasted) : [];
     wb.end();
+    if (kept.length) return this.keptToast(si, kept);
     U.toast('✓ ' + n + ' hücreye yapıştırıldı' + (bad ? ' · ' + bad + ' hücre atlandı (başvuru sayfanın dışına çıkıyordu)' : ''));
   }
   pasteText(txt) {
@@ -1228,9 +1297,17 @@ class App {
   rulesDialog() {
     const g = this.targetRange(); const wb = this.wb, si = wb.active;
     const TYPES = [
-      ['gt', 'Büyükse', 1], ['lt', 'Küçükse', 1], ['between', 'Arasındaysa', 2], ['eq', 'Eşitse', 1], ['contains', 'Metni içeriyorsa', 1], ['begins', 'Şununla başlıyorsa', 1],
-      ['dup', 'Yinelenen değerler', 0], ['unique', 'Benzersiz değerler', 0], ['top', 'En büyük N', 'n'], ['bottom', 'En küçük N', 'n'], ['above', 'Ortalamanın üstü', 0], ['below', 'Ortalamanın altı', 0],
-      ['neg', 'Negatif sayılar', 0], ['blank', 'Boş hücreler', 0], ['notblank', 'Dolu hücreler', 0], ['formula', 'Formüle göre', 'f'], ['scale', 'Renk skalası', 's'], ['bar', 'Veri çubukları', 'b'], ['icons', 'Ok simgeleri', 'i']];
+      ['gt', 'Büyükse', 1], ['lt', 'Küçükse', 1], ['ge', 'Büyük ya da eşitse', 1], ['le', 'Küçük ya da eşitse', 1], ['between', 'Arasındaysa', 2], ['eq', 'Eşitse', 1], ['ne', 'Eşit değilse', 1],
+      ['contains', 'Metni içeriyorsa', 1], ['notcontains', 'Metni içermiyorsa', 1], ['begins', 'Şununla başlıyorsa', 1], ['ends', 'Şununla bitiyorsa', 1],
+      ['date', 'Tarih dönemi', 'd'], ['dup', 'Yinelenen değerler', 0], ['unique', 'Benzersiz değerler', 0], ['top', 'En büyük N', 'n'], ['bottom', 'En küçük N', 'n'], ['toppct', 'En büyük %N', 'n'], ['bottompct', 'En küçük %N', 'n'],
+      ['above', 'Ortalamanın üstü', 0], ['below', 'Ortalamanın altı', 0],
+      ['neg', 'Negatif sayılar', 0], ['blank', 'Boş hücreler', 0], ['notblank', 'Dolu hücreler', 0], ['formula', 'Formüle göre', 'f'], ['scale', 'Renk skalası', 's'], ['bar', 'Veri çubukları', 'b'], ['icons', 'Simge takımı', 'i']];
+    // tarih dönemleri (Excel "Tarih: …") ve simge takımları (Excel adlarıyla; çizimde üç düzeyli ok gösterilir)
+    const PERIODS = [['today', 'Bugün'], ['yesterday', 'Dün'], ['tomorrow', 'Yarın'], ['last7Days', 'Son 7 gün'], ['thisWeek', 'Bu hafta'], ['lastWeek', 'Geçen hafta'], ['nextWeek', 'Gelecek hafta'], ['thisMonth', 'Bu ay'], ['lastMonth', 'Geçen ay'], ['nextMonth', 'Gelecek ay']];
+    const ICONSETS = [['3Arrows', '3 ok'], ['3ArrowsGray', '3 gri ok'], ['3Flags', '3 bayrak'], ['3TrafficLights1', '3 trafik ışığı'], ['3Signs', '3 işaret'], ['3Symbols', '3 sembol'], ['3Stars', '3 yıldız'], ['3Triangles', '3 üçgen'],
+      ['4Arrows', '4 ok'], ['4Rating', '4 puan'], ['4TrafficLights', '4 trafik ışığı'], ['5Arrows', '5 ok'], ['5Rating', '5 puan'], ['5Quarters', '5 çeyrek'], ['5Boxes', '5 kutu']];
+    const sel = h('select', { class: 'inp' });
+    const fillSel = opts => { sel.innerHTML = ''; opts.forEach(([v, t]) => sel.append(h('option', { value: v, text: t }))); };
     const PRE = [['Kırmızı', { bg: '#fee2e2', fc: '#b91c1c' }], ['Yeşil', { bg: '#dcfce7', fc: '#15803d' }], ['Sarı', { bg: '#fef9c3', fc: '#a16207' }], ['Mavi', { bg: '#dbeafe', fc: '#1d4ed8' }], ['Mor', { bg: '#ede9fe', fc: '#6d28d9' }], ['Kalın kırmızı yazı', { fc: '#dc2626', b: 1 }], ['Kalın yeşil yazı', { fc: '#16a34a', b: 1 }], ['Turuncu dolgu', { bg: '#fdba74' }]];
     let type = 'gt', style = PRE[0][1], scale = 0;
     const SCALES = [['#f8696b', '#ffeb84', '#63be7b'], ['#63be7b', '#ffeb84', '#f8696b'], ['#ffffff', null, '#2563eb'], ['#ffffff', null, '#16a34a']];
@@ -1242,6 +1319,11 @@ class App {
     PRE.forEach(([t, s], i) => styles.append(h('button', { class: 'cfs' + (i === 0 ? ' on' : ''), style: { background: s.bg || 'transparent', color: s.fc, fontWeight: s.b ? 700 : 400 }, text: t, onclick: e => { style = s; U.$$('.cfs', styles).forEach(x => x.classList.toggle('on', x === e.currentTarget)); } })));
     const scales = h('div', { class: 'cfstyles' }); SCALES.forEach((s, i) => scales.append(h('button', { class: 'cfs scale' + (i === 0 ? ' on' : ''), style: { background: `linear-gradient(90deg, ${s[0]}, ${s[1] || s[0]}, ${s[2]})` }, onclick: e => { scale = i; U.$$('.scale', scales).forEach(x => x.classList.toggle('on', x === e.currentTarget)); } })));
     const rng = h('input', { class: 'inp', value: IO.rangeRef(g) });
+    // hangi sayfa(lar)a: varsayılan etkin sayfa; birden çok seçilirse kural aynı alanla her birine konur (komutla: rule … in Sayfa2, Sayfa3)
+    const shSel = new Set([si]); const shBox = h('div', { class: 'cfstyles' });
+    const shOf = () => { const m = /^\s*'?([^'!]+)'?!/.exec(rng.value); const k = m ? wb.sheetIndex(m[1].trim()) : -1; return k; };
+    const drawSheets = () => { shBox.innerHTML = ''; wb.sheets.forEach((s, k) => shBox.append(h('button', { class: 'chip' + (shSel.has(k) ? ' on' : ''), text: s.name, onclick: () => { if (shSel.has(k) && shSel.size > 1) shSel.delete(k); else shSel.add(k); drawSheets(); renderList(); } }))); };
+    rng.addEventListener('change', () => { const k = shOf(); if (k >= 0) { shSel.clear(); shSel.add(k); drawSheets(); renderList(); } });
     let d;
     const upd = () => {
       const t = TYPES.find(x => x[0] === type); vals.innerHTML = '';
@@ -1253,19 +1335,26 @@ class App {
         if (formula) vals.append(h('p', { class: 'hint', text: 'Başvurular, uygulanacak alanın sol üst hücresine göre kayar. Ör: D2:D100 için =$B2="Gecikti".' }));
         if (t[2] === 'n' && !a.value) a.value = '10';
       }
-      styles.style.display = /[sbi]/.test(String(t[2])) ? 'none' : ''; scales.style.display = t[2] === 's' ? '' : 'none';
+      if (t[2] === 'd' || t[2] === 'i') { fillSel(t[2] === 'd' ? PERIODS : ICONSETS); vals.append(h('label', { class: 'lbl', text: t[2] === 'd' ? 'Dönem' : 'Simge takımı' }), h('div', { class: 'pair' }, sel)); }
+      styles.style.display = /^[sbi]$/.test(String(t[2])) ? 'none' : ''; scales.style.display = t[2] === 's' ? '' : 'none';
     };
     const list = h('div', { class: 'rulelist' });
     const renderList = () => {
-      list.innerHTML = ''; const sh = wb.sheet; if (!sh.cf.length) return;
-      list.append(h('div', { class: 'lbl', text: 'Bu sayfadaki kurallar' }));
-      sh.cf.forEach((ru, i) => { const t = TYPES.find(x => x[0] === ru.type); const condition = ru.type === 'formula' ? '=' + X.toDisplay(ru.formula) : `${ru.a != null && ru.a !== '' ? ' ' + ru.a : ''}${ru.b != null && ru.b !== '' ? ' – ' + ru.b : ''}`; list.append(h('div', { class: 'rule' }, h('i', { class: 'sw', style: { background: ru.style && ru.style.bg || (ru.type === 'scale' ? 'linear-gradient(90deg,#f8696b,#63be7b)' : ru.type === 'bar' ? '#4f8ef7' : '#eee') } }), h('span', { text: `${t ? t[1] : ru.type}${condition}  ·  ${IO.rangeRef(ru.range)}` }), h('button', { class: 'ic ghost', html: icon('trash'), onclick: () => { wb.begin(); wb.snapSheet(si); wb.sheet.cf.splice(i, 1); wb.end(); renderList(); } }))); });
+      list.innerHTML = '';
+      for (const k of [...shSel].sort((x, y) => x - y)) { const sh = wb.sheets[k]; if (!sh || !sh.cf.length) continue;
+      list.append(h('div', { class: 'lbl', text: k === si && shSel.size === 1 ? 'Bu sayfadaki kurallar' : `«${sh.name}» sayfasındaki kurallar` }));
+      sh.cf.forEach((ru, i) => { const t = TYPES.find(x => x[0] === (ru.pct && (ru.type === 'top' || ru.type === 'bottom') ? ru.type + 'pct' : ru.type));
+        const per = ru.type === 'date' ? PERIODS.find(x => x[0] === ru.period) : null, ics = ru.type === 'icons' ? ICONSETS.find(x => x[0] === (ru.set || '3Arrows')) : null;
+        const condition = ru.type === 'formula' ? '=' + X.toDisplay(ru.formula) : per ? ': ' + per[1] : ics ? ': ' + ics[1] : `${ru.a != null && ru.a !== '' ? ' ' + ru.a : ''}${ru.b != null && ru.b !== '' ? ' – ' + ru.b : ''}` + (ru.src ? '  (' + ru.src + ')' : ''); list.append(h('div', { class: 'rule' }, h('i', { class: 'sw', style: { background: ru.style && ru.style.bg || (ru.type === 'scale' ? 'linear-gradient(90deg,#f8696b,#63be7b)' : ru.type === 'bar' ? '#4f8ef7' : '#eee') } }), h('span', { text: `${t ? t[1] : ru.type}${condition}  ·  ${IO.rangeRef(ru.range)}` }), h('button', { class: 'ic ghost', html: icon('trash'), onclick: () => { wb.begin(); wb.snapSheet(k); sh.cf.splice(i, 1); wb.end(); renderList(); } }))); }); }
     };
-    body.append(h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'Uygulanacak alan' }), this.wiz.pickField({ label: 'Kural alanı', type: 'range', wholeColumn: true }, rng, () => d)), h('label', { class: 'lbl', text: 'Kural' }), grid, vals, h('label', { class: 'lbl', text: 'Görünüm' }), styles, scales, list);
+    body.append(h('div', { class: 'frow' }, h('label', { class: 'lbl', text: 'Uygulanacak alan' }), this.wiz.pickField({ label: 'Kural alanı', type: 'range', wholeColumn: true }, rng, () => d)), h('label', { class: 'lbl', text: 'Sayfa (birden çok seçilebilir)' }), shBox, h('label', { class: 'lbl', text: 'Kural' }), grid, vals, h('label', { class: 'lbl', text: 'Görünüm' }), styles, scales, list);
     d = U.dialog({ title: icon('rules') + ' Renk kuralları', body, wide: true, buttons: [{ text: 'Kapat', value: 0 }, { text: 'Kural ekle', kind: 'primary', onClick: () => {
       const gg = IO.refToRange(rng.value.replace(/^.*!/, '')); if (!gg) { U.toast('Alanı kontrol edin', 'warn'); return false; }
       const num = v => { const n = X.parseNumLoose(v); return n != null ? n : v; };
-      const ru = { type, range: gg, style: { ...style } };
+      const ru = { type: type === 'toppct' ? 'top' : type === 'bottompct' ? 'bottom' : type, range: gg, style: { ...style } };
+      if (type === 'toppct' || type === 'bottompct') ru.pct = true;
+      if (type === 'date') ru.period = sel.value || 'today';
+      if (type === 'icons' && sel.value && sel.value !== '3Arrows') ru.set = sel.value;
       const t = TYPES.find(x => x[0] === type);
       if (type === 'formula') {
         const source = a.value.trim().replace(/^=/, '');
@@ -1276,13 +1365,16 @@ class App {
       if (t[2] === 2) ru.b = num(b.value.trim());
       if (type === 'scale') { const s = SCALES[scale]; ru.c1 = s[0]; ru.c2 = s[1]; ru.c3 = s[2]; ru.style = {}; }
       if (type === 'bar') { ru.color = '#4f8ef7'; ru.style = {}; } if (type === 'icons') ru.style = {};
-      wb.begin(); wb.snapSheet(si); wb.sheet.cf.push(ru); wb.end(); renderList(); U.toast('✓ Kural eklendi'); return false;
+      const ks = [...shSel].filter(k => wb.sheets[k]).sort((x, y) => x - y);
+      wb.begin(); for (const k of ks) { wb.snapSheet(k); wb.sheets[k].cf.push(JSON.parse(JSON.stringify(ru))); wb.sheets[k]._cfCache = null; } wb.end(); renderList();
+      U.toast(ks.length > 1 ? `✓ Kural ${ks.length} sayfaya eklendi (${ks.map(k => wb.sheets[k].name).join(', ')})` : ks[0] === si ? '✓ Kural eklendi' : `✓ Kural «${wb.sheets[ks[0]].name}» sayfasına eklendi`); return false;
     } }] });
     U.formulaAutocomplete(a, wb, () => {
       const current = IO.refToRange(rng.value.replace(/^.*!/, '')) || g;
       return { si, r: current.r1, c: current.c1 };
     });
-    upd(); renderList();
+    { const k0 = shOf(); if (k0 >= 0) { shSel.clear(); shSel.add(k0); } }
+    upd(); drawSheets(); renderList();
   }
 
   // ---------- veri doğrulama ----------
@@ -1401,7 +1493,7 @@ class App {
       ],
       'Görünüm': [
         [B('zoomOut', 'zoomOut', 'Uzaklaş', { sm: 1 }), { a: 'zoom100', html: '<span id="zoomVal">100%</span>', t: 'Yakınlaştırma', sm: 1 }, B('zoomIn', 'zoomIn', 'Yakınlaş', { sm: 1 })],
-        [B('freeze', 'freeze', 'Dondur', { menu: 1 }), B('gridlines', 'grid', 'Kılavuz çizgileri'), B('selmode', 'pointer', 'Dokunarak seç'), B('fit', 'fit', 'Sütunları sığdır'), B('hideMenu', 'eyeOff', 'Gizle / göster', { menu: 1 })],
+        [B('freeze', 'freeze', 'Dondur', { menu: 1 }), B('gridlines', 'grid', 'Kılavuz çizgileri'), B('fxtip', 'calc', 'Formül balonu'), B('selmode', 'pointer', 'Dokunarak seç'), B('fit', 'fit', 'Sütunları sığdır'), B('hideMenu', 'eyeOff', 'Gizle / göster', { menu: 1 })],
         [B('theme', 'moon', 'Tema', { menu: 1 }), B('print', 'print', 'Yazdır / PDF')],
       ],
     };
@@ -1475,6 +1567,7 @@ class App {
       case 'fillMenu': return U.menu(el, [{ text: 'Aşağı doldur', icon: 'fillDown', kbd: 'Ctrl+D', onClick: () => this.fill('down') }, { text: 'Sağa doldur', icon: 'right', kbd: 'Ctrl+R', onClick: () => this.fill('right') }, { text: 'Seri doldur (1, 2, 3…)', icon: 'hash', onClick: () => this.fill('series') }, { sep: 1 }, { text: 'Sütuna uygula (etkin hücredeki formülü tablonun tüm satırlarına)', icon: 'table', onClick: () => this.applyColumnFromActive() }, { text: 'Seçili hücrelere yaz: Ctrl+Enter · tutamaca çift tık: tablonun sonuna kadar', icon: 'info', disabled: true }]);
       case 'zoomIn': return this.setZoom(this.zoom + 0.1); case 'zoomOut': return this.setZoom(this.zoom - 0.1); case 'zoom100': return this.setZoom(1);
       case 'freeze': return U.menu(el, [{ text: 'Üst satırı dondur', onClick: () => this.freeze('row') }, { text: 'İlk sütunu dondur', onClick: () => this.freeze('col') }, { text: 'Seçili hücreye göre dondur', onClick: () => this.freeze('sel') }, { text: 'Dondurmayı kaldır', onClick: () => this.freeze('none') }]);
+      case 'fxtip': U.fxTipSet(!U.fxTipOn()); this._fxOff = null; this.onSelChange(); U.toast(U.fxTipOn() ? 'Formül balonu açık: formüllü hücreye tıklayınca formülü gösterir' : 'Formül balonu kapalı'); return;
       case 'gridlines': wb.begin(); wb.snapSheet(wb.active); wb.sheet.grid = wb.sheet.grid === false; wb.end(); return;
       case 'selmode': this.selectMode = !this.selectMode; this.onSelChange(); return U.toast(this.selectMode ? 'Dokunarak seçme açık: sürükleyince hücre seçilir (kaydırmak için iki parmak)' : 'Dokunarak seçme kapalı: sürükleyince sayfa kayar');
       case 'fit': return this.autoFit();
@@ -1767,7 +1860,8 @@ class App {
     const fi = this.fInput, g = this.grid;
     // çok satırlı, kendiliğinden büyüyen çubuk (düzenleme sürerken ya da odaktayken büyür; gezinirken tek satır)
     if (U.growField && fi.nodeName === 'TEXTAREA') U.growField(fi, { max: 6, active: () => !!g.editing || document.activeElement === fi });
-    U.formulaAutocomplete(fi, () => this.wb, () => g.editing ? { si: g.editing.si, r: g.editing.r, c: g.editing.c } : { si: this.wb.active, r: this.sel.r, c: this.sel.c });
+    U.formulaAutocomplete(fi, () => this.wb, () => g.editing ? { si: g.editing.si, r: g.editing.r, c: g.editing.c } : { si: this.wb.active, r: this.sel.r, c: this.sel.c },
+      { preview: m => g.setMarks('fx', m ? [Object.assign({ color: '#f59e0b' }, m)] : null) });
     fi.addEventListener('focus', () => { if (this.pick && this.pick.active) { fi.blur(); return; } if (!g.editing) { g.startEdit(null, 'edit', 'fbar'); } else g.editing.src = 'fbar'; });
     fi.addEventListener('input', () => { g._refIns = null; g.syncInputs(fi); g.updateRefMarks(); });
     fi.addEventListener('keydown', e => g.editorKey(e, fi));
@@ -1796,6 +1890,8 @@ class App {
         const kl = k.toLowerCase();
         const map = { z: () => this.wb.undo(), y: () => this.wb.redo(), b: () => this.toggle('b'), i: () => this.toggle('i'), u: () => this.toggle('u'), s: () => this.save(), o: () => this.openFile(), f: () => this.findReplace(), h: () => this.findReplace(true), d: () => this.fill('down'), r: () => this.fill('right'), p: () => IO.print(this.wb), a: () => this.setSel({ r: this.sel.r, c: this.sel.c, r1: 0, c1: 0, r2: g.nR - 1, c2: g.nC - 1 }) };
         if (kl === 'z' && e.shiftKey) { e.preventDefault(); this.wb.redo(); return; }
+        if (kl === 'l' && e.shiftKey) { e.preventDefault(); this.toggleFilter(); return; }   // Ctrl+Shift+L: Excel gibi filtre aç / kapat
+        if (kl === 't' && !e.shiftKey && !e.altKey) { e.preventDefault(); this.tableStyleDialog(); return; }   // Ctrl+T: Excel gibi tablo oluştur (başlık, bantlı satır, filtre)
         if (map[kl]) { e.preventDefault(); map[kl](); return; }
         if (k === 'Home') { e.preventDefault(); this.setSel({ r: 0, c: 0, r1: 0, c1: 0, r2: 0, c2: 0 }, true); return; }
         if (k === 'End') { e.preventDefault(); const d = this.wb.dims(this.wb.active); const r = Math.max(0, d.rows - 1), c = Math.max(0, d.cols - 1); this.setSel({ r, c, r1: r, c1: c, r2: r, c2: c }, true); return; }
@@ -1939,11 +2035,15 @@ class App {
       save: () => app.scheduleSave(),
       dock: $('#mainRow'),
       preview: false,
+      // geçici tablo vurgusu (blok şeridi / formül yardımcısı): marks(sahip, [{ si, r1, c1, r2, c2, color, label? }]) — boş liste kaldırır
+      marks: (owner, list) => app.grid.setMarks(owner, list),
       theme: () => document.documentElement.classList.contains('dark') ? 'dark' : 'light',
       onLayout: () => { app.grid.resize(); app.positionCharts(); if (app.panel) $('#btnPanel').classList.toggle('on', app.panel.isOpen()); }
     };
     this.panel = G.XP.mount(this.host);
     $('#btnPanel').classList.toggle('on', this.panel.isOpen());
+    // Bilgi (?) düğmesi: komut sözlüğü + gerçekten çalıştırılmış örnekler (F1 de açar)
+    if (G.XP.info && !$('#btnInfo') && $('#btnCards')) $('#btnCards').insertAdjacentElement('afterend', h('button', { id: 'btnInfo', class: 'xp-topbtn', title: 'Bilgi: komutlar ve örnekleri (F1)', 'aria-label': 'Bilgi (F1)', html: icon('help') + '<span class="xp-tl">Bilgi</span>', onclick: () => G.XP.info(this.host) }));
     // panodan yapıştırılan / sayfaya bırakılan görsel (asistan sekmesi açık değilken): etkin / bırakılan hücreye
     G.XP.imageSink = { paste: files => this.addImageFiles(files, this.sel.r1, this.sel.c1), drop: (files, e) => { const t = this.dropCell(e); this.addImageFiles(files, t.r, t.c); } };
     this.fbarX = G.XP.attachBar(this.fInput, this.host, { enter: false, badgeParent: $('#fbar'), active: () => !!this.grid.editing });

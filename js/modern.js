@@ -174,6 +174,13 @@ class Modern {
     addEventListener('keydown', e => {
       if (e.target.closest && e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && this.view === 'list' && !U.topDialog() && this._vr) { e.preventDefault(); this.selectAll(); return; }
+      // Ctrl+Shift+L (Excel'deki filtre kısayolu): filtre varsa kaldırır, yoksa seçili sütun için filtre penceresini açar
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l' && this.view === 'list' && !U.topDialog() && this._vT) {
+        e.preventDefault(); const vs = this.vsCur;
+        if (vs.filters.length) { vs.filters = []; this.render(); U.toast('Filtreler kaldırıldı'); }
+        else { const m = this.msel; this.filterDialog(this._vT, m && m.a && this._vc ? this._vc[m.a.ci] : null); }
+        return;
+      }
       const g = this.view === 'list' && !U.topDialog() ? this.selRect() : null;
       if (g) {
         const mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
@@ -186,6 +193,13 @@ class Modern {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); this.wb.undo(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); this.wb.redo(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); this.saveAs('xlsx'); }
+    });
+    // Esc açık pencereyi kapatır (klasikteki gibi); ön izleme penceresi kendi Esc'ini aşağıda işler, açık açılır liste / tamamlama önce kapanır
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      const d = U.topDialog(); if (!d || !d.el || d.el.classList.contains('xp-prevdlg')) return;
+      if (document.querySelector('body > .pop')) return;
+      e.preventDefault(); d.close(null);
     });
     // ön izleme penceresinde Enter = Onayla, Esc = Vazgeç (tek tuşla geçilebilsin)
     document.addEventListener('keydown', e => {
@@ -360,6 +374,7 @@ class Modern {
       h('div', { class: 'm-uisw', role: 'group', 'aria-label': 'Görünüm' },
         h('button', { class: 'm-uisw-b', 'data-ui': 'klasik', title: 'Klasik (Excel) görünüme geç', onclick: () => this.goKlasik() }, h('span', { html: icon('grid') }), h('span', { text: 'Klasik' })),
         h('button', { class: 'm-uisw-b on', 'data-ui': 'modern', 'aria-pressed': 'true', title: 'Modern görünüm (açık)' }, h('span', { html: icon('layers') }), h('span', { text: 'Modern' }))),
+      h('button', { class: 'ic m-infobtn', html: icon('help'), title: 'Bilgi: komutlar ve örnekleri (F1)', 'aria-label': 'Bilgi (F1)', onclick: () => { if (G.XP && G.XP.info) G.XP.info(this.xpHost || null); } }),
       h('button', { class: 'ic m-themebtn', html: icon('moon'), title: 'Koyu / açık tema', 'aria-label': 'Koyu / açık tema', onclick: () => this.toggleTheme() }),
       h('div', { class: 'm-panelgrp' },
         h('button', { class: 'btn m-panelbtn' + (this.panelOpen() ? ' on' : ''), html: icon('rules') + '<span>Panel</span>', title: 'Sağ paneli aç / kapat (fonksiyonlar, formül ve komut kartları)', onclick: () => this.togglePanel() }),
@@ -610,6 +625,66 @@ class Modern {
       }
     }
     this.selBar(); this.syncBar();
+    this.updateFxTip();
+    this.paintMarks();
+  }
+  // geçici tablo vurgusu (formül yardımcısı 'fx', blok şeridi 'xb'): [{ si, r1, c1, r2, c2, color, head? }] — boş liste kaldırır
+  setMarks(owner, list) {
+    if (!this._marks) this._marks = {};
+    if (list && list.length) this._marks[owner] = list; else if (this._marks[owner]) delete this._marks[owner]; else return;
+    this.paintMarks();
+  }
+  paintMarks() {
+    const root = this.body; if (!root) return;
+    U.$$('.m-mk', root).forEach(x => { x.classList.remove('m-mk'); x.style.removeProperty('--mk'); x.style.removeProperty('--mkbg'); });
+    const M = this._marks; if (!M) return;
+    const si = this.wb.active, list = [].concat(...Object.values(M)).filter(m => m && m.si === si);
+    if (!list.length || this.view !== 'list') return;
+    const paint = (el, m) => { el.classList.add('m-mk'); el.style.setProperty('--mk', m.color || '#f59e0b'); el.style.setProperty('--mkbg', (m.color || '#f59e0b') + '26'); };
+    for (const td of root.querySelectorAll('.m-t tbody td[data-r][data-c]')) {
+      const r = +td.dataset.r, c = +td.dataset.c;
+      for (const m of list) if (r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) { paint(td, m); break; }
+    }
+    if (this._vc) for (const m of list) { if (m.head === false) continue; this._vc.forEach((col, ci) => { if (col.c >= m.c1 && col.c <= m.c2) { const th = root.querySelector(`.m-t thead th[data-ci="${ci}"]`); if (th) paint(th, m); } }); }
+  }
+  // formül balonu (klasikteki gibi): formüllü tek hücre seçilince formül (Türkçe, başvurular renkli) + işlev açıklaması
+  fxTipWanted() {
+    const m = this.msel; if (!m || m.all || (m.parts && m.parts.length) || this.view !== 'list' || !this._vr || !this._vc || !U.fxTipOn() || U.topDialog()) return null;
+    const rs = this.selRects(); if (rs.length !== 1) return null; const g = rs[0];
+    if (g.r1 !== g.r2 || g.c1 !== g.c2 || g.col || g.row) return null;
+    const r = this._vr[g.r1], col = this._vc[g.c1], si = this.wb.active; if (r == null || !col) return null;
+    const cell = this.wb.cell(si, r, col.c); if (!cell || cell.f == null) return null;
+    const key = si + ':' + r + ':' + col.c + ':' + cell.f;
+    return this._fxOff === key ? null : { key, si, r, c: col.c, cell, ri: g.r1, ci: g.c1 };
+  }
+  updateFxTip() {
+    const w = this.fxTipWanted();
+    if (!w) { if (this.fxTip) this.fxTip.style.display = 'none'; this._fxKey = null; return; }
+    if (!this.fxTip) {
+      this.fxTip = h('div', { class: 'fxtip m-fxtip', role: 'tooltip' }); document.body.appendChild(this.fxTip);
+      document.addEventListener('scroll', () => this.placeFxTip(), { capture: true, passive: true });
+      addEventListener('resize', () => this.placeFxTip());
+    }
+    if (this._fxKey !== w.key) {
+      const info = U.fxInfo(this.wb, w.si, w.cell.f); this.fxTip.innerHTML = '';
+      const more = h('button', { class: 'fxtip-more', type: 'button', text: 'Açıkla', onclick: () => this.explainFormula(w.si, w.r, w.c) });
+      const x = h('button', { class: 'fxtip-x', type: 'button', title: 'Bu hücrede gizle', 'aria-label': 'Gizle', text: '×', onclick: () => { this._fxOff = w.key; this.updateFxTip(); } });
+      this.fxTip.append(h('div', { class: 'fxtip-top' }, h('span', { class: 'fxtip-fx', text: 'ƒx' }), h('code', { class: 'fxtip-f', html: info.html }), more, x));
+      if (info.desc) this.fxTip.append(h('div', { class: 'fxtip-d', html: info.desc }));
+      this._fxKey = w.key;
+    }
+    this.fxTip.style.display = 'block'; this.placeFxTip();
+  }
+  placeFxTip() {
+    const t = this.fxTip; if (!t || t.style.display === 'none') return;
+    const w = this.fxTipWanted(); if (!w || w.key !== this._fxKey) { this.updateFxTip(); return; }
+    const td = this.body.querySelector(`.m-t td[data-ri="${w.ri}"][data-ci="${w.ci}"]`), br = this.body.getBoundingClientRect();
+    const q = td && td.getBoundingClientRect();
+    if (!q || q.bottom < br.top || q.top > br.bottom) { t.style.visibility = 'hidden'; return; }
+    t.style.visibility = 'visible';
+    const tw = t.offsetWidth, th = t.offsetHeight;
+    let top = q.top - th - 6; if (top < Math.max(4, br.top)) top = q.bottom + 6;
+    t.style.left = Math.max(8, Math.min(q.left, innerWidth - tw - 8)) + 'px'; t.style.top = Math.max(4, Math.min(top, innerHeight - th - 4)) + 'px';
   }
   cellAt(x, y) { const el = document.elementFromPoint(x, y); const td = el && el.closest && el.closest('td[data-ri]'); return td ? { ri: +td.dataset.ri, ci: +td.dataset.ci, td } : null; }
   autoScroll(y, x) { const sc = this.body, rb = sc.getBoundingClientRect(); if (y > rb.bottom - 40) sc.scrollTop += 18; else if (y < rb.top + 60) sc.scrollTop -= 18; const sx = this.body.querySelector('.m-scrollx'); if (sx) { const rx = sx.getBoundingClientRect(); if (x > rx.right - 30) sx.scrollLeft += 18; else if (x < rx.left + 50) sx.scrollLeft -= 18; } }
@@ -867,7 +942,7 @@ class Modern {
   makeRangeClip() {
     const g = this.selRect(); if (!g) return null; const wb = this.wb, si = wb.active;
     const rows = this._vr.slice(g.r1, g.r2 + 1), cols = this._vc.slice(g.c1, g.c2 + 1);
-    const cells = rows.map(r => cols.map(col => { const c = wb.cell(si, r, col.c); return { r, c: col.c, v: c ? c.v : null, f: c ? c.f : null, s: c && c.s ? { ...c.s } : null }; }));
+    const cells = rows.map(r => cols.map(col => { const c = wb.cell(si, r, col.c); return { r, c: col.c, v: c ? c.v : null, f: c ? c.f : null, s: c && c.s ? { ...c.s } : null, cv: wb.value(si, r, col.c) }; }));
     return { kind: 'range', si, cells, tsv: this.selTSV() };
   }
   copySheet(si) { this.clip = this.makeSheetClip(si); try { navigator.clipboard.writeText(this.clip.tsv).catch(() => { }); } catch (e) { } U.toast('✓ “' + this.clip.name + '” sayfası kopyalandı: hedef sayfada “Sayfayı Yapıştır” ya da Ctrl+V'); }
@@ -895,20 +970,26 @@ class Modern {
     if (ok) { this.msel = null; this._shown = null; this.render(); U.toast('✓ Sayfa birebir yapıştırıldı (formüller, biçimler, genişlikler)'); }
     return ok;
   }
+  // formül kayınca boş hücrelere bakacağı için değer olarak yapıştırılanlar: bilgi + tek tıkla "formül olarak yapıştır"
+  keptToast(si) {
+    const kept = this._kept; this._kept = null; if (!kept || !kept.length) return false;
+    U.toast('✓ Değerler yapıştırıldı (' + kept.length + ' formül burada boş hücrelere bakıp 0 verecekti)', { action: { text: 'Formül olarak yapıştır', onClick: () => { const wb = this.wb; wb.begin(); for (const k of kept) wb.patchCell(si, k.r, k.c, { f: k.f, v: null }); wb.end(); this._shown = null; this.render(); } } });
+    return true;
+  }
   // hedef sayfa satırı/sütunu üzerine (görünürden bağımsız) metin ya da iç pano yapıştır
   pasteAt(r0, c0, text, own) {
     const grid = own && own.kind === 'range' ? own.cells : this.clipText(text).split('\n').map(l => l.split('\t'));
     if (!grid.length) return;
     const title = 'Yapıştır: ' + grid.length + ' satır × ' + Math.max(...grid.map(r => r.length)) + ' sütun';
     return this.previewed(title, () => {
-      const wb = this.wb, si = wb.active; wb.begin();
+      const wb = this.wb, si = wb.active; const pasted = []; wb.begin();
       grid.forEach((row, i) => row.forEach((v, j) => {
         const r = r0 + i, c = c0 + j;
-        if (v && typeof v === 'object') wb.setCell(si, r, c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, r - v.r, c - v.c) : null, s: v.s ? { ...v.s } : null });
+        if (v && typeof v === 'object') { wb.setCell(si, r, c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, r - v.r, c - v.c) : null, s: v.s ? { ...v.s } : null }); if (v.f != null) pasted.push({ r, c, cv: v.cv }); }
         else if (v !== '') this.commitInput(si, r, c, v);
       }));
-      wb.end(); return true;
-    }).then(ok => { if (ok) U.toast('✓ Yapıştırıldı'); return ok; });
+      this._kept = wb.keepPastedValues(si, pasted); wb.end(); return true;
+    }).then(ok => { if (ok && !this.keptToast(si)) U.toast('✓ Yapıştırıldı'); return ok; });
   }
   // seçili hücreden başlayarak yapıştır. İç panodan gelirse formül kaydırılır ve biçim taşınır;
   // dışarıdan gelen metinde "=" ile başlayan formül sayılır. Görünür satırlar biterse (süzgeç/sıralama yoksa)
@@ -927,17 +1008,17 @@ class Modern {
         const memo = new Map();
         for (const x of sel) { if (x.r == null || !x.col || x.col.computed) continue; const bad = this.inputProblem(si, x.r, x.col.c, grid[0][0], memo); if (bad) { if (bad.toast) U.toast(bad.msg, 'warn'); else U.alert(X.addr(x.r, x.col.c) + ': ' + bad.msg, 'Kural'); return false; } }
       }
-      wb.begin();
+      const pasted = []; wb.begin();
       for (const x of sel) {
         if (x.r == null || !x.col) continue;
         const m = wb.mergeAt(si, x.r, x.col.c); if (m && (m.r1 !== x.r || m.c1 !== x.col.c)) continue;
         const v = one ? grid[0][0] : grid[(x.ri - g.r1) % gh][(x.ci - g.c1) % gw];
         if (x.col.computed && !(v && typeof v === 'object' && v.f != null)) { skippedT++; continue; }
-        if (v && typeof v === 'object') wb.setCell(si, x.r, x.col.c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, x.r - v.r, x.col.c - v.c) : null, s: v.s ? { ...v.s } : null });
+        if (v && typeof v === 'object') { wb.setCell(si, x.r, x.col.c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, x.r - v.r, x.col.c - v.c) : null, s: v.s ? { ...v.s } : null }); if (v.f != null && !x.col.computed) pasted.push({ r: x.r, c: x.col.c, cv: v.cv }); }
         else if (v !== '' || one) this.commitInput(si, x.r, x.col.c, v);
       }
-      wb.end();
-      U.toast('✓ ' + sel.length + ' hücreye yapıştırıldı' + (skippedT ? ' · ' + skippedT + ' hesaplanan hücre atlandı' : ''));
+      this._kept = wb.keepPastedValues(si, pasted); wb.end();
+      if (!this.keptToast(si)) U.toast('✓ ' + sel.length + ' hücreye yapıştırıldı' + (skippedT ? ' · ' + skippedT + ' hesaplanan hücre atlandı' : ''));
       return true;
     }
     const vr = this._vr.slice(), vc = this._vc.slice(); const vs = this.vs[si] || {};
@@ -945,7 +1026,7 @@ class Modern {
     const extra = Math.max(0, g.r1 + grid.length - vr.length); const canAdd = extra > 0 && free;
     let skipped = 0, lost = 0;
     const apply = () => {
-      const wb = this.wb; skipped = 0; lost = 0; wb.begin();
+      const wb = this.wb; skipped = 0; lost = 0; const pasted = []; wb.begin();
       let rows = vr.slice();
       if (canAdd) { const at = this.insertRow(this.table(si), extra); for (let k = 0; k < extra; k++) rows.push(at + k); }
       grid.forEach((row, i) => row.forEach((v, j) => {
@@ -953,13 +1034,14 @@ class Modern {
         if (ri >= rows.length || ci >= vc.length) { lost++; return; }
         const col = vc[ci], r = rows[ri];
         if (col.computed && !(v && typeof v === 'object' && v.f != null)) { skipped++; return; }
-        if (v && typeof v === 'object') wb.setCell(si, r, col.c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, r - v.r, col.c - v.c) : null, s: v.s ? { ...v.s } : null });
+        if (v && typeof v === 'object') { wb.setCell(si, r, col.c, { v: v.v, f: v.f != null ? X.shiftFormula(v.f, r - v.r, col.c - v.c) : null, s: v.s ? { ...v.s } : null }); if (v.f != null && !col.computed) pasted.push({ r, c: col.c, cv: v.cv }); }
         else this.commitInput(si, r, col.c, v);
       }));
-      wb.end(); return true;
+      this._kept = wb.keepPastedValues(si, pasted); wb.end(); return true;
     };
     const ok = canAdd ? await this.previewed('Yapıştır: ' + extra + ' yeni kayıt eklenecek', apply) : apply();
     if (!ok) return false;
+    if (this.keptToast(si)) return true;
     U.toast('✓ Yapıştırıldı' + (canAdd ? ' (' + extra + ' yeni kayıt)' : '') + (skipped ? ' · ' + skipped + ' hesaplanan hücre atlandı' : '') + (lost ? ' · ' + lost + ' hücre tablonun dışında kaldı' + (extra && !free ? ' (süzgeç / sıralama açıkken satır eklenmez)' : '') : ''));
     return true;
   }
@@ -1091,7 +1173,7 @@ class Modern {
     if (td.querySelector('input')) return;
     const old = wb.editText(si, r, col.c);
     const inp = h('input', { class: 'm-cellinp', value: startText != null ? startText : old });
-    U.formulaAutocomplete(inp, wb, () => ({ si, r, c: col.c }));
+    U.formulaAutocomplete(inp, wb, () => ({ si, r, c: col.c }), { preview: m => this.setMarks('fx', m ? [Object.assign({ color: '#f59e0b' }, m)] : null) });
     td.textContent = ''; td.classList.add('editing'); td.append(inp); inp.focus();
     if (startText == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     let done = false;
@@ -1363,6 +1445,7 @@ class Modern {
       save: () => app.scheduleSave(),
       get dock() { return app.dock; },
       preview: true,
+      marks: (owner, list) => app.setMarks(owner, list),
       view: 'modern',
       theme: () => document.documentElement.classList.contains('dark') ? 'dark' : 'light'
     };

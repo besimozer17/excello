@@ -61,6 +61,7 @@ const P = {
   eyeOff: '<path d="M9.9 4.2A10 10 0 0 1 12 4c7 0 10 8 10 8a13 13 0 0 1-1.7 2.7M6.6 6.6A13.5 13.5 0 0 0 2 12s3 8 10 8a9.7 9.7 0 0 0 5.4-1.6M2 2l20 20M14.1 14.1a3 3 0 1 1-4.2-4.2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 3.6 2.4c-.7.3-1.1.9-1.1 1.6v.5M12 17h.01"/>',
   calc: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h4"/>',
   tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><path d="M7.5 7.5h.01"/>',
   hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
@@ -141,6 +142,38 @@ function prompt(title, value, label) {
   return d.promise;
 }
 
+// ---------- Öneri listesi konumu ----------
+// Kayan öneri listesi (komut / def / formül tamamlama) çapanın (girdi ya da imleç satırı) altına ya da üstüne konur; açık blok
+// şeridini (.xb-root.xb-float.xb-show) HİÇ örtmez: şerit alttaysa liste yukarı açılır, üstteyse aşağı; sığmazsa yüksekliği kısılır
+// (liste kendi içinde kayar). İki yanda da 72 pikselden az yer kalırsa (çok alçak pencere) eski kurala döner.
+// a: { left, top, bottom } (ekran pikseli) · o: { maxH, need (aşağı açmak için gereken yükseklik), gap }
+function floatPlace(box, a, o) {
+  o = o || {};
+  const vw = innerWidth, vh = innerHeight, gap = o.gap == null ? 4 : o.gap, M = 6, maxH = o.maxH || 300;
+  const w = Math.min(box.offsetWidth || 280, vw - 2 * M);
+  const left = Math.max(M, Math.min(a.left, vw - w - M));
+  let loA = M, hiB = vh - M;
+  const top = a.top - gap, bot = a.bottom + gap;
+  document.querySelectorAll('.xb-root.xb-float.xb-show').forEach(el => {
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height || r.left >= left + w || r.right <= left) return;
+    if (r.top >= a.bottom - 2) hiB = Math.min(hiB, r.top - gap);          // şerit altta
+    else if (r.bottom <= a.top + 2) loA = Math.max(loA, r.bottom + gap);  // şerit üstte
+  });
+  let down = hiB - bot, up = top - loA;
+  if (Math.max(down, up) < 72) { down = vh - M - bot; up = top - M; loA = M; }
+  const need = Math.min(maxH, o.need || box.scrollHeight || maxH);
+  // 29.11.2026 isteği: liste HER ZAMAN yukarı açılır (tabloyu örtmesin); yukarıda 96 pikselden az yer varsa ve aşağısı daha genişse aşağı
+  const goUp = up >= Math.min(need, 96) || up >= down;
+  box.style.maxHeight = Math.max(40, Math.min(maxH, goUp ? up : down)) + 'px';
+  box.style.maxWidth = (vw - 2 * M) + 'px';
+  // yükseklik kısılınca kaydırma çubuğu genişliği değiştirebilir: son ölçüyle sağ kenardan taşmasın (390 px)
+  const bw = box.offsetWidth || w;
+  box.style.left = Math.max(M, Math.min(left, vw - bw - M)) + 'px';
+  if (goUp) { box.style.top = 'auto'; box.style.bottom = (vh - top) + 'px'; } else { box.style.bottom = 'auto'; box.style.top = bot + 'px'; }
+  box.classList.toggle('up', goUp);
+  return goUp;
+}
+
 // ---------- Açılır menü ----------
 let openPop = null;
 function closePop() { if (openPop) { openPop.remove(); openPop = null; } }
@@ -186,119 +219,320 @@ function colorPicker(anchor, onPick, noneText) {
   return popover(anchor, wrap);
 }
 
-function autocomplete(input, getItems) {
-  let items = [], active = 0;
-  const hide = () => { if (openPop && openPop.classList.contains('autocomplete-pop')) closePop(); items = []; };
-  const choose = item => {
-    const start = item.start == null ? 0 : item.start, end = item.end == null ? input.value.length : item.end;
-    input.setRangeText(item.insert, start, end, 'end');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.focus();
-  };
-  const render = () => {
-    hide();
-    items = getItems(input) || [];
-    if (!items.length) return;
-    active = 0;
-    const list = h('div', { class: 'formula-hints', role: 'listbox' });
-    items.forEach((item, i) => list.append(h('button', {
-      class: 'formula-hint' + (i === active ? ' active' : ''), type: 'button', role: 'option',
-      onmousedown: e => e.preventDefault(),
-      onclick: () => choose(item)
-    }, h('span', { class: 'formula-hint-name', text: item.label }), item.detail ? h('small', { text: item.detail }) : null)));
-    popover(input, list, { cls: 'autocomplete-pop' });
-  };
-  input.addEventListener('input', render);
-  input.addEventListener('keydown', e => {
-    if (!items.length) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault(); e.stopImmediatePropagation();
-      active = (active + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
-      $$('.formula-hint', openPop).forEach((el, i) => el.classList.toggle('active', i === active));
-    } else if ((e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) || e.key === 'Tab') {   // Shift / Alt+Enter: yeni satır, öneri seçilmez
-      e.preventDefault(); e.stopImmediatePropagation(); choose(items[active]);
-    } else if (e.key === 'Enter') {
-      hide();   // Ctrl+Enter: öneri seçilmez, girdi seçili hücrelere yazılır
-    } else if (e.key === 'Escape') {
-      e.preventDefault(); e.stopImmediatePropagation(); hide();
-    }
-  });
-  input.addEventListener('blur', () => setTimeout(() => {
-    if (!openPop || !openPop.classList.contains('autocomplete-pop') || !openPop.contains(document.activeElement)) hide();
-  }, 120));
-  return { refresh: render, close: hide };
+// ---------- Formül yardımcısı: tamamlama listesi + argüman ipucu ----------
+// `=` ile başlayan metinde her uygun konumda kendiliğinden açılır (= ( ; , + - * / ^ & < > sonrası, harf yazınca, imleç taşınınca,
+// F2 / çift tık / çubuğa odaklanınca). Listede: işlevler (Türkçe + İngilizce adla, i/ı/ğ/ü/ş/ö/ç duyarsız), etkin tablonun
+// sütun başlıkları YERİYLE (F sütunu · F2:F15 · 14 değer), öteki sayfalar (Sayfa2! → o sayfanın başlıkları), tanımlı adlar.
+// İşlev parantezi içindeyken üstte imza (şu anki argüman kalın). Tırnak içinde liste açılmaz.
+// Tuşlar: ↑↓ gez · Tab seçer (Excel gibi) · Enter yalnız ↑↓ ile gezildiyse ya da yarım bir ad yazılıysa seçer (yoksa hücreyi onaylar)
+// · Esc kapatır (bir sonraki yazışta yeniden açılır; ikinci Esc düzenlemeden çıkar) · Ctrl+Boşluk elle açar.
+const TRF = { 'ı': 'i', 'İ': 'i', 'ğ': 'g', 'Ğ': 'g', 'ü': 'u', 'Ü': 'u', 'ş': 's', 'Ş': 's', 'ö': 'o', 'Ö': 'o', 'ç': 'c', 'Ç': 'c' };
+const foldTr = s => String(s == null ? '' : s).replace(/[ıİğĞüÜşŞöÖçÇ]/g, ch => TRF[ch]).toLowerCase();
+const REF_LIKE = /^\$?[A-Za-z]{1,3}\$?\d+$/;
+const PREV_OK = '=(;,+-*/^&<>{';
+const POPULAR = ['SUM', 'IF', 'VLOOKUP', 'XLOOKUP', 'COUNTIF', 'SUMIF', 'AVERAGE', 'IFERROR', 'SUMIFS', 'COUNTIFS', 'ROUND', 'MAX', 'MIN', 'COUNTA'];
+const AC_KIND = { fn: ['ƒx', 'İşlev'], col: ['▥', 'Sütun'], sheet: ['▦', 'Sayfa'], name: ['#', 'Tanımlı ad'], val: ['≡', 'Değer'] };
+let fnIdx = null;
+function fnIndex() {
+  const FN = G.XF.FN, n = Object.keys(FN).length;
+  if (fnIdx && fnIdx.n === n) return fnIdx.list;
+  const list = Object.values(FN).map(fn => ({ fn, t: foldTr(fn.tr), e: foldTr(fn.en) }));
+  const rank = x => { const i = POPULAR.indexOf(x.fn.en); return i >= 0 ? i : (x.fn.pop ? 50 : 100); };
+  list.sort((a, b) => rank(a) - rank(b) || (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  fnIdx = { n, list }; return list;
 }
-// wb: çalışma kitabı ya da onu döndüren işlev (kitap sonradan değişiyorsa işlev verin; eski kitapla öneri yanlış / hatalı olur)
-function formulaAutocomplete(input, wbArg, getTarget) {
-  const headerCache = new Map(), valueCache = new Map();
+const argLabel = a => String((a && a.n) || 'değer').toLocaleLowerCase('tr-TR').replace(/\s+/g, '_');
+// imza: DÜŞEYARA(aranan_değer; tablo; sütun_no; [eşleşme]) — cur: şu anki argüman (kalın)
+function fnSignature(fn, cur) {
+  const args = fn.args || [];
+  let k = cur == null ? -1 : cur;
+  if (args.length && k >= args.length && args[args.length - 1].many) k = args.length - 1;
+  const parts = args.map((a, i) => ({ t: a.o ? '[' + argLabel(a) + ']' : argLabel(a), on: i === k, many: !!a.many }));
+  const text = fn.tr + '(' + parts.map(p => p.t + (p.many ? '; …' : '')).join('; ') + ')';
+  const html = '<b class="fxac-fn">' + esc(fn.tr) + '</b>(' + parts.map(p => (p.on ? '<b class="fxac-on">' + esc(p.t) + '</b>' : esc(p.t)) + (p.many ? '; …' : '')).join('; ') + ')';
+  return { text, html, arg: k >= 0 && k < args.length ? args[k] : null };
+}
+function prevCh(s, i, lead) { let j = i - 1; while (j > lead && /\s/.test(s[j])) j--; return j >= lead ? s[j] : ''; }
+// imlecin formüldeki yeri: tırnak içi mi, hangi işlevin kaçıncı argümanı, yazılan ad (token) ve ondan önceki işaret
+function fxContext(text, cursor) {
+  const s = text.slice(0, cursor), lead = s.search(/\S/);
+  if (lead < 0 || s[lead] !== '=') return null;
+  const stack = []; let inStr = false, q = -1, lastDelim = lead;
+  for (let i = lead + 1; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) { if (ch === '"') { if (s[i + 1] === '"') i++; else inStr = false; } continue; }
+    if (q >= 0) { if (ch === "'") { if (s[i + 1] === "'") i++; else q = -1; } continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === "'") q = i;
+    else if (ch === '(') { const m = /([\p{L}_][\p{L}\p{N}_.]*)\s*$/u.exec(s.slice(lead + 1, i)); stack.push({ name: m ? m[1] : '', arg: 0 }); lastDelim = i; }
+    else if (ch === ')') stack.pop();
+    else if (ch === ';' || (ch === ',' && !(/\d/.test(s[i - 1] || '') && /\d/.test(s[i + 1] || '')))) { if (stack.length) stack[stack.length - 1].arg++; lastDelim = i; }
+    else if ('=+-*/^&<>:{'.includes(ch)) lastDelim = i;
+  }
+  const top = stack.length ? stack[stack.length - 1] : null;
+  let def = null;
+  if (top && top.name) { try { const en = G.XF.lookupFn(top.name); def = en ? G.XF.FN[en] : null; } catch (e) { def = null; } }
+  const out = { call: top && top.name ? { name: top.name, arg: top.arg, def } : null, depth: stack.length };
+  if (inStr) return Object.assign(out, { mode: 'str' });
+  if (q >= 0) return Object.assign(out, { mode: 'qsheet', query: s.slice(q + 1).replace(/''/g, "'"), start: q, prev: prevCh(s, q, lead) });
+  const sm = /(?:'((?:[^']|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!([\p{L}\p{N}_.$]*)$/u.exec(s);
+  if (sm && sm.index > lead) return Object.assign(out, { mode: 'sheetcol', sheet: sm[1] != null ? sm[1].replace(/''/g, "'") : sm[2], query: sm[3], start: sm.index, prev: prevCh(s, sm.index, lead) });
+  const token = /[\p{L}\p{N}_.$]*$/u.exec(s)[0], start = cursor - token.length;
+  // çok sözcüklü başlık ("Birim Fi"): son ayraçtan imlece kadarki metin
+  let phrase = null;
+  const raw = s.slice(lastDelim + 1), lt = raw.length - raw.trimStart().length, pq = raw.trim();
+  if (/\s/.test(pq) && !/["'!]/.test(pq)) phrase = { query: pq, start: lastDelim + 1 + lt };
+  return Object.assign(out, { mode: 'tok', token, start, prev: prevCh(s, start, lead), phrase });
+}
+// etkin tablonun başlıkları + veri aralıkları (wb.ver değişene kadar önbellekte: 20 000 satırda tuş başına yeniden hesap yok)
+const TBL = new WeakMap();
+function tableInfo(wb, si) {
+  let m = TBL.get(wb);
+  if (!m || m.ver !== wb.ver) { m = { ver: wb.ver, by: new Map() }; TBL.set(wb, m); }
+  if (m.by.has(si)) return m.by.get(si);
+  const info = { si, hr: -1, start: 0, last: -1, cols: [] };
+  if (wb.sheets[si]) {
+    let T = null; try { T = G.XCMD && G.XCMD.table ? G.XCMD.table(wb, si) : null; } catch (e) { T = null; }
+    if (T && T.hr >= 0) {
+      info.hr = T.hr; info.start = T.start; info.last = Math.max(T.dataLast, T.start - 1);
+      for (const c of T.cols) {
+        if (!c.header) continue;
+        let n = 0; for (const r of T.rows) { const x = wb.cell(si, r, c.index); if (x && (x.f != null || (x.v != null && x.v !== ''))) n++; }
+        info.cols.push({ c: c.index, letter: c.letter, name: c.header, n });
+      }
+    } else if (!T) {   // yedek: ilk 12 satırdan en dolu satır başlık sayılır
+      const dim = wb.dims(si), width = Math.min(dim.cols, 2048); let best = 0, hr = -1;
+      for (let r = 0; r < Math.min(dim.rows, 12); r++) { let f = 0; for (let c = 0; c < width; c++) { const v = wb.value(si, r, c); if (typeof v === 'string' && v.trim()) f++; } if (f > best) { best = f; hr = r; } }
+      if (hr >= 0) {
+        info.hr = hr; info.start = hr + 1; info.last = Math.max(hr, dim.rows - 1);
+        for (let c = 0; c < width; c++) { const v = wb.value(si, hr, c); if (typeof v === 'string' && v.trim()) info.cols.push({ c, letter: G.XF.colName(c), name: v.trim(), n: info.last - hr }); }
+      }
+    }
+  }
+  m.by.set(si, info); return info;
+}
+const colRange = (info, col) => info.last >= info.start ? col.letter + (info.start + 1) + ':' + col.letter + (info.last + 1) : col.letter + (info.start + 1);
+const scoreOf = (f, q) => !q ? 0 : f.startsWith(q) ? 0 : (q.length >= 2 && f.includes(q)) ? 2 : -1;
+
+// wb: çalışma kitabı ya da onu döndüren işlev (kitap sonradan değişiyorsa işlev verin)
+// opts: { formulaOnly: true → `=` ile başlamayan metinde öneri yok (komut çubuğu); preview(g|null) → seçili sütunun aralığını tabloda göster }
+function formulaAutocomplete(input, wbArg, getTarget, opts) {
+  opts = opts || {};
+  if (input._fxac) return input._fxac;
+  const valueCache = new Map();
   let wb = typeof wbArg === 'function' ? wbArg() : wbArg;
-  const headersFor = si => {
-    if (!wb.sheets[si]) return { row: 0, columns: [] };
-    const key = wb.ver + ':' + si;
-    if (headerCache.has(key)) return headerCache.get(key);
-    const dim = wb.dims(si), limit = Math.min(dim.rows, 12), width = Math.min(dim.cols, 2048);
-    let header = 0, best = 0;
-    for (let r = 0; r < limit; r++) {
-      let filled = 0;
-      for (let c = 0; c < width; c++) if (wb.value(si, r, c) != null && wb.value(si, r, c) !== '') filled++;
-      if (filled > best) { best = filled; header = r; }
-    }
-    const result = Array.from({ length: width }, (_, c) => ({ c, name: wb.value(si, header, c) })).filter(x => typeof x.name === 'string' && x.name.trim());
-    headerCache.set(key, { row: header, columns: result });
-    if (headerCache.size > 8) headerCache.delete(headerCache.keys().next().value);
-    return { row: header, columns: result };
-  };
-  const valuesFor = target => {
-    if (!wb.sheets[target.si]) return [];
-    const key = wb.ver + ':' + target.si + ':' + target.c;
-    if (valueCache.has(key)) return valueCache.get(key);
-    const { row } = headersFor(target.si), dim = wb.dims(target.si), values = new Map();
-    for (let r = Math.max(0, row + 1); r < Math.min(dim.rows, row + 10001); r++) {
-      if (r === target.r) continue;
-      const value = wb.value(target.si, r, target.c);
-      if (typeof value !== 'string' || !value.trim()) continue;
-      const k = value.toLocaleLowerCase('tr-TR');
-      if (!values.has(k)) values.set(k, value);
-      if (values.size >= 500) break;
-    }
-    const result = [...values.values()];
-    valueCache.set(key, result);
-    if (valueCache.size > 24) valueCache.delete(valueCache.keys().next().value);
-    return result;
-  };
-  return autocomplete(input, el => {
-    if (typeof wbArg === 'function') { const w = wbArg(); if (w !== wb) { wb = w; headerCache.clear(); valueCache.clear(); } }
-    const text = el.value, cursor = el.selectionStart == null ? text.length : el.selectionStart;
-    const before = text.slice(0, cursor), target = getTarget && getTarget();
-    if (before.trimStart().startsWith('=')) {
-      const start = Math.max(before.lastIndexOf('='), ...['(', ';', ',', '+', '-', '*', '/', '^', '&', '=', '<', '>', ':'].map(ch => before.lastIndexOf(ch))) + 1;
-      const left = before.slice(start), leading = left.length - left.trimStart().length, query = left.trim();
-      const from = start + leading, out = [];
-      const functions = Object.values(G.XF.FN);
-      const popular = ['IF', 'SUM', 'COUNTIF', 'SUMIF', 'AVERAGE', 'IFERROR', 'XLOOKUP', 'VLOOKUP'];
-      const ordered = [...popular.map(name => G.XF.FN[name]).filter(Boolean), ...functions.filter(fn => !popular.includes(fn.en))];
-      for (const fn of ordered) {
-        if (query && !fn.tr.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR')) && !fn.en.toLowerCase().startsWith(query.toLowerCase())) continue;
-        const args = (fn.args || []).map(arg => arg.n + (arg.o ? ' (isteğe bağlı)' : '')).join('; ');
-        out.push({ label: fn.tr + ' (' + fn.en + ')', detail: fn.desc + (args ? ' · ' + args : ''), insert: fn.tr + '(', start: from, end: cursor });
-        if (out.length >= 6) break;
+  const curWb = () => { if (typeof wbArg === 'function') { const w = wbArg(); if (w !== wb) { wb = w; valueCache.clear(); } } return wb; };
+  // ---- öneriler
+  const valueItems = (w, target, text, cursor) => {
+    if (!target || target.si < 0 || !w.sheets[target.si] || !text || cursor === 0) return null;
+    const query = text.slice(0, cursor); if (!query.trim()) return null;
+    const key = w.ver + ':' + target.si + ':' + target.c; let vals = valueCache.get(key);
+    if (!vals) {
+      const info = tableInfo(w, target.si), dim = w.dims(target.si), seen = new Map();
+      const from = info.hr >= 0 ? info.hr + 1 : 0;
+      for (let r = from; r < Math.min(dim.rows, from + 10000); r++) {
+        if (r === target.r) continue;
+        const v = w.value(target.si, r, target.c);
+        if (typeof v !== 'string' || !v.trim()) continue;
+        const k = v.toLocaleLowerCase('tr-TR'); if (!seen.has(k)) seen.set(k, v);
+        if (seen.size >= 500) break;
       }
-      if (target && target.si >= 0) {
-        const headers = headersFor(target.si);
-        if (headers.columns.length > 1) for (const col of headers.columns) {
-          if (out.length >= 12) break;
-          if (query && !col.name.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR'))) continue;
-          out.push({ label: col.name, detail: 'Sütun ' + G.XF.colName(col.c) + ' · hücre başvurusu', insert: G.XF.addr(target.r, col.c), start: from, end: cursor });
-        }
-      }
-      return out;
+      vals = [...seen.values()]; valueCache.set(key, vals);
+      if (valueCache.size > 24) valueCache.delete(valueCache.keys().next().value);
     }
-    if (!target || target.si < 0 || !text || cursor === 0) return [];
-    const query = text.slice(0, cursor);
-    if (!query.trim()) return [];
-    return valuesFor(target).filter(value => value.toLocaleLowerCase('tr-TR').startsWith(query.toLocaleLowerCase('tr-TR')))
-      .slice(0, 8).map(value => ({ label: value, detail: 'Bu sütunda kullanılmış', insert: value, start: 0, end: text.length }));
-  });
+    const ql = query.toLocaleLowerCase('tr-TR');
+    const items = vals.filter(v => v.toLocaleLowerCase('tr-TR').startsWith(ql) && v !== query).slice(0, 8)
+      .map(v => ({ kind: 'val', label: v, detail: 'Bu sütunda kullanılmış', insert: v, start: 0, end: text.length }));
+    return items.length ? { items, sig: null, strong: true, formula: false } : null;
+  };
+  const formulaItems = (w, target, ctx, text, cursor, forced) => {
+    const res = { items: [], sig: null, strong: false, formula: true };
+    if (ctx.call && ctx.call.def) res.sig = fnSignature(ctx.call.def, ctx.call.arg);
+    if (ctx.mode === 'str') return res;   // tırnak içinde liste yok (imza kalır)
+    const X = G.XF, tsi = target && target.si >= 0 && w.sheets[target.si] ? target.si : w.active;
+    const argT = res.sig && res.sig.arg ? res.sig.arg.t : null;
+    const wantRange = !!ctx.call && (argT === 'range' || !ctx.call.def);
+    const tokEnd = cursor + /^[\p{L}\p{N}_.]*/u.exec(text.slice(cursor))[0].length;
+    const sheetItem = (sh, i, start, end) => {
+      const d = w.dims(i), inf = tableInfo(w, i);
+      return { kind: 'sheet', label: sh.name, insert: X.quoteSheet(sh.name) + '!', start, end,
+        detail: 'Sayfa · ' + (d.rows && d.cols ? 'A1:' + X.addr(d.rows - 1, d.cols - 1) : 'boş') + (inf.cols.length ? ' · ' + inf.cols.length + ' başlık' : ''), reopen: true };
+    };
+    const colItem = (info, col, start, end, prefix) => {
+      const rng = colRange(info, col);
+      const inRow = !prefix && target && target.si === info.si && target.r >= info.start && target.r <= info.last;
+      const ref = inRow && !wantRange ? col.letter + (target.r + 1) : rng;
+      return { kind: 'col', label: col.name, insert: (prefix || '') + ref, start, end,
+        detail: (prefix ? w.sheets[info.si].name + ' · ' : '') + col.letter + ' sütunu · ' + rng + ' · ' + col.n + ' değer',
+        tag: '→ ' + (prefix || '') + ref + (ref !== rng ? ' (bu satır)' : ''),
+        mark: { si: info.si, r1: info.start, r2: Math.max(info.start, info.last), c1: col.c, c2: col.c, label: col.name + ' · ' + rng } };
+    };
+    if (ctx.mode === 'qsheet') {   // 'Satış 20…  → tırnaklı sayfa adı
+      const qf = foldTr(ctx.query);
+      w.sheets.forEach((sh, i) => { if (i !== tsi && scoreOf(foldTr(sh.name), qf) >= 0) res.items.push(sheetItem(sh, i, ctx.start, cursor)); });
+      res.strong = true; return res;
+    }
+    if (ctx.mode === 'sheetcol') {   // Sayfa2!Tu… → o sayfanın başlıkları, kendi aralığıyla
+      const si2 = w.sheetIndex(ctx.sheet); if (si2 < 0) return res;
+      const info = tableInfo(w, si2), qf = foldTr(ctx.query), pre = X.quoteSheet(w.sheets[si2].name) + '!';
+      const sc = [[], [], []];
+      for (const col of info.cols) { const k = scoreOf(foldTr(col.name), qf); if (k >= 0) sc[k].push(colItem(info, col, ctx.start, tokEnd, pre)); }
+      res.items = sc[0].concat(sc[2]); res.strong = true; return res;
+    }
+    // sıradan ad
+    const tok = ctx.token, prevOk = PREV_OK.includes(ctx.prev);
+    if (!forced && !prevOk) return res;
+    if (tok && /^[\d.$]/.test(tok) && !forced) return res;
+    if (tok && REF_LIKE.test(tok) && !forced) return res;   // A1, $B$2: başvuru yazılıyor
+    const qf = foldTr(/^[\d.$]/.test(tok) ? '' : tok);
+    const start = qf ? ctx.start : cursor, end = qf ? tokEnd : cursor;
+    const B = { fn: [[], [], [], []], col: [[], [], [], []], sheet: [[], [], [], []], name: [[], [], [], []] };
+    // işlevler
+    let nf = 0;
+    for (const x of fnIndex()) {
+      const k = !qf ? 0 : x.t.startsWith(qf) ? 0 : x.e.startsWith(qf) ? 1 : (qf.length >= 2 && x.t.includes(qf)) ? 3 : -1;
+      if (k < 0) continue;
+      const fn = x.fn, sg = fnSignature(fn);
+      B.fn[k].push({ kind: 'fn', label: fn.tr, en: fn.en !== fn.tr ? fn.en : '', detail: sg.text, desc: fn.desc, insert: fn.tr + ((fn.args || []).length ? '(' : '()'), start, end });
+      if (++nf >= (qf ? 40 : 8)) break;
+    }
+    // etkin tablonun sütunları (tek sözcük ya da "Birim Fi" gibi çok sözcüklü)
+    const info = tableInfo(w, tsi), pf = ctx.phrase ? foldTr(ctx.phrase.query) : '';
+    let phraseHit = false;
+    for (const col of info.cols) {
+      const f = foldTr(col.name);
+      if (pf && f.startsWith(pf)) { B.col[0].push(colItem(info, col, ctx.phrase.start, tokEnd)); phraseHit = true; continue; }
+      const k = scoreOf(f, qf); if (k >= 0) B.col[k].push(colItem(info, col, start, end));
+    }
+    // öteki sayfalar
+    w.sheets.forEach((sh, i) => { if (i === tsi) return; const k = scoreOf(foldTr(sh.name), qf); if (k >= 0) B.sheet[k].push(sheetItem(sh, i, start, end)); });
+    // tanımlı adlar (model destekliyorsa: wb.names = { Ad: 'Sayfa1!A1:B5' } ya da [{ name, ref }])
+    const names = w.names || w.definedNames;
+    if (names) for (const [nm, ref] of (Array.isArray(names) ? names.map(x => [x.name, x.ref]) : Object.entries(names))) {
+      const k = scoreOf(foldTr(nm), qf); if (k >= 0) B.name[k].push({ kind: 'name', label: nm, insert: nm, start, end, detail: 'Tanımlı ad · ' + ref });
+    }
+    // sıra: boş sorguda işlev dışında (=, +) önce sık işlevler, parantez içinde önce sütunlar; harf yazılınca kullanıcının kendi
+    // başlıkları / sayfaları işlevlerden önce (sayıca az ve tabloya özgüdür)
+    const order = !qf && !ctx.call ? ['fn', 'col', 'name', 'sheet'] : ['col', 'name', 'sheet', 'fn'];
+    for (let k = 0; k < 4; k++) for (const kind of order) res.items.push(...B[kind][k]);
+    if (!qf && ctx.call) { const fns = res.items.filter(x => x.kind === 'fn'); if (fns.length > 6) res.items = res.items.filter(x => x.kind !== 'fn' || fns.indexOf(x) < 6); }
+    res.items = res.items.slice(0, 80);
+    res.strong = (!!qf && /^[\p{L}_]/u.test(tok)) || phraseHit;
+    // Ctrl+Boşluk ile açıldı ama yazılan ada uyan yok (ör. =A1): imlece eklenecek genel liste
+    if (forced && qf && !res.items.length) return formulaItems(w, target, Object.assign({}, ctx, { token: '', start: cursor, phrase: null }), text, cursor, true);
+    return res;
+  };
+  const compute = forced => {
+    const w = curWb(); if (!w) return null;
+    const text = input.value, cursor = input.selectionStart == null ? text.length : input.selectionStart;
+    if (input.selectionEnd != null && input.selectionEnd !== cursor) return null;   // metin seçiliyken öneri yok
+    const target = getTarget ? getTarget() : null;
+    const ctx = fxContext(text, cursor);
+    if (!ctx) return opts.formulaOnly ? null : valueItems(w, target, text, cursor);
+    return formulaItems(w, target, ctx, text, cursor, forced);
+  };
+  // ---- görünüm
+  const box = h('div', { class: 'fxac', role: 'listbox', 'aria-label': 'Formül yardımcısı' });
+  box.addEventListener('mousedown', e => e.preventDefault());   // odak girdide kalsın (klasik: hücre düzenlemesi bitmesin)
+  let res = null, active = 0, moved = false, dismissed = false, shown = false, lastKey = '', raf = 0, pvKey = '';
+  const stateKey = () => input.value + '\u0001' + input.selectionStart + '\u0001' + input.selectionEnd;
+  const setPreview = it => {
+    if (!opts.preview) return;
+    const m = it && it.mark ? it.mark : null, k = m ? [m.si, m.r1, m.c1, m.r2, m.c2].join(',') : '';
+    if (k === pvKey) return; pvKey = k;
+    try { opts.preview(m); } catch (e) { /* önizleme isteğe bağlı */ }
+  };
+  const hide = () => { if (shown) { box.remove(); shown = false; } res = null; setPreview(null); };
+  const place = () => {
+    if (!shown) return;
+    const r = input.getBoundingClientRect();
+    box.style.width = Math.min(480, innerWidth - 16) + 'px';
+    floatPlace(box, r, { maxH: 440, need: 200 });   // açık blok şeridini örtmez
+  };
+  addEventListener('xbplace', () => { if (shown) place(); });
+  const scrollActive = () => { const el = box.querySelector('.fxac-i.on'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); };
+  const setActive = (i, byKey) => {
+    active = i; if (byKey) moved = true;
+    box.querySelectorAll('.fxac-i').forEach((el, j) => { el.classList.toggle('on', j === i); el.setAttribute('aria-selected', j === i ? 'true' : 'false'); });
+    if (byKey) scrollActive();
+    setPreview(res && res.items[i]);
+  };
+  const paint = () => {
+    box.innerHTML = '';
+    if (res.sig) box.append(h('div', { class: 'fxac-sig' }, h('code', { html: res.sig.html }),
+      res.sig.arg ? h('small', { text: argLabel(res.sig.arg) + (res.sig.arg.d ? ': ' + res.sig.arg.d : '') + (res.sig.arg.o ? ' (isteğe bağlı)' : '') }) : null));
+    if (res.items.length) {
+      const list = h('div', { class: 'fxac-list' });
+      res.items.forEach((it, i) => {
+        const K = AC_KIND[it.kind] || AC_KIND.val;
+        list.append(h('button', { type: 'button', class: 'fxac-i k-' + it.kind + (i === active ? ' on' : ''), role: 'option', 'aria-selected': i === active ? 'true' : 'false',
+          onclick: () => choose(it), onmousemove: () => { if (active !== i) setActive(i, false); } },
+        h('span', { class: 'fxac-k', title: K[1], text: K[0] }),
+        h('span', { class: 'fxac-t' },
+          h('span', { class: 'fxac-l' }, h('b', { text: it.label }), it.en ? h('i', { text: it.en }) : null, h('span', { class: 'fxac-kn', text: K[1] }), it.tag ? h('em', { text: it.tag }) : null),
+          it.detail ? h('small', { class: 'fxac-d', text: it.detail }) : null,
+          it.desc ? h('small', { class: 'fxac-desc', text: it.desc }) : null)));
+      });
+      box.append(list, h('div', { class: 'fxac-foot', text: res.formula ? 'Tab: seç · ↑↓: gez' + (res.strong || moved ? ' · Enter: seç' : ' · Enter: hücreye yaz') + ' · Esc: kapat · Ctrl+Boşluk: aç' : 'Tab / Enter: seç · Esc: kapat' }));
+    }
+    if (!shown) { document.body.append(box); shown = true; }
+    place(); scrollActive(); setPreview(res.items[active]);
+  };
+  const render = forced => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (!input.isConnected || document.activeElement !== input || (dismissed && !forced)) { hide(); lastKey = stateKey(); return; }
+    const key = stateKey() + (forced ? '\u0001!' : '');
+    if (key === lastKey && !forced) return;
+    lastKey = key;
+    let r = null; try { r = compute(!!forced); } catch (e) { console.warn('formül yardımcısı', e); r = null; }
+    if (!r || (!r.items.length && !r.sig)) { hide(); return; }
+    res = r; active = 0; moved = false; paint();
+  };
+  const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(false); }); };
+  const choose = it => {
+    if (!it) return;
+    const v = input.value; let ins = it.insert, caret = null;
+    if (it.kind === 'fn' && ins.endsWith('(') && v[it.end] === '(') { ins = ins.slice(0, -1); caret = it.start + ins.length + 1; }
+    input.setRangeText(ins, it.start, it.end, 'end');
+    if (caret != null) input.setSelectionRange(caret, caret);
+    dismissed = false; lastKey = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (document.activeElement !== input) input.focus();
+    render(false);
+  };
+  // ---- olaylar (keydown yakalama evresinde: çubuğun / hücrenin kendi Enter / Tab / Esc işleyicilerinden önce)
+  input.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === ' ' || e.code === 'Space')) { e.preventDefault(); e.stopImmediatePropagation(); dismissed = false; render(true); return; }
+    if (!shown) return;
+    if (stateKey() !== lastKey.replace(/\u0001!$/, '')) render(false);   // imleç başka yerdeyse önce listeyi tazele
+    if (!shown || !res) return;
+    const n = res.items.length;
+    if (e.key === 'Escape') { if (n) { e.preventDefault(); e.stopImmediatePropagation(); } dismissed = true; hide(); return; }
+    if (!n) return;
+    const mods = e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mods) { e.preventDefault(); e.stopImmediatePropagation(); setActive((active + (e.key === 'ArrowDown' ? 1 : n - 1)) % n, true); return; }
+    if ((e.key === 'PageDown' || e.key === 'PageUp') && !mods) { e.preventDefault(); e.stopImmediatePropagation(); setActive(Math.max(0, Math.min(n - 1, active + (e.key === 'PageDown' ? 8 : -8))), true); return; }
+    if ((e.key === 'Tab' && !mods) || (e.key === 'Enter' && !mods && (moved || res.strong))) { e.preventDefault(); e.stopImmediatePropagation(); choose(res.items[active]); return; }
+    if (e.key === 'Enter' || e.key === 'Tab') hide();
+  }, true);
+  input.addEventListener('input', () => { dismissed = false; render(false); });
+  input.addEventListener('focus', () => { dismissed = false; lastKey = ''; setTimeout(() => render(false), 0); });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { hide(); lastKey = ''; } }, 150));
+  input.addEventListener('keyup', e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) later(); });
+  input.addEventListener('mouseup', later);
+  input.addEventListener('bargrow', place);
+  const onDoc = () => { if (!input.isConnected) { off(); return; } if (document.activeElement === input) later(); };
+  const onScroll = e => { if (!input.isConnected) { off(); return; } if (shown && !box.contains(e.target)) place(); };
+  const onDown = e => { if (shown && e.target !== input && !box.contains(e.target)) { hide(); lastKey = ''; } };
+  function off() { document.removeEventListener('selectionchange', onDoc); document.removeEventListener('scroll', onScroll, true); removeEventListener('resize', onScroll); document.removeEventListener('pointerdown', onDown, true); hide(); }
+  document.addEventListener('selectionchange', onDoc);
+  document.addEventListener('scroll', onScroll, true);
+  addEventListener('resize', onScroll);
+  document.addEventListener('pointerdown', onDown, true);
+  const api = { refresh: () => { lastKey = ''; render(false); }, open: () => { dismissed = false; render(true); }, close: () => { dismissed = true; hide(); }, isOpen: () => shown, el: box, detach: off };
+  input._fxac = api;
+  return api;
 }
 function seriesDialog(onPick) {
   const mode = h('select', { class: 'inp' }, h('option', { value: 'add', text: 'Sabit artış (+ / −)' }), h('option', { value: 'multiply', text: 'Katlayarak artır (×)' }));
@@ -387,5 +621,47 @@ growField.atEdge = function (ta, up) {
   return up ? v.lastIndexOf('\n', p - 1) < 0 : v.indexOf('\n', p) < 0;
 };
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, seriesDialog, growField };
+// Formül balonu (klasik + modern): formüllü hücre seçilince formül Türkçe yazımıyla, başvurular renkli,
+// kullanılan işlevlerin kısa açıklaması ve tabloda çizilecek renkli çerçeveler (marks) hazırlanır.
+const FX_COLORS = ['#2563eb', '#dc2626', '#7c3aed', '#16a34a', '#ea580c', '#0891b2', '#db2777'];
+function fxInfo(wb, si, f) {
+  const X = G.XF; let disp;
+  try { disp = X.toDisplay(f); } catch (e) { disp = String(f); }
+  const marks = [], seen = new Map(); let html = '', i = 0;
+  const L = '[A-Za-zÇĞİÖŞÜçğıöşü0-9_]';
+  const re = /^((?:'(?:[^']|'')+'|[A-Za-zÇĞİÖŞÜçğıöşü0-9_.]+)!)?(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d+:\$?\d+)/;
+  const dims = k => { try { return wb.dims(k); } catch (e) { return { rows: 1, cols: 1 }; } };
+  while (i < disp.length) {
+    const ch = disp[i];
+    if (ch === '"') { let j = i + 1; while (j < disp.length) { if (disp[j] === '"') { if (disp[j + 1] === '"') { j += 2; continue; } break; } j++; } html += '<span class="fxs">' + esc(disp.slice(i, j + 1)) + '</span>'; i = j + 1; continue; }
+    const prev = i ? disp[i - 1] : '';
+    const m = !new RegExp(L).test(prev) ? re.exec(disp.slice(i)) : null;
+    if (m) {
+      const nx = disp[i + m[0].length] || '';
+      if (!new RegExp(L).test(nx) && nx !== '(' && nx !== '!') {
+        const sheet = m[1] ? m[1].slice(0, -1).replace(/^'(.*)'$/, '$1').replace(/''/g, "'") : null;
+        const tsi = sheet ? wb.sheetIndex(sheet) : si;
+        const body = m[2].replace(/\$/g, ''); let g = null;
+        if (/^[A-Z]{1,3}\d+/.test(body)) { const [a, b] = body.split(':'); const p = X.parseAddr(a), q = b ? X.parseAddr(b) : p; if (p && q) g = { r1: Math.min(p.r, q.r), c1: Math.min(p.c, q.c), r2: Math.max(p.r, q.r), c2: Math.max(p.c, q.c) }; }
+        else if (/^[A-Z]/.test(body)) { const [a, b] = body.split(':').map(X.colIndex); const d = dims(tsi < 0 ? si : tsi); g = { r1: 0, r2: Math.max(0, d.rows - 1), c1: Math.min(a, b), c2: Math.max(a, b) }; }
+        else { const [a, b] = body.split(':').map(n => +n - 1); const d = dims(tsi < 0 ? si : tsi); g = { r1: Math.min(a, b), r2: Math.max(a, b), c1: 0, c2: Math.max(0, d.cols - 1) }; }
+        const k = (sheet || '') + '!' + body; let color = seen.get(k);
+        if (!color) { color = FX_COLORS[seen.size % FX_COLORS.length]; seen.set(k, color); if (g && tsi >= 0) marks.push(Object.assign(g, { si: tsi, color })); }
+        html += '<span class="fxr" style="color:' + color + '">' + esc(m[0]) + '</span>'; i += m[0].length; continue;
+      }
+    }
+    html += esc(ch); i++;
+  }
+  // kullanılan işlevler (en çok 3): Türkçe adı + kısa açıklama
+  const fns = []; try { for (const t of X.tokenize(f)) if (t.t === 'func' && X.FN[t.v] && !fns.includes(t.v)) fns.push(t.v); } catch (e) { /* yok */ }
+  const cut = s => { s = String(s || ''); return s.length > 90 ? s.slice(0, 88).replace(/\s+\S*$/, '') + '…' : s; };
+  let desc = fns.slice(0, 3).map(n => '<b>' + esc(X.FN[n].tr || n) + '</b>: ' + esc(cut(X.FN[n].desc))).join('<br>');
+  if (fns.length > 3) desc += '<br>… ve ' + (fns.length - 3) + ' işlev daha';
+  if (!desc) { let d = ''; try { d = X.describeFormula(f); } catch (e) { /* yok */ } if (d && !/^Formül: /.test(d)) desc = esc(d); }
+  return { disp, html: '=' + html, desc, marks };
+}
+const fxTipOn = () => { try { return localStorage.getItem('excello-fxtip') !== '0'; } catch (e) { return true; } };
+const fxTipSet = on => { try { localStorage.setItem('excello-fxtip', on ? '1' : '0'); } catch (e) { /* yok */ } };
+
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
 })(window);
