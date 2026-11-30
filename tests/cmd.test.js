@@ -1788,6 +1788,16 @@ test('özet: hedefe yazar (tablo kopyalanmaz), koşul ÇOKEĞER… formülüyle,
   const r = await run(hd(), 'sum Fiyat * 2'); ok(!r.ok && r.error, 'hesap hedefsiz: açık hata');
 });
 
+test('başlıkta komut sözcüğü: name Fiyat Ortalama · name Max Fiyat · name Yeni Fiyat (ad, ikinci komut değil)', async () => {
+  for (const [c, h] of [['get C avg them to K name Fiyat Ortalama', 'Fiyat Ortalama'], ['avg C to K name Fiyat Ortalama', 'Fiyat Ortalama'], ['avg C name Fiyat Ortalama to K', 'Fiyat Ortalama'], ['name Fiyat Ortalama avg C to K', 'Fiyat Ortalama'],
+    ['avg C to K name ortalama', 'ortalama'], ['sum C to K name Topla', 'Topla'], ['copy C to K name Max Fiyat', 'Max Fiyat'], ['list C to K name Yeni Fiyat', 'Yeni Fiyat'], ['get C avg them to K name Fiyat Ortalama color green', 'Fiyat Ortalama']]) {
+    const wb = base(); await mustOk(wb, c); eq(val(wb, 'K1'), h, c);
+  }
+  let wb = base(); await mustOk(wb, 'get C avg them to K name Fiyat Ortalama'); ok(/AVERAGE/.test(fml(wb, 'K2')), fml(wb, 'K2'));
+  // ad başta, komut sonra: komut sözcüğü yine komuttur
+  wb = base(); await mustOk(wb, 'name Fazla sum Fiyat to K1'); eq(val(wb, 'K1'), 'Fazla'); ok(/SUM/.test(fml(wb, 'K2')), fml(wb, 'K2'));
+  wb = base(); await mustOk(wb, 'name Gerekli append to E color green list A choose if value > 50');
+});
 test('özet matrisi: sum/avg/min/max/count × (yok · if · and · rows · top) × hedef — sonuç her zaman JS hesabıyla aynı', async () => {
   const scopes = [['', [0, 1, 2, 3, 4]], [' if Durum == "Aktif"', [0, 2, 4]], [' if Adet > 5 and Fiyat < 30', [0, 2]], [' rows 3:5', [1, 2, 3]], [' top 2 Fiyat', [3, 4]], [' if Fiyat > 1000', []]];
   const js = { sum: v => v.reduce((a, b) => a + b, 0), avg: v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null, min: v => v.length ? Math.min(...v) : 0, max: v => v.length ? Math.max(...v) : 0, count: v => v.length };

@@ -1019,6 +1019,7 @@ const AND_IT_RE = /^(and|ve)\s+(?:[\p{L}_]+\s+)?(?:it|them|bunu|onu|bunlar[ıi]|
 const LIVE_W = new Set(['live', 'canli']);
 // `name` (başlık) yumuşak anahtar kelimedir: ardından ad gelirse başlık, gelmezse sütun adı (Name / Ad sütunları bozulmasın)
 const NAMEW = new Set(['name', 'ad', 'adi', 'baslik', 'isim']);
+const NAME_VERB1 = new Set(['list', 'copy', 'move', 'duplicate', 'sum', 'avg', 'count', 'min', 'max']);
 // koşulda / ifadede kaynak sütunun değeri (tabloda bu başlıkta sütun varsa o kazanır)
 const ALIASW = ['value', 'deger'];
 // renk koşulu sözcükleri: `color red Pahalı when Fiyat > 3000` (her zaman renk koşulu; `if` yalnız adımda ikinci if ise)
@@ -1127,7 +1128,20 @@ function segment(tk, src, errs) {
   const isAndW = x => !!x && x.t === 'id' && (fold(x.v) === 'and' || fold(x.v) === 've');
   const fillerAt = k => isAndW(tk[k]) && (!tk[k + 1] || kwOf(tk[k + 1]) || isAndW(tk[k + 1]) || (tk[k + 1].t === 'id' && NAMEW.has(fold(tk[k + 1].v)) && nameFollows(k + 1)));
   // `name` / `ad` / `başlık` ardından ad geliyorsa başlık parçasıdır
-  const nameFollows = k => { const x = tk[k + 1]; return !!x && (x.t === 'str' || x.t === 'bq' || x.t === 'num' || (x.t === 'id' && !kwOf(x) && !LOGIC.has(x.v))); };
+  const nameFollows = k => { const x = tk[k + 1]; return !!x && (x.t === 'str' || x.t === 'bq' || x.t === 'num' || (x.t === 'id' && (!kwOf(x) || nameWordKw(k + 1)) && !LOGIC.has(x.v))); };
+  // başlık içindeki komut sözcüğü (name Tutar Ortalama · name Max Fiyat · name Yeni Tutar): adımın asıl komutu zaten varsa ikinci komut olamaz, addır
+  const nameWordKw = k => {
+    const x = tk[k]; if (!x || x.t !== 'id' || x.implied) return false;
+    const kw = kwOf(x); if (!kw) return false;
+    const nx = tk[k + 1], plain = y => !!y && (y.t === 'bq' || y.t === 'str' || (y.t === 'id' && !kwOf(y) && !LOGIC.has(y.v) && !NAMEW.has(fold(y.v))));
+    if (kw === 'new' || kw === 'all') return plain(nx);
+    if (!NAME_VERB1.has(kw)) return false;
+    if (blocks.some(q => NAME_VERB1.has(q.kw))) return true;
+    // Fonksiyon() + özet + name zaten birlikte yazılamaz: Fonksiyon() olan adımda başlıktaki özet sözcüğü addır (Kdvli() to I name KDVli Ortalama)
+    if (AGG[kw] && tk.some(y => y.t === 'call' && !isBuiltinCall(y))) return true;
+    for (let j = k + 1; j < tk.length; j++) if (tk[j].t === 'id' && !tk[j].implied && NAME_VERB1.has(kwOf(tk[j])) && (plain(tk[j + 1]) || (tk[j + 1] && tk[j + 1].t === 'id' && IT_W.has(fold(tk[j + 1].v))))) return true;
+    return false;
+  };
   const isBuiltinCall = x => !!x && x.t === 'call' && x.v === x.v.toLowerCase() && Object.prototype.hasOwnProperty.call(BUILTINS, fold(x.v));
   // kaynak öğeleri: `A, C` (sütunlar) · `A * 1.2` · `upper(A)` · `Adet * Fiyat` (ifadeler); virgül ya da `and` ile ayrılır
   const srcItems = () => {
@@ -1300,7 +1314,7 @@ function segment(tk, src, errs) {
       const x = tk[i];
       if (x.t === 'op' && x.v === ',') { flush(); i++; continue; }
       if (x.t === 'call' || x.t === 'hex') break;
-      if (x.t === 'id' && (kwOf(x) || fillerAt(i) || (x.implied) || nameStop(i))) break;
+      if (x.t === 'id' && !nameWordKw(i) && (kwOf(x) || fillerAt(i) || (x.implied) || nameStop(i))) break;
       if (x.t === 'op' && (CMP_OPS.includes(x.v) || x.v === '->')) break;
       cur.push(x); i++;
     }
