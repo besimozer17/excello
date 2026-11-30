@@ -784,7 +784,7 @@ test('sample(): TR/EN formüller hatasız; def\'ler örnek tabloda çalışır',
   wb.forEachFormula((s, r, c) => { const v = wb.value(s, r, c); n++; ok(!XF.isErr(v), `${wb.sheets[s].name}!${XF.addr(r, c)} = ${v && v.code} (${wb.cell(s, r, c).f})`); });
   ok(n >= 25, 'formül sayısı ' + n);
   eq(val(wb, 'N2'), val(wb, 'N3')); eq(val(wb, 'N8'), 'Kırtasiye'); eq(val(wb, 'N9'), 'Kırtasiye'); eq(val(wb, 'N12'), 3); eq(val(wb, 'N13'), 'Klavye');
-  ok(Object.values(XCMD.parseDefs(wb.code).defs).length === 4 && XCMD.parseDefs(wb.code).errors.length === 0);
+  ok(Object.values(XCMD.parseDefs(wb.code).defs).length === 5 && XCMD.parseDefs(wb.code).errors.length === 0);
   const tarih28 = []; for (const r of T.rows) if (wb.display(0, r, 2) === '28.11.2026') tarih28.push(r); ok(tarih28.length >= 2);
   await mustOk(wb, 'KDV()'); eq(fml(wb, 'G2'), 'F2*0.2'); eq(val(wb, 'G2'), 300);
   await mustOk(wb, 'H()'); eq(fml(wb, 'H2'), '(D2*E2)*0.9');
@@ -800,7 +800,7 @@ test('CARDS: kategoriler eksiksiz, TR adlar XF.FN\'den, örnekler örnek kitapta
   const wb = XCMD.sample();
   for (const c of XCMD.CARDS.filter(c => c.kind === 'formula')) { const v = XF.evaluate(XF.parse(XF.toStore(c.template.slice(1))), { model: wb, si: 0, r: 20, c: 20 }); ok(!(XF.isErr(v) && v.code === '#NAME?'), c.id + ' #NAME?'); }
   for (const c of XCMD.CARDS.filter(c => c.kind === 'def')) eq(XCMD.parseDefs(wb.code + '\n' + c.template).errors.filter(e => !/iki kez/.test(e.msg)), [], c.id);
-  wb.code += '\n' + XCMD.CARDS.filter(c => c.kind === 'def' && !/def (Tutar|KDV|UygunMu|H)\(/.test(c.template)).map(c => c.template).join('\n') + '\ndef Buyuk(x): return x.upper()\n';
+  wb.code += '\n' + XCMD.CARDS.filter(c => c.kind === 'def' && !/def (Tutar|KDV|UygunMu|H|Ortalama)\(/.test(c.template)).map(c => c.template).join('\n') + '\ndef Buyuk(x): return x.upper()\n';
   for (const c of XCMD.CARDS.filter(c => c.kind === 'command')) {
     const w2 = XCMD.sample(); w2.code = wb.code; w2.sheets.push(new XM.Sheet('Rapor'));
     const r = await run(w2, c.template, { chooseTerm: 'Kalem', pick: async () => [1, 2], pickImage: async () => [{ data: 'data:image/png;base64,iVBORw0KGgo=', ext: 'png', w: 4, h: 4 }], confirm: async () => true });
@@ -2205,6 +2205,82 @@ test('choose A and B get them to I and J: them = aranan sütunlar; çok hedef (a
   wb = base(); await mustOk(wb, 'list A to I and color green'); ok(bg(wb, 'I2')); eq(val(wb, 'J2'), null);
   r = await run(base(), 'get A, B, C to I and J'); ok(!r.ok); has(r.error, '3 kaynak sütun, 2 hedef');
   r = await run(base(), 'get A, B to I and K1'); ok(!r.ok); has(r.error, 'Hedefler karışık');
+});
+
+// Satış tablosu (kullanıcının deneyi 30.11): fonksiyon sonucu tablonun dışındaki sütuna (I), koşullu renk yazılan sonuca göre
+const SATIS_KOD = ['def Kdvli(Tutar): return Tutar * 1.2', 'def Yarim(Tutar): return Tutar / 2', 'def Ortalama(Tutar): return avg(Tutar)', 'def Fark(Tutar): return Tutar - avg(Tutar)',
+  'def Oran(Tutar): return round(sum(Tutar) / count(Tutar), 2)', 'def Toplam(Tutar): return sum(Tutar)', 'def AdOrt(Müşteri): return avg(Müşteri)', 'def Iki(Adet, Fiyat): return max(Adet, Fiyat)'].join('\n');
+const satis = () => mk({ Sayfa1: [['Tarih', 'Müşteri', 'Ürün', 'Adet', 'Fiyat', 'Tutar'], ['a', 'Ali', 'Kalem', 2, 10, 20], ['b', 'Veli', 'Silgi', 3, 20, 60], ['c', 'Can', 'Defter', 4, 30, 120]], Rapor: [] }, SATIS_KOD);
+const RD = '#ffc7ce', GR = '#c6efce', YL = '#fff2a8';
+const bgs = (wb, cells) => cells.map(a => bg(wb, a));
+
+test('fonksiyon sonucunu koşulla boyama: value / öznesiz / başlık adı = yazılan sonuç; them + else zinciri; önceki adımın başlığı', async () => {
+  // aynı adımda: value · öznesiz · name başlığı · fonksiyon adı → yalnız 144
+  for (const c of ['Kdvli() to I name KDVli color red when value > 100', 'Kdvli() to I color red when > 100', 'Kdvli() to I name KDVli color red when KDVli > 100', 'Kdvli() to I color red when Kdvli > 100',
+    'Kdvli() to I color red when I > 100']) {
+    const wb = satis(); await mustOk(wb, c); eq([val(wb, 'I4'), ...bgs(wb, ['I2', 'I3', 'I4'])], [144, null, null, RD], c);
+  }
+  // kaynak tablo sütunu yazılırsa kaynak satırla (eski doğru davranış)
+  let wb = satis(); await mustOk(wb, 'Kdvli() to I name KDVli color red when Tutar > 50'); eq(bgs(wb, ['I2', 'I3', 'I4']), [null, RD, RD]);
+  wb = satis(); await mustOk(wb, 'list F to I color red when value > 50'); eq(bgs(wb, ['I2', 'I3', 'I4']), [null, RD, RD]);
+  // ifade kaynağı: value = yazılan sonuç (Adet değil)
+  wb = satis(); await mustOk(wb, 'list Adet * Fiyat to I color red when value > 100'); eq(bgs(wb, ['I2', 'I3', 'I4']), [null, null, RD]);
+  // süzgeç + sıkışık satır, hücre hedefi, append, sayfa hedefi, çok fonksiyon
+  wb = satis(); await mustOk(wb, 'Kdvli() if Tutar > 50 to I color red when > 100'); eq([val(wb, 'I2'), val(wb, 'I3'), ...bgs(wb, ['I2', 'I3'])], [72, 144, null, RD]);
+  wb = satis(); await mustOk(wb, 'Kdvli() to K5 name KDV color red when KDV > 100'); eq([val(wb, 'K5'), val(wb, 'K8'), ...bgs(wb, ['K6', 'K7', 'K8'])], ['KDV', 144, null, null, RD]);
+  wb = satis(); await mustOk(wb, 'Kdvli() to I'); await mustOk(wb, 'Kdvli() append to I color red when > 100', { overwrite: true }); eq([val(wb, 'I7'), bg(wb, 'I4'), bg(wb, 'I7'), bg(wb, 'I5')], [144, null, RD, null]);
+  wb = satis(); await mustOk(wb, 'Kdvli() to Rapor color red when Kdvli > 100'); eq([bg(wb, 'G2', 'Rapor'), bg(wb, 'G4', 'Rapor')], [null, RD]);
+  wb = satis(); await mustOk(wb, 'Kdvli() Yarim() to I name A, B color red when B > 50'); eq(bgs(wb, ['I3', 'I4', 'J4']), [null, RD, RD]);
+  // sonraki adım: them = yazılan hücreler, öznesiz / value = hücrenin kendi değeri
+  for (const c of ['Kdvli() to I then color them red if > 100', 'Kdvli() to I then color them red if value > 100', 'Kdvli() to I then color I red if I > 100']) { wb = satis(); await mustOk(wb, c); eq(bgs(wb, ['I2', 'I3', 'I4']), [null, null, RD], c); }
+  wb = satis(); await mustOk(wb, 'Kdvli() to K5 then color them red if > 100'); eq(bgs(wb, ['K5', 'K6', 'K7']), [null, null, RD], 'tablo dışındaki satırlar da');
+  // else / else if zinciri: her dal öncekilere uymayan hücrelerde
+  wb = satis(); let r = await mustOk(wb, 'list F to I then color them red if > 50 else green'); eq(bgs(wb, ['I2', 'I3', 'I4', 'D2', 'F3']), [GR, RD, RD, null, null]); eq(r.understood, undefined, 'else zinciri motorun kendi yazımı (çeviri gerekmez)');
+  for (const c of ['Kdvli() to I then color them red if > 100 else green', 'Kdvli() to I then color them red if > 100 else color green', 'Kdvli() to I color red if > 100 else green', 'Kdvli() to I name KDV color red if KDV > 100 else green']) {
+    wb = satis(); await mustOk(wb, c); eq(bgs(wb, ['I2', 'I3', 'I4']), [GR, GR, RD], c);
+  }
+  for (const c of ['Kdvli() to I then color them red if > 100 else if > 50 yellow else green', 'Kdvli() to I then color them red if > 100 else if > 50 color yellow else color green']) {
+    wb = satis(); await mustOk(wb, c); eq(bgs(wb, ['I2', 'I3', 'I4']), [GR, YL, RD], c);
+  }
+  wb = satis(); await mustOk(wb, 'Kdvli() if Tutar > 50 to I then color them red if > 100 else green'); eq([val(wb, 'I2'), ...bgs(wb, ['I2', 'I3', 'I4'])], [72, GR, RD, null], 'süzgeçli adım + else');
+  wb = satis(); await mustOk(wb, 'Kdvli() append to I then color them red if > 100 else green'); eq(bgs(wb, ['I2', 'I4']), [GR, RD]);
+  // doğrudan renk zinciri (boyama adımında): color I2:I4 red when … color green when …
+  wb = satis(); await mustOk(wb, 'Kdvli() to I'); await mustOk(wb, 'color I2:I4 red when > 50 color green when not (> 50)'); eq(bgs(wb, ['I2', 'I3', 'I4']), [GR, RD, RD]);
+  // önceki adımın (tablonun bitişiğinde olmayan) başlığı: aynı satırda then ile ve sonraki komutta
+  wb = satis(); await mustOk(wb, 'Kdvli() to I name KDVli then color KDVli red if KDVli > 100'); eq(bgs(wb, ['I3', 'I4']), [null, RD]);
+  wb = satis(); await mustOk(wb, 'Kdvli() to I name KDVli'); await mustOk(wb, 'color KDVli red if > 100'); eq(bgs(wb, ['I3', 'I4']), [null, RD]);
+  await mustOk(wb, 'list KDVli if KDVli > 100 to K'); eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'K3')], ['KDVli', 144, null]);
+  // özet + koşullu renk (when = yazılan özete göre; if = süzgeç, eskisi gibi)
+  wb = satis(); await mustOk(wb, 'avg F to I name X color green when > 50'); eq([bg(wb, 'I2'), fml(wb, 'I2')], [GR, 'AVERAGE(F2:F4)']);
+  wb = satis(); await mustOk(wb, 'avg F to I name X color green when > 100'); eq(bg(wb, 'I2'), null);
+  wb = satis(); await mustOk(wb, 'get F avg them to I name X color green if > 50'); eq([val(wb, 'I2'), bg(wb, 'I2')], [90, GR]);
+  // bozulmayanlar: çok renk yalnız koşulla zincir olur
+  r = await run(satis(), 'Fiyat color yellow Adet color red'); ok(!r.ok); has(r.error, 'Birden çok `color`');
+});
+
+test('def içinde sütun özeti: avg(Tutar) = bütün sütun (tek değer, AVERAGE formülü); karışık satır başına; çok değişken satır bazlı', async () => {
+  let wb = satis(), r = await mustOk(wb, 'Ortalama() to I name Tutar Ortalama color green');
+  eq([val(wb, 'I1'), fml(wb, 'I2'), bg(wb, 'I2'), val(wb, 'I3')], ['Tutar Ortalama', 'AVERAGE(F2:F4)', GR, null]); ok(Math.abs(val(wb, 'I2') - 200 / 3) < 1e-9);
+  wb = satis(); await mustOk(wb, 'Ortalama() if Müşteri == "Ali" to K1 name Ali Ortalama color yellow'); eq([val(wb, 'K1'), val(wb, 'K2'), fml(wb, 'K2'), bg(wb, 'K2')], ['Ali Ortalama', 20, 'AVERAGEIFS(F2:F4,B2:B4,"=Ali")', YL]);
+  wb = satis(); r = await mustOk(wb, 'Ortalama() to I1 then color them red if > 50 else green'); eq([val(wb, 'I1'), bg(wb, 'I2'), val(wb, 'I3')], ['Ortalama', RD, null]);
+  wb = satis(); await mustOk(wb, 'Ortalama()'); eq([val(wb, 'F5'), fml(wb, 'F5'), val(wb, 'E5')], [200 / 3, 'AVERAGE(F2:F4)', 'Ortalama'], 'hedefsiz: özet satırı');
+  wb = satis(); await mustOk(wb, 'Ortalama() to Rapor'); eq([val(wb, 'A1', 'Rapor'), fml(wb, 'A2', 'Rapor')], ['Ortalama', 'AVERAGE(Sayfa1!F2:F4)']);
+  wb = satis(); await mustOk(wb, 'Toplam() to K5 name T'); eq([val(wb, 'K5'), val(wb, 'K6'), fml(wb, 'K6')], ['T', 200, 'SUM(F2:F4)']);
+  // karmaşık özet: tek değer, mutlak aralıklı formül; süzgeçle yalnız süzülen satırlar
+  wb = satis(); await mustOk(wb, 'Oran() to K5'); eq([val(wb, 'K5'), val(wb, 'K6'), fml(wb, 'K6'), val(wb, 'K7')], ['Oran', 66.67, 'ROUND(SUM($F$2:$F$4)/COUNTA($F$2:$F$4),2)', null]);
+  wb = satis(); await mustOk(wb, 'Oran() if Tutar > 50 to I'); eq([val(wb, 'I2'), val(wb, 'I3')], [90, null]);
+  // karışık: satır başına, özet kısmı mutlak aralık
+  wb = satis(); await mustOk(wb, 'Fark() to I color red when value < 0'); eq([fml(wb, 'I2'), bg(wb, 'I2'), bg(wb, 'I4')], ['F2-AVERAGE($F$2:$F$4)', RD, null]); ok(Math.abs(val(wb, 'I4') - (120 - 200 / 3)) < 1e-9);
+  wb = satis(); await mustOk(wb, 'Fark() if Tutar > 30 to I'); eq([val(wb, 'I2'), val(wb, 'I3')], [-30, 30], 'özet süzülen satırlarla');
+  // iki fonksiyon: ikisi de özetse tek satır; çok değişkenli max satır bazlı kalır
+  wb = satis(); await mustOk(wb, 'Oran() Toplam() to K'); eq([val(wb, 'K2'), val(wb, 'L2'), val(wb, 'K3')], [66.67, 200, null]);
+  wb = satis(); await mustOk(wb, 'Iki() to I'); eq([val(wb, 'I2'), val(wb, 'I4')], [10, 30]);
+  // sayı olmayan sütun: Excel'deki gibi #DIV/0! (çökme yok); özet üstüne özet / hedefsiz karmaşık özet: açık ileti
+  wb = satis(); r = await mustOk(wb, 'AdOrt() to I'); ok(XF.isErr(val(wb, 'I2')));
+  r = await run(satis(), 'Ortalama() avg'); ok(!r.ok); has(r.error, 'üstüne `avg` gerekmez');
+  wb = satis(); await mustOk(wb, 'Oran()'); eq([val(wb, 'G1'), val(wb, 'G2'), fml(wb, 'G2'), val(wb, 'G3')], ['Oran', 66.67, 'ROUND(SUM($F$2:$F$4)/COUNTA($F$2:$F$4),2)', null], 'hedefsiz karmaşık özet: kendi sütununun ilk satırına tek değer');
+  // seçimden öneri (options) satır bazlı kalır: product([Adet])
+  wb = satis(); wb.code = 'def P(Adet): return product([Adet])'; await mustOk(wb, 'P() to I'); eq([val(wb, 'I2'), val(wb, 'I4')], [2, 4]);
 });
 
 // ---------- çalıştır ----------

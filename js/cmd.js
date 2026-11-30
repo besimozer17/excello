@@ -488,6 +488,9 @@ const BUILTINS = {
   date: { a: [3, 3], fn: a => X.ymdToSerial(num(a[0]), num(a[1]), num(a[2])) },
   avg: { a: [1, 255], fn: a => { const n = numsOf(a); return n.length ? n.reduce((s, x) => s + x, 0) / n.length : 0; } },
   product: { a: [1, 255], fn: a => { const n = numsOf(a); return n.length ? n.reduce((s, x) => s * x, 1) : 0; } },
+  // count: boş olmayan değer sayısı (Excel COUNTA / BAĞ_DEĞİŞKEN_SAY) · median: ortanca
+  count: { a: [1, 255], fn: a => { let n = 0; const add = v => { if (Array.isArray(v)) return v.forEach(add); if (v instanceof RtErr) throw v; if (v != null && v !== '') n++; }; a.forEach(add); return n; } },
+  median: { a: [1, 255], fn: a => { const n = numsOf(a).sort((x, y) => x - y), k = n.length; return !k ? 0 : k % 2 ? n[(k - 1) / 2] : (n[k / 2 - 1] + n[k / 2]) / 2; } },
   datestr: { a: [1, 1], fn: a => { const v = a[0]; if (v == null || v === '') return ''; const d = ymdOf(v); return pad2(d.d) + '.' + pad2(d.m) + '.' + d.y; } },
   // metin yöntemlerinin işlev biçimi (komutta: list upper(A) to G)
   upper: { a: [1, 1], fn: a => text(a[0]).toLocaleUpperCase('tr-TR') },
@@ -541,6 +544,11 @@ const BUILTINS = {
   e: { a: [0, 0], fn: () => Math.E },
   tau: { a: [0, 0], fn: () => 2 * Math.PI }
 };
+BUILTINS.average = BUILTINS.mean = BUILTINS.ortalama = BUILTINS.avg;
+// def içinde sütun özeti: tek bağımsız değişkenli özet işlevi + değişken düz sütun (ya da yalnız sütunlardan ifade) → bütün sütunun özeti
+// (def Ortalama(Tutar): return avg(Tutar) → sütunun ortalaması; sum(Adet, Fiyat) · max(Adet, 0) gibi çok değişkenli çağrılar satır bazlı kalır)
+const AGG1 = { avg: 'avg', average: 'avg', mean: 'avg', ortalama: 'avg', sum: 'sum', fsum: 'sum', min: 'min', max: 'max', count: 'count', product: 'product', prod: 'product', median: 'median' };
+const AGG1_FX = { avg: 'AVERAGE', sum: 'SUM', min: 'MIN', max: 'MAX', count: 'COUNTA', product: 'PRODUCT', median: 'MEDIAN' };
 function mathErr(msg) { throw new RtErr('#NUM!', msg); }
 function mathNum(v, what) { return typeof v === 'number' && isFinite(v) ? v : mathErr(what + ': sonuç sayı değil'); }
 const METHODS = {
@@ -680,7 +688,7 @@ function resolveIn(wb, T, name) {
   return -1;
 }
 const headerNames = T => T.cols.map(c => c.header).filter(Boolean);
-function colLabel(T, c) { const x = T.cols.find(o => o.index === c); return x && x.header ? x.header : X.colName(c); }
+function colLabel(T, c) { const x = T.cols.find(o => o.index === c); return x && x.header ? x.header : T.extra && T.extra.has(c) ? T.extra.get(c) : X.colName(c); }
 function mustCol(wb, T, name, where) {
   const c = resolveIn(wb, T, name);
   if (c >= 0) return c;
@@ -703,15 +711,17 @@ function compileDef(env, d) {
   env.cache.set(k, comp);
   const locals = new Set(d.params.map(norm));
   walkStmts(d.body, s => { if (s.k === 'assign') locals.add(s.key); }, null);
-  const sc = { locals, cols: comp.cols, where: `\`${d.name}\`` };
+  // dep: sonuç satıra bağlı mı (özet dışında sütun / parametre okunuyor mu), içinde sütun özeti var mı; ldep: satıra bağlı yerel değişkenler
+  const sc = { locals, cols: comp.cols, where: `\`${d.name}\``, pidx: new Map(d.params.map((p, i) => [norm(p), i])), pcol: comp.paramCols, dep: { row: false, agg: false }, ldep: new Set() };
   let body;
   try { body = compileBlock(env, d.body, sc); }
   catch (e) { env.cache.delete(k); throw e; }
+  comp.rowDep = sc.dep.row; comp.hasAgg = sc.dep.agg; comp.aggOnly = sc.dep.agg && !sc.dep.row;
   const pk = d.params.map(norm), wb = env.wb, si = env.si;
   comp.run = (args, r, depth) => {
     if (depth > 60) throw new RtErr('#DÖNGÜ!', `\`${d.name}\` kendini durmadan çağırıyor (sonsuz özyineleme)`);
     if (++env.ops > OPS_LIMIT) throw new RtErr('#DÖNGÜ!', 'İşlem sınırı aşıldı (döngü olabilir)');
-    const fr = { v: Object.create(null), r, depth, ret: null };
+    const fr = { v: Object.create(null), r, depth, ret: null, ex: args ? args.length : 0 };
     for (let i = 0; i < pk.length; i++) {
       let v;
       if (args && i < args.length) v = args[i];
@@ -731,7 +741,12 @@ function compileStmt(env, s, sc) {
   try {
     switch (s.k) {
       case 'ret': case 'expr': { if (!s.e) return fr => { fr.ret = null; return true; }; const f = compileExpr(env, s.e, sc); return fr => { fr.ret = f(fr); return true; }; }
-      case 'assign': { const f = compileExpr(env, s.e, sc), k = s.key; return fr => { fr.v[k] = f(fr); return false; }; }
+      case 'assign': {
+        let f; const k = s.key, d0 = sc.dep;
+        if (d0) { const dd = { row: false, agg: false }; sc.dep = dd; try { f = compileExpr(env, s.e, sc); } finally { sc.dep = d0; } if (dd.row) sc.ldep.add(k); if (dd.agg) d0.agg = true; }
+        else f = compileExpr(env, s.e, sc);
+        return fr => { fr.v[k] = f(fr); return false; };
+      }
       case 'pass': return () => false;
       case 'if': {
         const br = s.branches.map(b => ({ c: compileExpr(env, b.c, sc), body: compileBlock(env, b.body, sc) }));
@@ -752,7 +767,13 @@ function compileExpr(env, n, sc) {
     case 'num': case 'str': case 'const': { const v = n.v; return () => v; }
     case 'name': {
       const k = norm(n.v);
-      if (sc.locals && sc.locals.has(k)) return fr => { const v = fr.v[k]; if (v === undefined) throw new RtErr('#NAME?', `\`${n.v}\` henüz bir değer almadı`); return v; };
+      if (sc.locals && sc.locals.has(k)) {
+        if (sc.dep && ((sc.pidx && sc.pidx.has(k)) || (sc.ldep && sc.ldep.has(k)))) sc.dep.row = true;
+        return fr => { const v = fr.v[k]; if (v === undefined) throw new RtErr('#NAME?', `\`${n.v}\` henüz bir değer almadı`); return v; };
+      }
+      // yazılan hücrenin kendi değeri / aynı adımda yazılan başlık (renk koşulu: color red when value > 100 · when KDVli > 100)
+      if (!sc.locals && n.col == null && env.virt && env.virt.has(k)) { const g = env.virt.get(k); return fr => g(fr); }
+      if (sc.dep) sc.dep.row = true;   // def içinde sütun okuması: sonuç satıra bağlı
       let c = n.col != null ? n.col : resolveIn(wb, env.T, n.v);
       if (c < 0 && env.alias && !sc.locals && env.alias.has(k)) c = env.alias.get(k);   // value / değer: kaynak sütun
       if (c < 0 && !sc.locals) { const a = absAddr(n.v); if (a) { sc.abs = true; return () => readCell(wb, si, a.r, a.c); } }   // K1: sabit hücre
@@ -795,13 +816,42 @@ function compileExpr(env, n, sc) {
         if (as.length > d.params.length) fail(`\`${d.name}\` en çok ${d.params.length} değer alır`);
         if (!as.length) { const miss = d.params.filter((p, i) => callee.paramCols[i] == null); if (miss.length) fail(`\`${d.name}()\` değersiz çağrıldı ama \`${miss[0]}\` sütunu bulunamadı` + hint(miss[0], headerNames(env.T))); }
         for (const c of callee.cols) sc.cols.add(c); callee.paramCols.forEach(c => { if (c != null) sc.cols.add(c); });
+        if (sc.dep) { if (callee.rowDep !== false) sc.dep.row = true; if (callee.hasAgg) sc.dep.agg = true; }
         return fr => callee.run(as.length ? as.map(f => f(fr)) : null, fr.r, (fr.depth || 0) + 1);
+      }
+      const ak = sc.locals && n.args.length === 1 && n.args[0].k !== 'list' ? AGG1[fold(n.name)] : null;
+      const agc = ak ? aggArgCols(env, n.args[0], sc) : null;
+      if (agc) {
+        // sütun özeti (def içinde): değişken bütün satırlar boyunca hesaplanır (adımın süzdüğü satırlar: env.aggRows), sonuç bir kez hesaplanır
+        const bf = BUILTINS[fold(n.name)].fn, d0 = sc.dep;
+        let rowF; sc.dep = d0 ? { row: false, agg: false } : null; try { rowF = C(n.args[0]); } finally { sc.dep = d0; }
+        if (d0) d0.agg = true;
+        const colF = compileExpr(env, n.args[0], { locals: null, cols: sc.cols, where: sc.where });
+        const label = `${n.name}(${agc.label})`;
+        return fr => {
+          // parametreye değer açıkça verildiyse (Fn(Adet * 2)) sütun yok: satır bazlı
+          if (fr && fr.ex && agc.params.some(i => i < fr.ex)) return bf([chkArg(rowF(fr))]);
+          const rows = env.aggRows || env.T.rows;
+          const cache = env.aggCache || (env.aggCache = new Map());
+          let e = cache.get(n);
+          if (!e || e.rows !== rows) {
+            const ops0 = env.ops; e = { rows };
+            try {
+              const vals = []; for (const r of rows) { env.ops = 0; const v = colF({ r, depth: (fr && fr.depth || 0) + 1 }); if (v instanceof RtErr) throw v; vals.push(v); }
+              e.v = bf([vals]);
+              if (ak !== 'count' && !numsOf([vals]).length) (env.aggNotes || (env.aggNotes = new Set())).add(`${label}: ${rows.length ? 'sütunda sayı yok' : 'satır yok'}, sonuç 0`);
+            } catch (er) { if (er instanceof RtErr) e.err = er; else throw er; }
+            env.ops = ops0; cache.set(n, e);
+          }
+          if (e.err) throw e.err;
+          return e.v;
+        };
       }
       const b = BUILTINS[fold(n.name)];
       if (!b) {
         const fx = env.D.failed && env.D.failed[norm(n.name)];
         if (fx) fail(`\`${n.name}\` fonksiyonunda hata var (satır ${fx.line}): ${fx.msg}`);
-        const ex = X.lookupFn(n.name) ? ` (Excel fonksiyonu; burada \`round abs min max sum avg product len str int float year month day today date datestr\` ve matematik \`sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau()\` kullanılabilir)` : '';
+        const ex = X.lookupFn(n.name) ? ` (Excel fonksiyonu; burada \`round abs min max sum avg average count median product len str int float year month day today date datestr\` ve matematik \`sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau()\` kullanılabilir)` : '';
         fail(`\`${n.name}\` adında fonksiyon yok` + (ex || hint(n.name, Object.keys(env.D.defs).concat(Object.keys(BUILTINS)))));
       }
       if (n.args.length < b.a[0] || n.args.length > b.a[1]) fail(`\`${n.name}\` ${b.a[0] === b.a[1] ? b.a[0] : b.a[0] + '–' + b.a[1]} değer alır`);
@@ -812,6 +862,45 @@ function compileExpr(env, n, sc) {
   fail('Bilinmeyen ifade');
 }
 const chkArg = v => { if (v instanceof RtErr) throw v; return v; };
+// aggArgCols'un formül çevirisindeki karşılığı (sc.vars: parametre / yerel kalıpları, sc.locals: atanan yereller)
+function aggArgColsT(env, ast, sc) {
+  let ok = true, cols = 0;
+  const walk = n => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (n.k === 'name') {
+      const k = norm(n.v);
+      if (sc.locals && sc.locals.has(k)) ok = false;
+      else if (sc.vars && sc.vars.has(k)) { const t = sc.vars.get(k); if (t.p.length === 1 && typeof t.p[0] === 'object' && !t.p[0].abs) cols++; else ok = false; }
+      else if (n.col != null || resolveIn(env.wb, env.T, n.v) >= 0) cols++;
+      else ok = false;
+      return;
+    }
+    for (const q of ['a', 'b', 'c', 'obj']) if (n[q]) walk(n[q]);
+    for (const q of ['items', 'args']) if (Array.isArray(n[q])) n[q].forEach(walk);
+  };
+  walk(ast);
+  return ok && cols > 0;
+}
+// özet işlevinin değişkeni yalnız sütunlardan mı (sütun adı / harfi ya da sütundan dolan parametre; yerel değişken yok)? → { params, label } | null
+function aggArgCols(env, ast, sc) {
+  const params = []; let ok = true, cols = 0;
+  const walk = n => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (n.k === 'name') {
+      const k = norm(n.v);
+      if (sc.pidx && sc.pidx.has(k)) { const i = sc.pidx.get(k); if (sc.pcol[i] == null || (sc.ldep && sc.ldep.has(k))) { ok = false; return; } params.push(i); cols++; }
+      else if (sc.locals && sc.locals.has(k)) ok = false;
+      else if (n.col != null || resolveIn(env.wb, env.T, n.v) >= 0) cols++;
+      else ok = false;
+      return;
+    }
+    for (const q of ['a', 'b', 'c', 'obj']) if (n[q]) walk(n[q]);
+    for (const q of ['items', 'args']) if (Array.isArray(n[q])) n[q].forEach(walk);
+  };
+  walk(ast);
+  if (!ok || !cols) return null;
+  return { params, label: ast.k === 'name' ? ast.v : '…' };
+}
 // Komut koşulu (if) / argüman: adlar sütun, çağrılar def
 function compileRowExpr(env, ast, where) {
   const sc = { locals: null, cols: new Set(), where };
@@ -867,9 +956,22 @@ function trExpr(env, n, sc) {
         const callee = compileDef(env, d);
         if (n.args.length > d.params.length) U();
         const pt = d.params.map((p, i) => i < n.args.length ? tr(n.args[i]) : (callee.paramCols[i] != null ? refT(env, callee.paramCols[i]) : U()));
-        return trBody(env, d, pt, new Set([...sc.stack, k]));
+        if (!n.args.length) return trBody(env, d, pt, new Set([...sc.stack, k]));
+        env.trNoAgg = (env.trNoAgg || 0) + 1;   // değer verilen parametre sütun değil: içerdeki özet satır bazlı
+        try { return trBody(env, d, pt, new Set([...sc.stack, k])); } finally { env.trNoAgg--; }
       }
       const b = fold(n.name), A = n.args;
+      const ak = sc.locals && A.length === 1 && A[0].k !== 'list' ? AGG1[b] : null;
+      if (ak && !env.trNoAgg && aggArgColsT(env, A[0], sc)) {
+        // sütun özeti: =AVERAGE($F$2:$F$4) (adımın satırları bitişikse; değilse çevrilmez → değer yazılır)
+        if (TR_ARR) U();
+        const rows = env.aggRows || env.T.rows; if (!rows.length || rows[rows.length - 1] - rows[0] + 1 !== rows.length) U();
+        const r1 = rows[0], r2 = rows[rows.length - 1], a = tr(A[0]);
+        const toRng = t => TT(t.p.map(q => typeof q === 'string' ? q : q.abs ? q : { c: q.c, r: r1, r2, abs: true }), t.ty, t.atom);
+        if (a.p.length === 1 && typeof a.p[0] === 'object' && !a.p[0].abs) return fnT(AGG1_FX[ak], [toRng(a)], 'num');
+        if (ak === 'sum') return fnT('SUMPRODUCT', [toRng(a)], 'num');
+        U();
+      }
       const listArgs = () => A.length === 1 && A[0].k === 'list' ? A[0].items : A;
       switch (b) {
         case 'round': return fnT('ROUND', [tr(A[0]), A[1] ? tr(A[1]) : litT('0', 'num')], 'num');
@@ -985,12 +1087,15 @@ function translateFn(env, comp, argAsts) {
     const rowSc = { vars: new Map(), stack: new Set([norm(d.name)]) };
     if (argAsts && argAsts.length) { if (argAsts.length > d.params.length) return null; pt = d.params.map((p, i) => i < argAsts.length ? trExpr(env, argAsts[i], rowSc) : (comp.paramCols[i] != null ? refT(env, comp.paramCols[i]) : U())); }
     else pt = d.params.map((p, i) => comp.paramCols[i] != null ? refT(env, comp.paramCols[i]) : U());
-    const t = trBody(env, d, pt, new Set([norm(d.name)]));
+    const ex = !!(argAsts && argAsts.length); if (ex) env.trNoAgg = (env.trNoAgg || 0) + 1;
+    let t; try { t = trBody(env, d, pt, new Set([norm(d.name)])); } finally { if (ex) env.trNoAgg--; }
     if (render(t, 0).length > 8000) return null;
     return t;
   } catch (e) { if (e instanceof Untr) return null; throw e; }
 }
-function render(t, r) { let s = ''; const rn = r + 1; for (const x of t.p) s += typeof x === 'string' ? x : x.abs ? '$' + X.colName(x.c) + '$' + (x.r + 1) : X.colName(x.c) + rn; return s; }
+// sabit hücre ($K$1) ya da sabit aralık ($F$2:$F$4: def içindeki sütun özeti)
+function absTok(x, pre) { const L = X.colName(x.c); return pre + '$' + L + '$' + (x.r + 1) + (x.r2 != null ? ':$' + L + '$' + (x.r2 + 1) : ''); }
+function render(t, r) { let s = ''; const rn = r + 1; for (const x of t.p) s += typeof x === 'string' ? x : x.abs ? absTok(x, '') : X.colName(x.c) + rn; return s; }
 
 // ================= Komut satırı ayrıştırıcı =================
 // Anahtar kelimeler (fold edilmiş biçim → asıl ad). Türkçe karşılıklar yalnız blok başında anahtar kelime sayılır.
@@ -1350,6 +1455,10 @@ function segment(tk, src, errs) {
     return i === j0 ? null : { condS: tk[j0].s, condE: tk[i - 1].e, condToks: tk.slice(j0, i) };
   };
   const ifCount = tk.filter(x => kwOf(x) === 'if' && !x.implied).length;
+  // renk zinciri: color red if > 100 else if > 50 yellow else green (else / elif / otherwise / yoksa)
+  const ELSE_W = new Set(['else', 'elif', 'otherwise', 'yoksa', 'degilse']);
+  const isElse = q => !!q && q.t === 'id' && ELSE_W.has(fold(q.v));
+  const hasElse = tk.some(isElse);
   while (i < tk.length) {
     const t = tk[i];
     if (t.t === 'call' && !isBuiltinCall(t)) { blocks.push({ kw: 'fn', tok: t, s: t.s, e: t.e }); i++; continue; }
@@ -1499,10 +1608,20 @@ function segment(tk, src, errs) {
         }
         // renk koşulu: when / olunca … her zaman; hemen ardındaki if … yalnız adımda ikinci bir if varsa (tek if = süzgeç, eskisi gibi)
         const z = tk[i];
-        if (isWhen(z) || (z && kwOf(z) === 'if' && ifCount >= 2)) {
+        if (isWhen(z) || (z && kwOf(z) === 'if' && (ifCount >= 2 || (hasElse && tk.slice(i + 1).some(isElse))))) {
           i++; const c = condAt();
           if (!c) err(`\`${z.v}\` için koşul gerekli (ör. color red Pahalı ${z.v} Fiyat > 3000)`, z);
           else b.cond = Object.assign({ word: z.v, ws: z.s, we: z.e }, c);
+          // else dalları: her dal öncekilere uymayan hücrelerde (else if KOŞUL RENK · else RENK · else color RENK)
+          while (b.cond && isElse(tk[i])) {
+            const e = tk[i]; i++; let c2 = null, ifw = null;
+            if (fold(e.v) === 'elif' || (tk[i] && kwOf(tk[i]) === 'if')) { if (fold(e.v) !== 'elif') { ifw = tk[i]; i++; } c2 = condAt(); if (!c2) { err(`\`${e.v} if\` için koşul gerekli (ör. else if > 50 yellow)`, e); break; } }
+            if (tk[i] && kwOf(tk[i]) === 'color') i++;
+            const q = tk[i];
+            const qh = q && q.t === 'hex' ? (q.v.length === 4 ? '#' + q.v[1] + q.v[1] + q.v[2] + q.v[2] + q.v[3] + q.v[3] : q.v).toLowerCase() : q && q.t === 'id' && Object.prototype.hasOwnProperty.call(COLORS, fold(q.v)) ? COLORS[fold(q.v)] : undefined;
+            if (qh === undefined) { err(`\`${e.v}\` sonrasında renk gerekli (ör. else green · else if > 50 yellow)`, q || e); break; }
+            i++; (b.elses = b.elses || []).push({ word: e.v, ws: e.s, we: e.e, ifw, cond: c2, value: q.v, hex: qh, vs: q.s });
+          }
         }
         break;
       }
@@ -1615,6 +1734,19 @@ function parseStepCore(src, off, index, errors) {
           try { cl.cond = { src: cs, ast: parseExpr(cs, true), word: b.cond.word }; } catch (e) { if (e instanceof SynErr) push('Renk koşulu: ' + e.msg, b.cond.condS + e.pos, b.cond.condE); else throw e; }
         }
         (st.colorRules = st.colorRules || []).push(cl);
+        if (b.elses && cl.cond) {
+          // else zinciri → koşullu renkler: not (önceki) and (bu dal)
+          const prev = [cl.cond.src];
+          for (const x of b.elses) {
+            span(x.ws, x.we, 'kw'); if (x.ifw) span(x.ifw.s, x.ifw.e, 'kw'); span(x.vs, x.vs + String(x.value).length, 'color');
+            let own = null;
+            if (x.cond) { (x.cond.condToks || []).forEach(q => { if (q.t === 'str') span(q.s, q.e, 'str'); else if (q.t === 'num') span(q.s, q.e, 'num'); else if (q.t === 'id' || q.t === 'bq') span(q.s, q.e, LOGIC.has(q.v) ? 'op' : 'col'); else if (q.t === 'op') span(q.s, q.e, 'op'); }); own = src.slice(x.cond.condS, x.cond.condE); }
+            const es = prev.map(c => 'not (' + c + ')').concat(own ? ['(' + own + ')'] : []).join(' and ');
+            let ast = null; try { ast = parseExpr(es, true); } catch (e) { if (e instanceof SynErr) { push('Renk koşulu: ' + e.msg, x.ws, x.we); continue; } throw e; }
+            st.colorRules.push({ value: x.value, hex: x.hex, mode: null, cols: null, cond: { src: es, ast, word: x.word }, blk: cl.blk, b: { s: x.ws, e: x.we } });
+            if (own) prev.push(own);
+          }
+        }
       } break;
       case 'del': st.del = true; if (['clear', 'temizle', 'bosalt'].includes(fold(b.word))) st.clearOnly = true; break;
       case 'move': st.move = true;
@@ -1638,7 +1770,10 @@ function parseStepCore(src, off, index, errors) {
     if (targeted && fancy) {
       st.colorRules = R.map(c => { const o = { value: c.value, hex: c.hex, cols: c.cols ? c.cols.map(x => x.v) : null, cond: c.cond }; (c.cols || []).forEach(x => span(x.s, x.e, 'col')); return o; });
     } else {
-      if (R.length > 1) push('Birden çok `color` yalnız hedefli gönderimde sütun sütun kullanılır (ör. list Ürün, Fiyat to K name Kalem, Pahalı color green Kalem color red Pahalı)', R[1].b.s, R[1].b.e);
+      // boyamada koşullu renk zinciri: color I2:I4 red when > 100 color yellow when > 50 color green (else zincirinin çevirisi); boyama değilse aşağıda hata
+      const multi = R.length > 1 && R.slice(1).every(x => !x.cols) && R.every(x => x.cond);
+      if (R.length > 1 && !multi) push('Birden çok `color` yalnız hedefli gönderimde sütun sütun kullanılır (ör. list Ürün, Fiyat to K name Kalem, Pahalı color green Kalem color red Pahalı)', R[1].b.s, R[1].b.e);
+      if (multi) st.paintMulti = { rules: R.map(x => ({ value: x.value, hex: x.hex, cond: x.cond })), s: R[1].b.s, e: R[1].b.e };
       const c = R[0];
       if (c.cols) {
         if (!c.cond && c.blk) {   // kutu: «color yellow» + kaynak «F2:F4» (eski görünüm)
@@ -1647,7 +1782,7 @@ function parseStepCore(src, off, index, errors) {
         }
         setSrc({ kw: 'list', implied: true, items: c.cols, s: c.cols[0].s, e: c.cols[c.cols.length - 1].e });
       }
-      if (c.cond) st.conds.push({ src: c.cond.src, ast: c.cond.ast });
+      if (c.cond && !multi) st.conds.push({ src: c.cond.src, ast: c.cond.ast });
       st.colorRules = null;
     }
   }
@@ -1664,6 +1799,7 @@ function parseStepCore(src, off, index, errors) {
   // (list sözcüğü yok, kaynak yalnız sütun / hücre, hedef yok) → yalnız o hücreler boyanır, liste açılmaz
   if (st.color && st.src.length && !st.explicitList && !st.copySrc && st.src.every(x => x.kind === 'col' || x.kind === 'ref') &&
     !(st.fns.length || st.to != null || st.new || st.agg.length || st.del || st.move || st.append || st.appendTo || st.names || st.apply || st.link || st.copy || st.duplicate || st.wot || st.only || st.choose || st.pick || st.pickAsk)) st.paint = true;   // choose 1,3 = değer gönderme (etkin hücreye) olarak kalır
+  if (st.paintMulti && !st.paint) { push('Birden çok `color` yalnız hedefli gönderimde sütun sütun kullanılır (ör. list Ürün, Fiyat to K name Kalem, Pahalı color green Kalem color red Pahalı)', st.paintMulti.s, st.paintMulti.e); st.paintMulti = null; }
   // silme: `del K and L` (sütunları kaldırır) · `del F2` · `del F2:F5` (hücreyi boşaltır) · `clear K` (içerik, sütun kalır) · `del K if …` (uyan satırlarda K boşalır)
   if (st.del && !st.color && st.src.length && !st.explicitList && !st.copySrc && st.src.every(x => x.kind === 'col' || x.kind === 'ref') &&
     !(st.fns.length || st.to != null || st.new || st.agg.length || st.move || st.append || st.appendTo || st.names || st.apply || st.link || st.copy || st.duplicate || st.wot || st.only)) st.erase = true;
@@ -1754,16 +1890,21 @@ function isCommandCore(text, ctx) {
   if (P.errors.length || !P.steps.length) return false;
   const multi = P.steps.length > 1;
   if (!multi && !/[\s(]/.test(t)) return false; // tek kelime
-  const colOk = n => /^[A-Z]{1,3}$/.test(n) || (!!T && resolveIn(wb, T, n) >= 0);
+  // önceki adımlarda yazılan başlıklar (… to K name Vergi then color Vergi red if Vergi > 500): sonraki adımda sütun sayılır
+  const intro = new Set();
+  const colOk = n => /^[A-Z]{1,3}$/.test(n) || (!!T && resolveIn(wb, T, n) >= 0) || intro.has(norm(n));
   // anahtar kelimesiz kaynak / örtük koşul için: gerçekten tablonun sütunu olmalı ("Ali to Veli" komut değil)
-  const strictCol = n => { if (n == null) return false; n = String(n); if (ALIASW.includes(norm(n))) return false; if (!T) return /^[A-Z]{1,2}$/.test(n); const c = resolveIn(wb, T, n); return c >= T.c0 && c <= T.c1 && T.cols.length > 0; };
+  const strictCol = n => { if (n == null) return false; n = String(n); if (ALIASW.includes(norm(n))) return false; if (!T) return /^[A-Z]{1,2}$/.test(n); if (intro.has(norm(n))) return true; const c = resolveIn(wb, T, n); return c >= T.c0 && c <= T.c1 && T.cols.length > 0; };
   // ifadedeki hücre / aralık (E2:E15 · K1) adı ayrıca sayılır: sütun olmasa da kaynak geçerlidir
   const exprNames = ast => { const out = []; const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name') out.push(n.range ? { cell: true } : n.v); for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); }; walk(ast); return out; };
   const cellName = n => typeof n === 'object' || (!!absAddr(n) && !(T && T.byKey.has(norm(n))));
   const srcOk = (items, strict) => items.length > 0 && items.every(x => x.kind === 'ref' ? true : x.kind === 'col' ? (strict ? strictCol(x.v) : colOk(x.v)) : !!x.ast && (() => { const ns = exprNames(x.ast), ok1 = n => cellName(n) || (strict ? strictCol(n) : colOk(n)); return ns.length > 0 && (ns.some(ok1) || !strict) && ns.every(n => ok1(n) || ALIASW.includes(norm(n))); })());
   const sheetOk = n => !!wb && wb.sheetIndex(n) >= 0;
   const Tact = T;
+  let prevSt = null;
   for (const st of P.steps) {
+    if (prevSt && (prevSt.to != null || prevSt.appendTo)) { for (const g of prevSt.names || []) intro.add(norm(g.v)); for (const f of prevSt.fns || []) intro.add(norm(f.name)); }
+    prevSt = st;
     if (wb) { const fi = st.from ? wb.sheetIndex(String(st.from.sheet).trim()) : -1; if (st.from && fi < 0) return false; T = fi >= 0 ? table(wb, fi) : Tact; }
     fixTwoTarget(st, wb);
     if (st.values) {
@@ -2008,7 +2149,20 @@ function createColumn(ctx, si, name) {
 }
 function runFn(ctx, env, fi, rows) {
   const wb = ctx.wb, si = ctx.si;
+  env.aggRows = rows;   // def içindeki sütun özeti: adımın satırları
   const comp = compileDef(env, fi.d);
+  if (comp.aggOnly && !fi.args.length) {
+    // yalnız sütun özeti (def Aralik(Tutar): return max(Tutar) - min(Tutar)): tek değer, sütunun ilk satırına (her satıra aynı sayı yazılmaz)
+    const tc = fi.col, r0 = rows[0];
+    if (r0 == null) { ctx.res.messages.push(`${fi.name}: çalışacak satır yok.`); return { changed: [], mode: null }; }
+    env.ops = 0; let v; try { v = normOut(comp.run(null, r0, 0)); } catch (e) { if (e instanceof RtErr) v = e; else throw e; }
+    const old = wb.value(si, r0, tc), c0 = wb.cell(si, r0, tc), tpl = translateFn(env, comp, null);
+    let mode = 'value', f0 = null;
+    if (tpl && typeof v === 'number') { f0 = render(tpl, r0); wb.setCell(si, r0, tc, { f: f0, s: c0 ? c0.s : null }); wb.recalc(); if (same(wb.value(si, r0, tc), v)) mode = 'formula'; else f0 = null; }
+    if (mode === 'value') { wb.setCell(si, r0, tc, { v: v instanceof RtErr ? v.code : v, s: c0 ? c0.s : null }); wb.recalc(); }
+    ctx.res.messages.push(`${fi.name}: sütun özeti tek değer, ${X.addr(r0, tc)} hücresine ${mode === 'formula' ? 'formül yazıldı (=' + X.toDisplay(f0) + ')' : 'değer yazıldı'}` + (v instanceof RtErr ? ` (${v.code}: ${v.msg})` : '') + (env.aggNotes && env.aggNotes.size ? '; ' + [...env.aggNotes].join('; ') : '') + `. Başka yere: ${fi.name}() to K1.`);
+    return { changed: same(old, wb.value(si, r0, tc)) ? [] : [r0], mode, formula: f0, errors: v instanceof RtErr ? 1 : 0 };
+  }
   let argFns = null;
   if (fi.args.length) {
     if (fi.args.length > comp.params.length) fail(`\`${fi.name}\` en çok ${comp.params.length} değer alır`);
@@ -2041,6 +2195,7 @@ function runFn(ctx, env, fi, rows) {
   const changed = rows.filter((r, i) => !same(oldV[i], wb.value(si, r, tc)));
   let msg = mode === 'formula' ? `${fi.name}: ${n} satıra formül yazıldı (=${X.toDisplay(f0)} …)` : `${fi.name}: ${n} satıra değer yazıldı` + (tpl ? ' (formül sonucu her satırda aynı çıkmadığı için)' : ' (Excel formülüne çevrilemediği için)');
   if (errs) msg += `; ${errs} satırda hata (${firstErr.e.code}: ${firstErr.e.msg}, satır ${firstErr.r + 1})`;
+  if (env.aggNotes && env.aggNotes.size) msg += '; ' + [...env.aggNotes].join('; ');
   ctx.res.messages.push(msg + '.');
   return { changed, mode, formula: f0, errors: errs };
 }
@@ -2123,13 +2278,68 @@ function doColor(ctx, si, st, fis, rows, cc) {
     cols = fis.length ? fis.map(f => f.col) : [...new Set(cc.flatMap(c => [...c.cols]))];
     if (!cols.length) fail('`color … cell`: hangi sütun? Bir fonksiyon (D() color red) ya da if koşulu verin');
   } else cols = table(wb, si).cols.map(c => c.index);
+  if (st.colorRules && st.colorRules.some(c => c.cond || c.cols)) {
+    // to Sayfa / new ile renk zinciri: koşul satır satır; value = fonksiyonun yazdığı değer (fonksiyonsuzda ilk kaynak sütun), fonksiyon adı = onun sütunu
+    const T = table(wb, si), env = makeEnv(wb, si, ctx.D, T), parts = [];
+    env.alias = fis.length ? new Map(ALIASW.filter(k => !T.byKey.has(k)).map(k => [k, fis[0].col])) : valueAlias(wb, T, st, st.src).map;
+    for (const rl of st.colorRules) {
+      const cs = rl.cols ? rl.cols.map(v => mustCol(wb, T, v, '`color ' + rl.value + '`')) : cols;
+      const f = rl.cond ? compileRowExpr(env, rl.cond.ast, '`' + rl.cond.word + '`').f : null; let n = 0;
+      for (const r of rows) { if (f) { env.ops = 0; let ok; try { ok = truthy(f({ r, depth: 0 })); } catch (e) { if (e instanceof RtErr) ok = false; else throw e; } if (!ok) continue; } for (const c of cs) wb.setStyle(si, r, c, { bg: rl.hex }); n++; }
+      parts.push(`${rl.value}${rl.cond ? ' (' + rl.cond.word + ' ' + rl.cond.src + ')' : ''}: ${n} satır`);
+    }
+    ctx.res.messages.push(`${onSheet(ctx, si)}Renk: ${parts.join('; ')}.`); return;
+  }
   for (const r of rows) for (const c of cols) wb.setStyle(si, r, c, { bg: st.color.hex });
   ctx.res.messages.push(rows.length ? `${onSheet(ctx, si)}${rows.length} satır ${st.color.hex ? 'boyandı (' + st.color.value + ')' : 'rengi kaldırıldı'}${mode === 'cell' ? ' — yalnız ' + cols.map(c => X.colName(c)).join(', ') + ' hücreleri' : ''}.` : 'Boyanacak satır yok.');
 }
 // yalnız yazılan sütun / hücre boyanır: F (sütunun veri hücreleri) · F2 · F2:F5 · B2:D4 · B:D · Tarih
 // koşul / rows / zincir varsa: sütunda yalnız uyan satırlar, adreste yalnız uyan satırdaki hücreler
+// koşulda value / öznesiz karşılaştırma ya da renk zinciri (… red when > 100 color green): koşul HÜCRE HÜCRE, value = boyanacak hücrenin kendi değeri
+// (color them red if > 100 · color I2:I4 red when > 100 color green when not (> 100)); tablonun dışındaki hücreler de (önceki adımın yazdığı I2, K6:K8) olur
+const astHasValue = ast => { let hit = false; walkExpr(ast, n => { if (n.k === 'name' && ALIASW.includes(norm(n.v))) hit = true; }); return hit; };
+async function paintCells(ctx, si, st, T, rec) {
+  const wb = ctx.wb;
+  let rows;
+  if (st.rows) rows = applyRows(T, st.rows);
+  else if (!st.all && ctx.chain) rows = ctx.chain.filter(r => T.rowSet.has(r));
+  else rows = T.rows.slice();
+  if (st.choose) { const ch = await doChoose(ctx, st, si, T, rows); rows = ch.rows; rec.term = ch.term; }
+  const colsOf = st.src.filter(x => x.kind === 'col').map(x => resolveIn(wb, T, x.v)).filter(c => c >= 0);
+  rows = await postFilters(ctx, st, si, T, rows, colsOf);
+  const rowSet = new Set(rows), top = T.cols.length ? (T.hr >= 0 ? T.hr : T.start) : Infinity, inTab = r => r >= top && r <= T.last;
+  const seen = new Set(), cands = [], parts = [];
+  const add = (r, c) => { const k = r + ',' + c; if (seen.has(k)) return; seen.add(k); cands.push([r, c]); };
+  for (const x of st.src) {
+    const n0 = cands.length;
+    if (x.kind === 'ref' && !(x.ref.r1 === x.ref.r2 && x.ref.c1 === x.ref.c2 && T.byKey.has(norm(x.v)))) {
+      const f = x.ref;
+      if (f.r1 == null) { for (let c = f.c1; c <= f.c2; c++) for (const r of rows) add(r, c); }
+      else for (let r = f.r1; r <= f.r2; r++) { if (inTab(r) && !rowSet.has(r)) continue; for (let c = f.c1; c <= f.c2; c++) add(r, c); }
+      if (cands.length - n0 > 200000) fail(`\`${x.v}\` çok büyük bir aralık; daha küçük bir aralık yazın`);
+    } else { const c = mustCol(wb, T, x.v, '`color`'); for (const r of rows) add(r, c); }
+    parts.push(x.v);
+  }
+  const env = makeEnv(wb, si, ctx.D, T); env.alias = valueAlias(wb, T, st, st.src.filter(x => x.kind === 'col')).map;
+  const own = fr => readCell(wb, si, fr.r, fr.c); env.virt = new Map(ALIASW.filter(k => !T.byKey.has(k)).map(k => [k, own]));
+  const conds = st.conds.map(c => compileRowExpr(env, c.ast, '`if`').f);
+  const R = st.paintMulti ? st.paintMulti.rules.map(rl => ({ rl, f: rl.cond ? compileRowExpr(env, rl.cond.ast, '`' + rl.cond.word + '`').f : null, n: 0 }))
+    : [{ rl: { value: st.color.value, hex: st.color.hex }, f: null, n: 0 }];
+  const test = (fs, r, c) => { env.ops = 0; try { for (const f of fs) if (!truthy(f({ r, c, depth: 0 }))) return false; return true; } catch (e) { if (e instanceof RtErr) return false; throw e; } };
+  const cells = [], done = new Set();
+  for (const [r, c] of cands) {
+    if (!test(conds, r, c)) continue;
+    for (const q of R) { if (q.f && !test([q.f], r, c)) continue; wb.setStyle(si, r, c, { bg: q.rl.hex }); q.n++; const k = r + ',' + c; if (!done.has(k)) { done.add(k); cells.push([r, c]); } }
+  }
+  const rws = [...new Set(cells.map(x => x[0]))].sort((a, b) => a - b);
+  rec.kind = 'color'; rec.rows = rws.map(r => r + 1); rec.count = cells.length; rec.cells = cells;
+  ctx.chain = rws.filter(r => T.rowSet.has(r));
+  const say = q => `${q.n} hücre ${q.rl.hex ? 'boyandı (' + q.rl.value + ')' : 'rengi kaldırıldı'}`;
+  ctx.res.messages.push(cells.length ? `${onSheet(ctx, si)}${parts.join(', ')}: ${R.length > 1 ? 'boyandı → ' + R.filter(q => q.n).map(q => (q.rl.hex ? q.rl.value : 'renksiz') + ' ' + q.n).join(', ') + ' hücre' : say(R[0])}.` : 'Boyanacak hücre yok (koşula uyan hücre yok).');
+}
 async function doPaint(ctx, si, st, T, rec) {
   const wb = ctx.wb;
+  if (st.paintMulti || st.conds.some(c => c.ast && astHasValue(c.ast))) return paintCells(ctx, si, st, T, rec);
   const scoped = !!(st.rows || st.conds.length || st.choose || st.unique || st.sort || st.top || st.pick || st.pickAsk || (!st.all && ctx.chain));
   let rows;
   if (st.rows) rows = applyRows(T, st.rows);
@@ -2285,7 +2495,7 @@ async function doAggStep(ctx, st, rec, T) {
   const wb = ctx.wb, si = ctx.si, res = ctx.res, A0 = st.agg[0];
   const W0 = '`' + A0.word + '`';
   if (st.src.length) fail(`${W0} özeti ile kaynak (${st.src.map(x => x.v).join(', ')}) aynı adımda olmaz; özetlenecek sütunu ${A0.word} sonrasına yazın (${A0.word} ${st.src[0].v}) ya da ayrı adım yazın (list … then ${A0.word} …)`);
-  const bad = [st.append && '`append ' + st.append + '`', st.del && '`del`', st.move && '`move`', st.apply && '`apply`', st.sameRow && '`same row`', (st.wot || st.only) && '`wot` / `only`', st.colorRules && st.colorRules.some(c => c.cond) && 'koşullu renk (when)', (st.copy || st.duplicate) && '`copy all`'].filter(Boolean);
+  const bad = [st.append && '`append ' + st.append + '`', st.del && '`del`', st.move && '`move`', st.apply && '`apply`', st.sameRow && '`same row`', (st.wot || st.only) && '`wot` / `only`', (st.copy || st.duplicate) && '`copy all`'].filter(Boolean);
   if (bad.length) fail(`${W0} özeti ${bad.join(', ')} ile birlikte kullanılmaz`);
   const tg = resolveTarget(ctx, st);
   if (tg && tg.kind === 'sheet') { const k = wb.sheetIndex(tg.name); if (k === si) fail('`to`: hedef sayfa etkin sayfanın kendisi olamaz; hücre yazın (ör. to K1)'); }
@@ -2341,7 +2551,7 @@ async function doAggStep(ctx, st, rec, T) {
     if (exprF) {
       // ifade: yalnız süzgeçsiz toplam SUMPRODUCT olur; diğerleri değer
       let tpl = null; try { tpl = trExpr(env, exprAst, { vars: new Map(), stack: new Set(), row: true }); } catch (e) { if (!(e instanceof Untr)) throw e; }
-      if (kind === 'sum' && full && tpl && contiguous) { fx = p => 'SUMPRODUCT(' + tpl.p.map(q => typeof q === 'string' ? q : q.abs ? p + '$' + X.colName(q.c) + '$' + (q.r + 1) : p + X.colName(q.c) + R1 + ':' + X.colName(q.c) + R2).join('') + ')'; how = 'ifade'; }
+      if (kind === 'sum' && full && tpl && contiguous) { fx = p => 'SUMPRODUCT(' + tpl.p.map(q => typeof q === 'string' ? q : q.abs ? absTok(q, p) : p + X.colName(q.c) + R1 + ':' + X.colName(q.c) + R2).join('') + ')'; how = 'ifade'; }
       else how = 'değer';
     } else if (full) { fx = p => `${FN}(${rng(p, c1, c2)})`; how = 'aralık'; }
     else if (st.conds.length && !scopeW.length && !(chained && !isRef) && contiguous && c1 === c2) {
@@ -2678,9 +2888,9 @@ function orderFns(fis, deps) {
 const RE_ADDR = /^\$?([A-Z]{1,3}|[a-z])\$?([1-9]\d{0,6})$/;
 function parseAddrRef(s) { const m = RE_ADDR.exec(String(s || '').trim()); if (!m) return null; const c = X.colIndex(m[1].toUpperCase()), r = +m[2] - 1; if (c >= KC || r >= 1048576) return null; return { r, c }; }
 function quoteSheet(n) { return /^[A-Za-z_À-￿][A-Za-z0-9_À-￿]*$/.test(n) && !/^[A-Za-z]{1,3}\d+$/.test(n) ? n : "'" + String(n).replace(/'/g, "''") + "'"; }
-function renderAt(t, r, prefix) { let s = ''; const rn = r + 1; for (const x of t.p) s += typeof x === 'string' ? x : x.abs ? (prefix || '') + '$' + X.colName(x.c) + '$' + (x.r + 1) : (prefix || '') + X.colName(x.c) + rn; return s; }
+function renderAt(t, r, prefix) { let s = ''; const rn = r + 1; for (const x of t.p) s += typeof x === 'string' ? x : x.abs ? absTok(x, prefix || '') : (prefix || '') + X.colName(x.c) + rn; return s; }
 // koşullu biçim formülü: sütun sabit ($E2), satır göreli (kuralın ilk satırı); colMap: kaynak sütun → hedef sütun
-function renderCF(t, r1, prefix, colMap) { let s = ''; for (const x of t.p) { if (typeof x === 'string') { s += x; continue; } if (x.abs) { s += (prefix || '') + '$' + X.colName(x.c) + '$' + (x.r + 1); continue; } const c = colMap ? colMap(x.c) : x.c; s += (prefix || '') + '$' + X.colName(c) + (r1 + 1); } return s; }
+function renderCF(t, r1, prefix, colMap) { let s = ''; for (const x of t.p) { if (typeof x === 'string') { s += x; continue; } if (x.abs) { s += absTok(x, prefix || ''); continue; } const c = colMap ? colMap(x.c) : x.c; s += (prefix || '') + '$' + X.colName(c) + (r1 + 1); } return s; }
 // Türkçe ayrılma eki: K5'ten · E16'dan · A20'den
 function ablative(addr) {
   const m = /(\d+)$/.exec(addr); if (!m) return addr + "'den"; const n = +m[1];
@@ -2888,7 +3098,7 @@ async function pipeWrite(ctx, st, tg, rows, T, fnSpecs, rec) {
   if (sp) { srcItems = sp.src; names = sp.names.map(g => g.v); }
   const alias = valueAlias(wb, T, st, srcItems);
   if (usesAlias(st) && alias.how && alias.how !== 'ilk kaynak sütun' && !T.byKey.has('value') && !T.byKey.has('deger')) res.messages.push(`value = ${colLabel(T, alias.c)} (${alias.how}).`);
-  const env = makeEnv(wb, si, ctx.D); env.alias = alias.map;
+  const env = makeEnv(wb, si, ctx.D, T.si === si ? T : null); env.alias = alias.map; env.aggRows = rows;   // def içindeki sütun özeti: adımın süzdüğü satırlar
   const outs = [];
   const colOut = (c, label) => ({ kind: 'col', c, header: label || colLabel(T, c) });
   if (!srcItems.length && !fnSpecs.length) for (const c of pickCols(wb, T, st, null)) outs.push(colOut(c));
@@ -2936,7 +3146,10 @@ async function pipeWrite(ctx, st, tg, rows, T, fnSpecs, rec) {
     tplCache.set(o, t); return t;
   };
   const ownNf = o => { if (o.kind !== 'fn' && o.kind !== 'apply') return null; const c = resolveIn(wb, T, o.comp.name); return c >= 0 && T.rows.length ? nfOf(T.rows[0], c) : null; };
-  const data = rows.map(r => outs.map(o => {
+  // fonksiyonların hepsi yalnız sütun özeti (def Oran(Tutar): return round(sum(Tutar) / count(Tutar), 2)) → tek değer: hedefe tek hücre (başlık + altında değer)
+  const single = outs.length > 0 && outs.every(o => o.kind === 'fn' && !o.argFns && o.comp.aggOnly);
+  const wrows = single ? [rows[0]] : rows;
+  const data = wrows.map(r => outs.map(o => {
     env.ops = 0; let v, cs = [];
     try {
       if (o.kind === 'col') { v = outVal(wb.value(si, r, o.c)); cs = [o.c]; }
@@ -2950,27 +3163,42 @@ async function pipeWrite(ctx, st, tg, rows, T, fnSpecs, rec) {
     else if (typeof v === 'number') { const nf = ownNf(o) || firstNf(r, cs); if (nf) s.nf = nf; }
     return { v, s, r };
   }));
-  return placeOut(ctx, st, tg, rows, T, outs, data, names, tplOf, rec);
+  if (single) {
+    // canlı formül: =ROUND(SUM($F$2:$F$4)/COUNTA($F$2:$F$4),2) (satırlar bitişikse); yazıldıktan sonra JS sonucuyla denetlenir, tutmazsa değer
+    if (!st.link) data[0].forEach((x, j) => { const t = tplOf(outs[j]); if (t && typeof x.v === 'number') { x.want = x.v; x.fx = ti => renderAt(t, 0, ti === si ? '' : quoteSheet(sname) + '!'); } });
+    if (!names && tg && tg.kind === 'cell') names = outs.map(o => o.header);
+  }
+  if (env.aggNotes && env.aggNotes.size) res.messages.push([...env.aggNotes].join('; ') + '.');
+  return placeOut(ctx, st, tg, wrows, T, outs, data, names, tplOf, rec);
 }
 // 3) hedef konumu + yazma (boru hattı ve değer listesi ortak): outs = çıktı sütunları, data[i][j] = { v, s }
 // renk cümlelerini yazılan hücrelere uygular: kural = { value, hex, cols (hedef sütun adları / harfleri) | null, cond (kaynak satırda) | null }
 // trs[i] / srcRows[i]: i. yazılan satırın hedef ve kaynak satırı; tcs: yazılan sütunlar; colOf(ad) → tcs içindeki sıra ya da -1
-function paintRules(ctx, st, T, ti, trs, srcRows, tcs, colOf, label) {
+// koşulda: value / değer (ya da öznesiz: when > 100) = o satırda YAZILAN değer (birden çok sütunda ilk yazılan); namesOf(j) = j. yazılan sütunun adları
+// (name ile verilen başlık, hedef başlığı, fonksiyon adı, hedef sütun harfi) → o satırda yazılan değer; öteki adlar kaynak tablonun sütunu (kaynak satırda)
+function paintRules(ctx, st, T, ti, trs, srcRows, tcs, colOf, label, namesOf) {
   const wb = ctx.wb, rules = st.colorRules;
   if (!rules) { for (const r of trs) for (const c of tcs) wb.setStyle(ti, r, c, { bg: st.color.hex }); return ` Yazılan hücreler boyandı (${st.color.value}).`; }
   let env = null; const parts = [];
+  const mkEnv = () => {
+    const e = makeEnv(wb, ctx.si, ctx.D, T); e.alias = valueAlias(wb, T, st, st.src).map;
+    const own = fr => readCell(wb, ti, trs[fr.i], tcs[0]);   // value: satırda ilk yazılan sütunun değeri (tek sütunda yazılan sonuç; list Ürün, Fiyat … → Ürün)
+    e.virt = new Map(ALIASW.filter(k => !T.byKey.has(k)).map(k => [k, own]));
+    if (namesOf) tcs.forEach((c, j) => { for (const nm of namesOf(j) || []) { const k = norm(nm); if (k && !e.virt.has(k)) e.virt.set(k, fr => readCell(wb, ti, trs[fr.i], tcs[j])); } });
+    return e;
+  };
   for (const rl of rules) {
     let js = tcs.map((c, j) => j);
     if (rl.cols) js = rl.cols.map(v => { const j = colOf(v); if (j < 0) fail(`\`color ${rl.value} ${v}\`: «${v}» yazılan sütunlardan biri değil (yazılanlar: ${tcs.map((c, j) => label(j)).join(', ')}); name ile verdiğiniz başlığı ya da hedef sütun harfini yazın`); return j; });
     let f = null;
     if (rl.cond) {
-      if (!env) { env = makeEnv(wb, ctx.si, ctx.D, T); env.alias = valueAlias(wb, T, st, st.src).map; }
+      if (!env) env = mkEnv();
       f = compileRowExpr(env, rl.cond.ast, '`' + rl.cond.word + '`').f;
     }
     let n = 0;
-    for (let i = 0; i < trs.length; i++) {
-      if (f) { env.ops = 0; let ok; try { ok = truthy(f({ r: srcRows[i], depth: 0 })); } catch (e) { if (e instanceof RtErr) ok = false; else throw e; } if (!ok) continue; }
-      for (const j of js) { wb.setStyle(ti, trs[i], tcs[j], { bg: rl.hex }); n++; }
+    for (let i = 0; i < trs.length; i++) for (const j of js) {
+      if (f) { env.ops = 0; let ok; try { ok = truthy(f({ r: srcRows[i], depth: 0, i, j })); } catch (e) { if (e instanceof RtErr) ok = false; else throw e; } if (!ok) continue; }
+      wb.setStyle(ti, trs[i], tcs[j], { bg: rl.hex }); n++;
     }
     parts.push(`${rl.cols ? js.map(label).join(', ') : 'yazılan hücreler'} → ${rl.value}${rl.cond ? ` (${rl.cond.word} ${rl.cond.src}: ${n} hücre)` : ''}`);
   }
@@ -3023,11 +3251,12 @@ async function placeOut(ctx, st, tg, rows, T, outs, data, names, tplOf, rec) {
     const hst = outs.map(o => (o.kind === 'col' && T.hr >= 0 && copyStyle(wb.cell(si, T.hr, o.c))) || (T.hr >= 0 && T.cols.length ? copyStyle(wb.cell(si, T.hr, T.cols[0].index)) : null) || { b: true });
     const ap = appendData(ctx, ti, headers, cellsOut, hst);
     if (created) { outs.forEach((o, j) => { if (o.kind === 'col') { const w = wb.sheets[si].colW[o.c]; if (w) wb.sheets[ti].colW[j] = w; } }); if (kind === 'new') wb.sheets[ti].freezeR = 1; }
-    let cmsg = '';
-    if (st.color) { const Tn = table(wb, ti); cmsg = paintRules(ctx, st, T, ti, ap.rows, rows, ap.cols, v => { const c = Tn.byKey.has(norm(v)) ? Tn.byKey.get(norm(v)) : /^[A-Z]{1,3}$/.test(v) ? X.colIndex(v) : -1; return ap.cols.indexOf(c); }, j => X.colName(ap.cols[j]) + (colLabel(Tn, ap.cols[j]) !== X.colName(ap.cols[j]) ? ' «' + colLabel(Tn, ap.cols[j]) + '»' : '')); }
     wb.recalc();
     const fxs = []; data.forEach((row, i) => row.forEach((x, j) => { if (x.fx && ap.rows[i] != null && ap.cols[j] != null) fxs.push({ r: ap.rows[i], c: ap.cols[j], x }); }));
     const fxNotes = fxs.length ? fixFormulas(wb, ti, fxs) : [];
+    let cmsg = '';
+    // renk koşulu yazılan değere bakar: önce hesap
+    if (st.color) { const Tn = table(wb, ti); cmsg = paintRules(ctx, st, T, ti, ap.rows, rows, ap.cols, v => { const c = Tn.byKey.has(norm(v)) ? Tn.byKey.get(norm(v)) : /^[A-Z]{1,3}$/.test(v) ? X.colIndex(v) : -1; return ap.cols.indexOf(c); }, j => X.colName(ap.cols[j]) + (colLabel(Tn, ap.cols[j]) !== X.colName(ap.cols[j]) ? ' «' + colLabel(Tn, ap.cols[j]) + '»' : ''), j => [colLabel(Tn, ap.cols[j])]); }
     const tn = wb.sheets[ti].name;
     if (fxNotes.length) res.messages.push(fxNotes.join('; ') + '.');
     if (kind === 'new') { res.newSheet = tn; ctx.activate = tn; res.messages.push(`Yeni sayfa «${tn}» açıldı: ${rows.length} satır, ${W} sütun.`); }
@@ -3114,7 +3343,8 @@ async function placeOut(ctx, st, tg, rows, T, outs, data, names, tplOf, rec) {
       let j = tcs.findIndex((c, k) => hd(k) && norm(hd(k)) === norm(v)); if (j >= 0) return j;
       if (/^[A-Za-z]{1,3}$/.test(v)) { j = tcs.indexOf(X.colIndex(v.toUpperCase())); if (j >= 0) return j; }
       return outs.findIndex(o => o.kind === 'col' && norm(colLabel(T, o.c)) === norm(v));   // kaynak sütunun adı (Fiyat → yazıldığı sütun)
-    }, j => X.colName(tcs[j]) + (hd(j) ? ' «' + hd(j) + '»' : ''));
+    }, j => X.colName(tcs[j]) + (hd(j) ? ' «' + hd(j) + '»' : ''),
+    j => [hd(j), outs[j] && outs[j].comp ? outs[j].comp.name : null, ti === si ? X.colName(tcs[j]) : null].filter(Boolean));
   }
   // 5) ileti
   const a1 = X.addr(trs[0], tcs[0]), a2 = X.addr(trs[trs.length - 1], tcs[tcs.length - 1]);
@@ -3145,6 +3375,27 @@ async function placeOut(ctx, st, tg, rows, T, outs, data, names, tplOf, rec) {
 }
 
 // ================= Komut yürütme =================
+// def'in gövdesi tek bir sütun özeti mi (return avg(Tutar) · return sum(F))? → { kind, word, col } | null
+function simpleAggDef(ctx, d, T) {
+  if (!d || d.body.length !== 1) return null;
+  const s = d.body[0]; if (s.k !== 'ret' || !s.e || s.e.k !== 'call' || s.e.args.length !== 1 || findDef(ctx.D, s.e.name)) return null;
+  const kind = AGG1[fold(s.e.name)]; if (!kind || !AGG[kind]) return null;
+  const a = s.e.args[0]; if (a.k !== 'name' || a.range) return null;
+  const c = resolveIn(ctx.wb, T, a.v); if (c < 0) return null;
+  const h = colLabel(T, c);
+  return { kind, word: s.e.name, col: h !== X.colName(c) && /^[\p{L}_][\p{L}\p{N}_]*$/u.test(h) ? h : X.colName(c) };
+}
+// önceki adımlarda yazılan (tablonun bitişiğinde olmayan) sütunların başlıkları ad olarak eklenir; tablonun kendi adları önce gelir
+function withHeads(ctx, T, si) {
+  const wb = ctx.wb, m = ctx.heads && ctx.heads.get(wb.sheets[si].name);
+  let add = null; const put = (k, c) => { if (k && !T.byKey.has(k) && !(add && add.some(x => x[0] === k))) (add = add || []).push([k, c]); };
+  if (m) for (const [k, c] of m) if (!T.cols.length || c < T.c0 || c > T.c1) put(k, c);
+  // tablonun başlık satırında, boş sütunla ayrılmış başlıklar (önceki komutla I'ya yazılan «KDVli»): yalnız adla çözmek için
+  if (T.cols.length && T.hr >= 0) { const W = Math.min(wb.dims(si).cols, T.c1 + 200); for (let c = T.c1 + 2; c < W; c++) { const v = wb.value(si, T.hr, c); if (typeof v === 'string' && v.trim()) put(norm(v), c); } }
+  if (!add) return T;
+  const extra = new Map(); for (const [, c] of add) { const v = wb.value(si, T.hr >= 0 ? T.hr : 0, c); if (typeof v === 'string' && v.trim()) extra.set(c, v); }
+  return Object.assign({}, T, { byKey: new Map([...T.byKey, ...add]), extra });
+}
 async function execStepCore(ctx, st) {
   const wb = ctx.wb, si = ctx.si, res = ctx.res;
   const rec = { kind: 'filter', rows: [], count: 0, sheet: wb.sheets[si].name };
@@ -3167,7 +3418,7 @@ async function execStepCore(ctx, st) {
   if ((st.del || (st.move && !posMove)) && !st.conds.length && !st.rows && !st.choose && !picked) fail(`\`${st.del ? 'del' : 'move'}\`: koşul ya da satır aralığı gerekli (ör. ${st.del ? 'del if Adet == 0' : 'move to Arsiv if Durum == "Bitti"'}); tüm tabloyu silmemek için çalıştırılmadı`);
   let src = si;
   if (st.append) { src = findSheet(wb, st.append, '`append`'); if (src === si) fail('`append`: kaynak sayfa etkin sayfanın kendisi olamaz'); }
-  let T = table(wb, src);
+  let T = withHeads(ctx, table(wb, src), src);
   // hücre kaynağı: get F2:F5 · F2:F5 * 2 · K1 * 2 (satırlar aralıktan); tablo başlığı «Q1» gibi adlandırılmışsa sütun sayılır
   if (!st.paint && !st.erase && st.src.some(x => x.kind === 'ref')) st = Object.assign({}, st, { src: st.src.flatMap(x => {
     if (x.kind !== 'ref') return [x];
@@ -3179,6 +3430,14 @@ async function execStepCore(ctx, st) {
   const cellSrc = !st.paint && !st.erase && st.src.length > 0 && (st.src.some((x, k) => x.kind === 'ref' || (infos[k] && infos[k].ranges.length)) || st.src.every((x, k) => infos[k] && infos[k].abs.length && !infos[k].cols.length));
   if (!T.cols.length && !cellSrc) fail(`«${wb.sheets[src].name}» sayfası boş`);
   if (st.paint) { await doPaint(ctx, si, st, T, rec); res.steps.push(rec); return; }
+  // def yalnız bir sütun özetiyse (def Ortalama(Tutar): return avg(Tutar)) → özet adımı: avg Tutar ile aynı yer / formül (koşulla AVERAGEIFS), başlık = fonksiyon adı
+  if (st.fns.length === 1 && !st.fns[0].args.length && !st.src.length && !st.apply && !st.del && !st.move && !st.append && !st.link && !st.sameRow && !st.copySrc && !st.explicitList) {
+    const d = lookupDef(ctx, st.fns[0].name), sa = d && simpleAggDef(ctx, d, T);
+    if (sa) {
+      if (st.agg.length) fail(`\`${d.name}\` zaten sütunun tek özet değerini verir (${sa.word}(${sa.col})); üstüne \`${st.agg[0].word}\` gerekmez. Yerini yazın: ${d.name}() to K1`);
+      return doAggStep(ctx, Object.assign({}, st, { fns: [], agg: [{ kind: sa.kind, word: sa.word, cols: [sa.col], items: [{ kind: 'col', v: sa.col }] }], names: st.names || [{ v: d.name }] }), rec, T);
+    }
+  }
   if (st.agg.length && !st.fns.length) return doAggStep(ctx, st, rec, T);
   if (st.agg.length && (st.to != null || st.new || st.appendTo || st.agg.some(a => a.items.some(x => x.kind !== 'col')))) fail(`\`${st.agg[0].word}\` ile Fonksiyon() birlikte yazıldığında özet fonksiyonun sütununa yazılır; hedef / sütun için ayrı adım yazın (${st.fns[0].name}() then ${st.agg[0].word} ${st.fns[0].name} to K1)`);
   const fnSpecs = st.fns.map(f => ({ f, d: lookupDef(ctx, f.name) }));
@@ -3207,7 +3466,7 @@ async function execStepCore(ctx, st) {
     else rows = T.rows.slice();
     if (rows.empty) { res.messages.push(`${onSheet(ctx, si)}${st.src.map(x => x.v).join(', ')} boş; hiçbir şey yazılmadı.`); rec.kind = 'write'; rec.count = 0; rec.cells = []; ctx.chain = []; res.steps.push(rec); return; }
     if (st.choose) { const ch = await doChoose(ctx, st, si, T, rows); rows = ch.rows; rec.term = ch.term; }
-    const condEnv = makeEnv(wb, si, ctx.D); condEnv.alias = al.map;
+    const condEnv = makeEnv(wb, si, ctx.D, src === si ? T : null); condEnv.alias = al.map;
     rows = filterRows(condEnv, st.conds.map(c => compileRowExpr(condEnv, c.ast, '`if`')), rows);
     const srcCols = (sp ? sp.src : st.src).flatMap(x => x.kind === 'col' ? [resolveIn(wb, T, x.v)] : x.kind === 'ref' ? Array.from({ length: x.ref.c2 - x.ref.c1 + 1 }, (_, k) => x.ref.c1 + k) : []).filter(c => c >= 0);
     rows = await postFilters(ctx, st, si, T, rows, srcCols);
@@ -4120,7 +4379,7 @@ async function doCopyRule(ctx, R) {
 // boyu değişince (satır / sütun eklenip silinince) formül komuttan yeniden kurulur (model.recalc → XCMD.liveSync).
 // Yazmadan önce aynı komut canlı olmadan kitabın kopyasında çalıştırılır; formülün sonucu her hücrede onunla aynı değilse komut reddedilir.
 const LIVES_W = new Set(['lives', 'canlilar']);
-function renderArr(t, pre, r1, r2) { let s = ''; for (const x of t.p) { if (typeof x === 'string') { s += x; continue; } const L = X.colName(x.c); s += x.abs ? pre + '$' + L + '$' + (x.r + 1) : pre + '$' + L + '$' + (r1 + 1) + ':$' + L + '$' + (r2 + 1); } return s; }
+function renderArr(t, pre, r1, r2) { let s = ''; for (const x of t.p) { if (typeof x === 'string') { s += x; continue; } const L = X.colName(x.c); s += x.abs ? absTok(x, pre) : pre + '$' + L + '$' + (r1 + 1) + ':$' + L + '$' + (r2 + 1); } return s; }
 function trArr(env, ast) { TR_ARR = true; try { return trExpr(env, ast, { vars: new Map(), stack: new Set(), row: true }); } catch (e) { if (e instanceof Untr) return null; throw e; } finally { TR_ARR = false; } }
 function trFnArr(env, comp, argAsts) { TR_ARR = true; try { return translateFn(env, comp, argAsts); } finally { TR_ARR = false; } }
 // komut adımı → { f (saklanan biçim, başında = yok), W, cap, outs:[{header, nf, refOut}], u1, u2 }
@@ -5715,7 +5974,10 @@ function speakElse(t) {
       const w = body.split(/\s+/), last = w[w.length - 1]; if (!first && w.length > 1 && isColor(last)) return { cond: w.slice(0, -1).join(' '), act: last };
       return null;
     }
-    if (first) { const k = s.search(/\sif\s/i); if (k < 0) return null; return { pre: true, cond: s.slice(k).replace(/^\s*if\s+/i, '').trim(), act: s.slice(0, k).trim() }; }
+    if (first) {
+      // koşul son adımdaki son if (Kdvli() if Tutar > 50 to I then color them red if > 100 else green → «> 100»)
+      let k = -1; const ps = splitSteps(s), lp = ps[ps.length - 1], re = /\sif\s/gi; let m2; while ((m2 = re.exec(lp.src))) k = lp.s + m2.index;
+      if (k < 0) k = s.search(/\sif\s/i); if (k < 0) return null; return { pre: true, cond: s.slice(k).replace(/^\s*if\s+/i, '').trim(), act: s.slice(0, k).trim() }; }
     return { cond: null, act: s };
   };
   const B = segs.map((s, i) => cut(s, !i)); if (B.some(b => !b) || !B[0].cond) return null;
@@ -5726,6 +5988,25 @@ function speakElse(t) {
     const a = B[i].act, w = a.split(/\s+/);
     if (w.length === 1 && isColor(w[0])) { const k = a0.split(/\s+/).findIndex(isColor); if (k < 0) return null; const z = a0.split(/\s+/); z[k] = w[0]; B[i].act = z.join(' '); }
     else if (/^to\s+\S+$/i.test(a)) { if (!/\bto\s+\S+/i.test(a0)) return null; B[i].act = a0.replace(/\bto\s+\S+/i, a); }
+  }
+  // dalların işi yalnız rengi farklı aynı boyama (… then color them red if > 100 else green) ya da hedefli yazma (Kdvli() to I color red if > 100 else green):
+  // tek adımda renk zinciri (color them red when (> 100) color green when not (> 100)) → them bir kez çözülür, koşul hücre hücre (value = hücrenin değeri)
+  {
+    const w0 = a0.split(/\s+/), k0 = w0.findIndex(isColor), verb = w => /^(?:color|colour|paint)$/i.test(w);
+    const hasTo = /(^|\s)to\s+\S/i.test(a0), vi = w0.findIndex(verb);
+    const paintLike = !!prefix && vi === 0 && k0 > 0 && w0.length > 2 && !hasTo;
+    const targeted = B[0].pre && hasTo && vi > 0 && k0 === w0.length - 1 && k0 === vi + 1;
+    const cs = (paintLike || targeted) ? B.slice(1).map(b => {
+      const w = b.act.split(/\s+/);
+      if (w.length === 2 && /^(?:color|colour|paint|make)$/i.test(w[0]) && isColor(w[1])) return w[1];
+      if (w.length === w0.length && w.every((x, m) => m === k0 ? isColor(x) : x === w0[m])) return w[k0];
+      return null;
+    }) : null;
+    if (cs && cs.every(Boolean)) {
+      const prev2 = [B[0].cond]; let s = a0 + ' when (' + B[0].cond + ')';
+      B.slice(1).forEach((b, i) => { s += ' color ' + cs[i] + ' when ' + prev2.map(c => 'not (' + c + ')').concat(b.cond ? ['(' + b.cond + ')'] : []).join(' and '); if (b.cond) prev2.push(b.cond); });
+      return prefix + s;
+    }
   }
   const out = [], prev = [];
   B.forEach((b, i) => {
@@ -5840,7 +6121,7 @@ async function runCore(wb, line, opts) {
   if (!P.steps.length) return bad('Komut boş');
   const si = opts.si != null ? opts.si : wb.active;
   if (!wb.sheets[si]) return bad('Sayfa bulunamadı');
-  const ctx = { wb, si, D, opts, res, chain: null, activate: null, stepNo: 0, nSteps: P.steps.length, line: cleanText(line) };
+  const ctx = { wb, si, D, opts, res, chain: null, activate: null, stepNo: 0, nSteps: P.steps.length, line: cleanText(line), heads: new Map() };
   if (wb.tx) return bad('Başka bir düzenleme sürüyor; biraz sonra yeniden deneyin');
   wb.begin();
   try {
@@ -5851,6 +6132,11 @@ async function runCore(wb, line, opts) {
       const own = res.steps.slice(n0).reverse().find(s => Array.isArray(s.cells) && s.cells.length && Array.isArray(s.cells[0]));
       ctx.last = own ? { sheet: own.target || own.sheet, cells: own.cells } : null;
       if (own && own.kind === 'write' && own.cells.length > 1) ctx.block = { sheet: own.target || own.sheet, cells: own.cells, header: own.header != null ? own.header : null };
+      // yazılan sütunların başlıkları: tablonun bitişiğinde olmasa da sonraki adımlarda adıyla çözülür (Kdvli() to I name KDVli then color KDVli red if KDVli > 100)
+      if (own && own.header != null && (own.kind === 'write' || own.kind === 'agg')) {
+        const sh = own.target || own.sheet, ti = wb.sheetIndex(sh);
+        if (ti >= 0) { const m = ctx.heads.get(sh) || new Map(); for (const c of new Set(own.cells.map(q => q[1]))) { const v = wb.value(ti, own.header - 1, c); if (typeof v === 'string' && v.trim()) m.set(norm(v), c); } ctx.heads.set(sh, m); }
+      }
     }
     if (ctx.activate != null) { const ai = wb.sheetIndex(ctx.activate); if (ai >= 0) { wb.snapList(); wb.active = ai; } res.activate = ctx.activate; }
     finishTx(wb);
@@ -5927,7 +6213,8 @@ function normRanges(ranges) { return (ranges || []).map(g => ({ r1: Math.min(g.r
 function selCols(ranges) { const out = []; for (const g of ranges) for (let c = g.c1; c <= g.c2; c++) if (!out.includes(c)) out.push(c); return out; }
 // tys: sütun türleri; sayısal olmayan (karışık/boş) sütunda metni yok sayan yerleşikler kullanılır
 function defExpr(kind, ps, tys) {
-  const allNum = tys.every(t => t === 'num' || t === 'date'), L = ps.join(', ');
+  // tek parametrede liste içinde (sum([Adet])): def içinde tek değişkenli özet bütün sütunu özetler, öneri satır bazlı kalmalı
+  const allNum = tys.every(t => t === 'num' || t === 'date'), L = ps.length === 1 ? `[${ps[0]}]` : ps.join(', ');
   switch (kind) {
     case 'sum': return allNum ? ps.join(' + ') : `sum(${L})`;
     case 'avg': return allNum ? (ps.length > 1 ? `(${ps.join(' + ')}) / ${ps.length}` : ps[0]) : `avg(${L})`;
@@ -6053,6 +6340,30 @@ function buildCards() {
   K('d-uygun', FD, 'def UygunMu(Durum, Adet)', 'DOĞRU/YANLIŞ döndüren fonksiyon; komutlarda `if UygunMu()` diye süzgeç olarak kullanılır.', 'def UygunMu(Durum, Adet): return Durum == "Aktif" and Adet > 10', 'def');
   K('d-tarih', FD, 'Tarih karşılaştırma', 'Tarih biçimli sütun, tırnaklı tarih metniyle karşılaştırılabilir ("2026-11-28" ya da "28.11.2026").', 'def Bugunku(Tarih): return "Evet" if Tarih == "2026-11-28" else ""', 'def');
   K('d-cagri', FD, 'Fonksiyon içinden fonksiyon', 'Bir def başka bir def\'i çağırabilir; değersiz çağrıda aynı satırın sütunları kullanılır.', 'def Genel(Tutar): return Tutar + KDV()', 'def');
+  // def içinde kullanılabilen işlevler (BUILTINS / METHODS ile aynı liste)
+  K('d-fn-sayi', FD, 'İşlevler · sayı', 'round abs min max sum avg (average) product count median int float. Tek sütunla yazılan avg / sum / min / max / count / median / product bütün sütunu özetler; birden çok değerle satır bazlıdır (max(Adet, 0)).', 'def Yuvarla(Fiyat): return round(Fiyat * 1.18, 2)', 'def');
+  K('d-fn-metin', FD, 'İşlevler · metin', 'len str upper lower title strip · yöntem olarak: .upper() .lower() .strip() .lstrip() .rstrip() .title() .replace("a", "b") .startswith("x") .endswith("x"). Metin + sayı için str() kullanın.', 'def Etiket(Ürün, Adet): return upper(Ürün) + " x" + str(Adet)', 'def');
+  K('d-fn-tarih', FD, 'İşlevler · tarih', 'year month day today date datestr: year(Tarih) yıl, month ay, day gün; today() bugün; date(2026, 11, 28) tarih yapar; datestr(Tarih) "28.11.2026" metni verir.', 'def AyNo(Tarih): return month(Tarih)', 'def');
+  K('d-fn-mat', FD, 'İşlevler · matematik', 'sqrt pow floor ceil trunc fabs exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist · sabitler pi() e() tau(). Python gibi math. ile de yazılır (math.sqrt).', 'def Kok(Adet): return round(sqrt(Adet), 2)', 'def');
+  // sütun özeti fonksiyonu
+  K('d-ozet', FD, 'Sütun özeti: avg(Tutar)', 'Özet işlevi TEK sütunla yazılırsa bütün sütunu özetler (birden çok değerle satır bazlıdır). Sonuç tek değerdir: hedefsiz çalışınca sütunun altına özet satırı, to ile tek hücre (başlık + altında değer).', 'def Ortalama(Tutar): return avg(Tutar)', 'def');
+  K('d-ozet-diger', FD, 'Sütun özeti: sum · min · max · count', 'sum toplam, min en küçük, max en büyük, count dolu hücre sayısı, median ortanca verir. Birlikte de yazılır: max(Tutar) - min(Tutar) tek değerdir.', 'def Aralik(Tutar): return max(Tutar) - min(Tutar)', 'def');
+  K('d-ozet-karisik', FD, 'Satır − sütun özeti', 'Satırın değeri ile sütun özeti birlikte: her satıra yazılır, özet kısmı sabit aralıktır (=F2-AVERAGE($F$2:$F$15)).', 'def Sapma(Tutar): return Tutar - avg(Tutar)', 'def');
+  // fonksiyonu çalıştırma ve sonucu gönderme
+  const FC = 'Fonksiyonu çalıştır';
+  K('fc-to', FC, 'Fonk() to K', 'Sonucu tablonun dışındaki sütuna yazar; başlık = fonksiyon adı. Satırlar hizalıysa Excel formülü yazılır.', 'Tutar() to K');
+  K('fc-cell', FC, 'Fonk() to K5', 'Sonucu o hücreden aşağı yazar.', 'KDV() to K5');
+  K('fc-name', FC, 'Fonk() to K name …', 'name ile başlık; birden çok sözcük olabilir (içinde Ortalama, Max, Yeni gibi sözcük geçse de).', 'Tutar() to K name Yeni Tutar Max');
+  K('fc-color', FC, 'Fonk() to K color green', 'Yazılan hücreleri boyar.', 'Tutar() to K color green');
+  K('fc-if', FC, 'Fonk() if … to K', 'if = süzgeç: yalnız uyan satırların sonucu yazılır (uymayan gelmez, alt alta sıkışık).', 'Tutar() if Adet > 50 to K');
+  K('fc-when', FC, 'Fonk() to K color red when …', 'when = renk koşulu: bütün satırlar yazılır, yalnız koşula uyanlar boyanır (kaynak tablo sütunuyla).', 'Tutar() to K color red when Adet > 50');
+  K('fc-value', FC, 'Sonuca göre boya: when value > …', 'value (ya da öznesiz when > 500) = o satırda YAZILAN sonuç; aynı adımda name ile verilen başlık ya da fonksiyon adı da sonuç demektir (when KDV > 500).', 'KDV() to K name KDV tutarı color red when value > 500');
+  K('fc-else', FC, 'then color them red if … else green', 'them = önceki adımın yazdığı hücreler; öznesiz koşul hücrenin kendi değeri. else başka renk verir.', 'KDV() to K then color them red if > 500 else green');
+  K('fc-elif', FC, '… else if … else …', 'Zincir: her dal öncekilere uymayan hücrelerde (kırmızı > 1000, sarı > 200, kalan yeşil).', 'KDV() to K then color them red if > 1000 else if > 200 yellow else green');
+  K('fc-heads', FC, 'Yazılan başlıkla sonraki adım', 'Önceki adımda yazılan sütun (tablonun bitişiğinde olmasa da) sonraki adımda başlığıyla bulunur.', 'KDV() to K name Vergi then color Vergi red if Vergi > 500');
+  K('fc-avg-them', FC, 'then avg them to M1', 'Yazılan sonuçların özeti başka hücreye; name başlık, color boyar.', 'Tutar() to K then avg them to M1 name Ortalama tutar color yellow');
+  K('fc-agg', FC, 'Fonk() avg', 'Fonksiyonu kendi sütununa yazar, altına özet satırı ekler (sum · avg · count · min · max).', 'Tutar() avg');
+  K('fc-ozet', FC, 'Özet fonksiyonu → hücre', 'def Ortalama(Tutar): return avg(Tutar) tek değer verir: başlık + altında =AVERAGE(…); if ile koşullu ortalama (AVERAGEIFS).', 'Ortalama() to K name Tutar Ortalama color green');
   const AK = 'Aktarma';
   K('c-new', AK, 'new D()', 'Fonksiyonu çalıştırır; yalnız değeri DEĞİŞEN satırları otomatik açılan yeni sayfaya aktarır (değerler + renkler).', 'new Tutar()');
   K('c-new-all', AK, 'new … all', 'Değişsin değişmesin tüm satırları yeni sayfaya aktarır.', 'new Tutar() all');
@@ -6176,7 +6487,7 @@ function buildCards() {
   W('max', SO, 'max', '', 'Sütunun altına en büyük değeri veren formülü yazar.', 'max Fiyat');
   W('def', SF, 'def', '', 'Fonksiyon tanımlar: adı = hedef sütun, parametreler = girdi sütunları. Fonksiyonlar sekmesinde yazılır.', 'def Tutar(Adet, Fiyat): return Adet * Fiyat', { kind: 'def' });
   W('call', SF, 'Fonksiyon()', '', 'Tanımlı fonksiyonu çalıştırır; her satıra uygulanır ve kendi sütununa yazar.', 'Tutar()', { ex2: 'Tutar() rows 5:15 if Adet > 10' });
-  W('builtins', SF, 'Hazır işlevler', '', 'def ve satır içi hesapta: round abs min max sum avg product len str int float year month day today date datestr · matematik (math. ile de yazılır): sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau() · metin: .upper() .lower() .strip() .title() .replace("a","b") .startswith("x")', 'list round(Fiyat * 1.2, 2) to K');
+  W('builtins', SF, 'Hazır işlevler', '', 'def ve satır içi hesapta: round abs min max sum avg (average) count median product len str int float year month day today date datestr · sütun özeti: def içinde tek sütunla yazılan avg / sum / min / max / count / median / product bütün sütunu özetler (def Ortalama(Tutar): return avg(Tutar) → Ortalama() to I: tek değer; Tutar - avg(Tutar) → satır başına fark); birden çok değişkenle satır bazlı (max(Adet, 0)) · matematik (math. ile de yazılır): sqrt pow floor ceil trunc exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau() · metin: .upper() .lower() .strip() .title() .replace("a","b") .startswith("x")', 'list round(Fiyat * 1.2, 2) to K');
   W('formula', SM, '= formül', '', 'Klasik Excel formülü; hücreye yazılır. Türkçe ya da İngilizce: =TOPLA(D2:D15) = =SUM(D2:D15).', '=TOPLA(D2:D15)', { kind: 'formula', en: '=SUM(D2:D15)' });
   W('formula-to', SM, '= … to Sütun', '', 'Formülü tek seferde sütunun bütün satırlarına yazar; satır numarası kendiliğinden kayar. rows ile yalnız bazı satırlar.', '=D2*E2 to Net', { kind: 'word', ex2: '=D2*E2 to Net rows 5:15 · =F2+G2 to Yeni_Ad' });
   W('formula-rows', SM, '= … to Sütun rows', '', 'Formülü sütunun yalnız yazdığınız satırlarına yazar (rows 5:15 · rows 2, 7 · rows first 10).', '=D2*E2 to Net rows 5:15', { kind: 'word' });
@@ -6284,6 +6595,9 @@ function sample() {
     '',
     '# Harfli örnek: H (Net) sütununa D × E × 0,9 (%10 indirimli tutar) yazar',
     'def H(D, E): return D * E * 0.9',
+    '',
+    '# Sütun özeti: tek sütunla avg / sum / min / max / count → bütün sütun (Ortalama() to K1: tek değer)',
+    'def Ortalama(Tutar): return avg(Tutar)',
     ''
   ].join('\n');
   wb.active = 0; wb.recalc(); wb.undoS = []; wb.redoS = []; wb.dirty = false;
