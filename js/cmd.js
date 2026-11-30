@@ -1023,6 +1023,13 @@ const NAMEW = new Set(['name', 'ad', 'adi', 'baslik', 'isim']);
 const ALIASW = ['value', 'deger'];
 // renk koşulu sözcükleri: `color red Pahalı when Fiyat > 3000` (her zaman renk koşulu; `if` yalnız adımda ikinci if ise)
 const WHEN_W = new Set(['when', 'olunca']);
+const TARGET_IN = new Set(['in', 'on', 'at', 'inside', 'within', 'icinde']);   // to D in Sayfa2 · to D on sheet Sayfa2
+// iki parçalı hedefte (to Sayfa2 to Ürün) hangisinin sayfa olduğu yazımdan anlaşılmadıysa: var olan sayfa adı sayfadır
+function fixTwoTarget(st, wb) {
+  if (!st || !st.toTwo || st.toRef == null || !wb) return st;
+  if (wb.sheetIndex(String(st.to).trim()) < 0 && wb.sheetIndex(String(st.toRef).trim()) >= 0) { const x = st.to; st.to = st.toRef; st.toRef = x; st.toQuoted = false; }
+  st.toTwo = false; return st;
+}
 const TO_MODES = { column: 'col', col: 'col', sutun: 'col', kolon: 'col', sheet: 'sheet', sayfa: 'sheet', cell: 'cell', hucre: 'cell' };
 const SORT_DIR = { asc: false, ascending: false, artan: false, desc: true, descending: true, azalan: true };
 const CMP_OPS = ['>', '<', '>=', '<=', '==', '!=', '=', '<>'];
@@ -1198,6 +1205,38 @@ function segment(tk, src, errs) {
     if (k > 0 && k < v.length - 1) return { v: v.slice(0, k), s, e, ref: v.slice(k + 1) };
     return { v, s, e };
   };
+  // iki parçalı hedef (sayfa + sütun / hücre), `Sayfa2!D` ile aynı:
+  //   to Sayfa2 to D · to D to Sayfa2 · to Sayfa2 D · to Sayfa2 column D · to sheet Sayfa2 cell D5 · to D in Sayfa2 · to D on sheet Sayfa2
+  const twoPartTarget = b => {
+    const A = b.name, t = tk[i]; if (!t || t.t !== 'id') return;
+    const f = fold(t.v), i0 = i, e0 = errs.length;
+    const nameTok = y => !!y && (y.t === 'str' || y.t === 'bq' || (y.t === 'id' && !(kwOf(y) && isCanon(y))));
+    const looks = n => !n.quoted && (/^[A-Z]{1,3}$/.test(n.v) || /^[A-Za-z]{1,3}[1-9]\d{0,6}$/.test(n.v) || /^[a-z]$/.test(n.v));
+    let conn = false, bare = false;
+    if (kwOf(t) === 'to') i++;
+    else if (TARGET_IN.has(f) && !kwOf(t)) { i++; conn = true; }
+    else if (TO_MODES[f] && nameTok(tk[i + 1])) { /* to Sayfa2 column D */ }
+    else if (!kwOf(t) && !A.quoted && !b.mode && (/^[A-Z]{1,3}$/.test(t.v) || /^[A-Za-z]{1,3}[1-9]\d{0,6}$/.test(t.v)) && !looks(A)) bare = true;   // to Sayfa2 D
+    else return;
+    let mode2 = null;
+    const m = tk[i], mf = m && m.t === 'id' ? fold(m.v) : '';
+    if (!bare && TO_MODES[mf] && nameTok(tk[i + 1])) { mode2 = TO_MODES[mf]; i++; }
+    if (!nameTok(tk[i])) { i = i0; return; }
+    const B = sheetName(b);
+    if (!B || B.ref != null) { i = i0; errs.length = e0; return; }
+    const refA = b.mode ? b.mode !== 'sheet' : null, refB = mode2 ? mode2 !== 'sheet' : conn ? false : null;
+    let aRef, sure = true;
+    if (refA != null && refB != null && refA === refB) { err(refA ? 'Hedefte iki sütun / hücre yazılmış; biri sayfa olmalı (ör. to Sayfa2 to D)' : 'Hedefte iki sayfa yazılmış; biri sütun ya da hücre olmalı (ör. to Sayfa2 to D)', b.kwTok); return; }
+    if (refA != null) aRef = refA; else if (refB != null) aRef = !refB;
+    else {
+      const la = looks(A), lb = looks(B);
+      if (la && lb) { err(`Hedefte iki sütun / hücre yazılmış: \`${A.v}\` ve \`${B.v}\`. Biri sayfaysa belirtin (ör. to sheet ${A.v} column ${B.v}); iki ayrı hedef için iki adım yazın (… then copy them to ${B.v})`, b.kwTok); return; }
+      aRef = la && !lb; sure = false;
+    }
+    const S = aRef ? B : A, R = aRef ? A : B;
+    b.name = { v: S.v, ref: R.v, s: A.s, e: A.e, x: { s: B.s, e: B.e }, quoted: !!S.quoted, two: !sure };
+    b.mode = null;
+  };
     const rowsItems = (t, word) => {
     const items = []; let expect = true;
     while (i < tk.length) {
@@ -1357,7 +1396,18 @@ function segment(tk, src, errs) {
       case 'to': {
         const x = tk[i], nx = tk[i + 1], f = x && x.t === 'id' ? fold(x.v) : '';
         if (TO_MODES[f] && nx && (nx.t === 'id' || nx.t === 'str' || nx.t === 'bq' || (nx.t === 'num' && TO_MODES[f] !== 'sheet')) && !(nx.t === 'id' && kwOf(nx) && isCanon(nx))) { b.mode = TO_MODES[f]; i++; }
-        b.name = sheetName(b); break;
+        b.name = sheetName(b);
+        if (b.name && b.name.ref == null) twoPartTarget(b);
+        // çok hedef: to I and J · to I, J · to I1 and K1 (kaynak sütunlar sırayla; `to I and B to J` / `to I and B > 5` sayılmaz)
+        if (b.name && !b.name.quoted && !b.mode) {
+          const lk = v => /^[A-Z]{1,3}$/.test(v) || /^[A-Za-z]{1,3}[1-9]\d{0,6}$/.test(v) || /^[a-z]$/.test(v);
+          while (lk(b.name.ref != null ? b.name.ref : b.name.v) && tk[i] && tk[i + 1] && (isAndW(tk[i]) || (tk[i].t === 'op' && tk[i].v === ',')) && tk[i + 1].t === 'id' && !kwOf(tk[i + 1]) && lk(tk[i + 1].v)) {
+            const n2 = tk[i + 2];
+            if (n2 && ((n2.t === 'id' && kwOf(n2) === 'to') || (n2.t === 'op' && n2.v !== ',') || (n2.t === 'id' && IT_W.has(fold(n2.v))))) break;
+            (b.more = b.more || []).push({ v: tk[i + 1].v, s: tk[i + 1].s, e: tk[i + 1].e }); i += 2;
+          }
+        }
+        break;
       }
       case 'append': if (tk[i] && kwOf(tk[i]) === 'to') b.appendTo = true; else b.name = sheetName(b); break;
       case 'sort': {
@@ -1524,7 +1574,7 @@ function parseStepCore(src, off, index, errors) {
         try { st.conds.push({ src: cs, ast: parseExpr(cs, true) }); } catch (e) { if (e instanceof SynErr) push('`if` koşulu: ' + e.msg, b.condS + e.pos, b.condE); else throw e; }
       } break;
       case 'new': once(b, 'new'); st.new = true; break;
-      case 'to': once(b, 'to'); if (b.name) { st.to = b.name.v; st.toQuoted = !!b.name.quoted; st.toRef = b.name.ref || null; st.toMode = b.mode || null; span(b.name.s, b.name.e, 'sheet'); toSpan = st.spans[st.spans.length - 1]; } break;
+      case 'to': once(b, 'to'); if (b.name) { st.to = b.name.v; st.toQuoted = !!b.name.quoted; st.toRef = b.name.ref || null; st.toMode = b.mode || null; st.toTwo = !!b.name.two; span(b.name.s, b.name.e, 'sheet'); toSpan = st.spans[st.spans.length - 1]; if (b.name.x) span(b.name.x.s, b.name.x.e, 'sheet'); if (b.more) { st.toMore = b.more.map(x => x.v); b.more.forEach(x => span(x.s, x.e, 'sheet')); } } break;
       case 'copy': if (b.items) setSrc(b, true); else { st.copy = true; st.copyAll = !!b.all; } break;
       case 'duplicate': st.duplicate = true; break;
       case 'choose':
@@ -1672,7 +1722,7 @@ const SPEAK_START = /^(all|send|put|place|write|paste|transfer|carry|bring|show|
 function isCommand(text, ctx) {
   if (isCommandCore(text, ctx)) return true;
   if (typeof text !== 'string' || !ctx || !ctx.sheets) return false;
-  const t = cleanText(text).trim(); if (!SPEAK_START.test(t) && !/(^|\s)(them|it|those|these)(\s|$)/i.test(t)) return false;
+  const t = cleanText(text).trim(); if (!SPEAK_START.test(t) && !/(^|\s)(them|it|those|these|bars?|scale|çubuk|cubuk|skala)(\s|$)/i.test(t)) return false;
   let alt = null; try { alt = speak(t, ctx); } catch (e) { alt = null; }
   return !!alt && isCommandCore(alt.replace(/(^|\s)__next__(?=\s|$)/g, '$1ZZ1'), ctx);
 }
@@ -1700,6 +1750,7 @@ function isCommandCore(text, ctx) {
   const Tact = T;
   for (const st of P.steps) {
     if (wb) { const fi = st.from ? wb.sheetIndex(String(st.from.sheet).trim()) : -1; if (st.from && fi < 0) return false; T = fi >= 0 ? table(wb, fi) : Tact; }
+    fixTwoTarget(st, wb);
     if (st.values) {
       // değer listesi: hedef gerçek olmalı (sütun harfi / başlık / hücre / var olan sayfa / new); "add some milk to coffee" komut değil
       const V = st.values, lit = x => x.quoted || x.kind === 'num' || x.kind === 'date';
@@ -1889,6 +1940,7 @@ function deleteRows(wb, si, rows) {
     wb.sheets.forEach((_, i) => wb.snapSheet(i));
     const below = r => { let lo = 0, hi = del.length; while (lo < hi) { const m = (lo + hi) >> 1; if (del[m] < r) lo = m + 1; else hi = m; } return lo; };
     const isDel = r => { const i = below(r); return i < del.length && del[i] === r; };
+    const hdrDel = !!sh.filter && isDel(sh.filter.r1);
     const nr = r => r - below(r);
     const firstKept = r => { while (isDel(r)) r++; return r; };
     const lastKept = r => { while (r >= 0 && isDel(r)) r--; return r; };
@@ -1918,7 +1970,8 @@ function deleteRows(wb, si, rows) {
     sh.merges = sh.merges.filter(m => adj(m) && (m.r2 > m.r1 || m.c2 > m.c1));
     sh.cf = sh.cf.filter(x => adj(x.range)); sh.dv = sh.dv.filter(x => adj(x.range)); sh.charts = sh.charts.filter(x => !x.range || adj(x.range));
     sh.images = (sh.images || []).filter(im => !isDel(im.row)).map(im => Object.assign({}, im, { row: nr(im.row) }));
-    if (sh.filter && !adj(sh.filter)) sh.filter = null;
+    // süzgecin başlık satırı silindiyse süzgeç kalkar, gizlediği satırlar görünür (alttaki veri satırı ▾'li başlık olmasın)
+    if (sh.filter && (hdrDel || !adj(sh.filter))) { sh.filter = null; sh.filterR = new Set(); }
     wb.ver++;
   } finally { wb.end(); }
 }
@@ -2093,7 +2146,7 @@ async function doPaint(ctx, si, st, T, rec) {
   ctx.chain = rws.filter(r => T.rowSet.has(r));
   ctx.res.messages.push(cells.length ? `${onSheet(ctx, si)}${parts.join(', ')}: ${cells.length} hücre ${st.color.hex ? 'boyandı (' + st.color.value + ')' : 'rengi kaldırıldı'}.` : 'Boyanacak hücre yok (koşula uyan satır yok).');
 }
-// del K and L → sütunlar kaldırılır (sağdakiler sola kayar) · del F2 / F2:F5 → hücre içeriği boşalır (biçim kalır)
+// del K and L → sütunlar kaldırılır (sağdakiler sola kayar) · del F2 / F2:F5 → hücre içeriği + biçimi gider (normal boş hücre)
 // clear K → K'nin veri hücreleri boşalır, sütun kalır · koşul / rows / zincir varsa sütun kaldırılmaz, yalnız uyan satırlardaki hücreler boşalır
 async function doErase(ctx, si, st, T, rec) {
   const wb = ctx.wb;
@@ -2106,7 +2159,7 @@ async function doErase(ctx, si, st, T, rec) {
   const condEnv = makeEnv(wb, si, ctx.D, T); condEnv.alias = valueAlias(wb, T, st, st.src.filter(x => x.kind === 'col')).map;
   rows = filterRows(condEnv, st.conds.map(c => compileRowExpr(condEnv, c.ast, '`if`')), rows);
   rows = await postFilters(ctx, st, si, T, rows, st.src.filter(x => x.kind === 'col').map(x => resolveIn(wb, T, x.v)).filter(c => c >= 0));
-  const rowSet = new Set(rows), seen = new Set(), cells = [], dropCols = new Set(), parts = [];
+  const rowSet = new Set(rows), seen = new Set(), cells = [], dropCols = new Set(), parts = [], areas = [];
   const add = (r, c) => { const k = r + ',' + c; if (seen.has(k)) return; seen.add(k); cells.push([r, c]); };
   const wholeCol = !scoped && !st.clearOnly;
   for (const x of st.src) {
@@ -2114,12 +2167,15 @@ async function doErase(ctx, si, st, T, rec) {
     if (x.kind === 'ref' && !(x.ref.r1 === x.ref.r2 && x.ref.c1 === x.ref.c2 && T.byKey.has(norm(x.v)))) ({ c1, c2, r1, r2 } = x.ref);
     else c1 = c2 = mustCol(wb, T, x.v, '`del`');
     if (r1 == null) { for (let c = c1; c <= c2; c++) { if (wholeCol) dropCols.add(c); else for (const r of rows) add(r, c); } }
-    else for (let r = r1; r <= r2; r++) { if (scoped && !rowSet.has(r)) continue; for (let c = c1; c <= c2; c++) add(r, c); }
+    else { for (let r = r1; r <= r2; r++) { if (scoped && !rowSet.has(r)) continue; for (let c = c1; c <= c2; c++) add(r, c); } if (!scoped) areas.push({ r1, c1, r2, c2 }); }
     if (cells.length > 200000) fail(`\`${x.v}\` çok büyük bir aralık; daha küçük bir aralık yazın`);
     parts.push(x.v);
   }
-  let n = 0;
-  for (const [r, c] of cells) { if (dropCols.has(c)) continue; const old = wb.cell(si, r, c); if (old && (old.v != null || old.f != null)) { wb.patchCell(si, r, c, { v: null, f: null }); n++; } }
+  // del: içerik + biçim gider, hücre normale döner (renk, kenarlık, kalın); alanın tamamen kapsadığı kural / açılır liste / birleşim ve
+  // başlığı silinen süzgeç de kalkar (wb.clearArea). clear: yalnız içerik, biçim kalır.
+  const fmt = !st.clearOnly; let n = 0;
+  for (const [r, c] of cells) { if (dropCols.has(c)) continue; const old = wb.cell(si, r, c); if (old && (old.v != null || old.f != null || (fmt && old.s))) { wb.patchCell(si, r, c, fmt ? { v: null, f: null, s: null } : { v: null, f: null }); n++; } }
+  if (fmt && areas.length && typeof wb.clearArea === 'function') wb.clearArea(si, areas, { mode: 'all' });
   const drops = [...dropCols].sort((a, b) => b - a);
   const labels = drops.slice().reverse().map(c => { const h = colLabel(T, c), L = X.colName(c); return h && h !== L ? `${L} (${h})` : L; });
   for (const c of drops) wb.shift(si, 'c', c, -1);
@@ -3584,7 +3640,37 @@ function parseRule(src) {
         if (!set) return { err: '`icons ' + (n || '') + ' ' + nm + '` takımı yok; olanlar: ' + ICON_SETS.join(', '), t: rest[0] };
         return { type: 'icons', set };
       }
-      if (ty === 'scale') { const rev = rest.slice(1).some(t => ['reverse', 'ters', 'tersten'].includes(fw(t))); if (rest.length > 1 + (rev ? 1 : 0)) return { err: '`scale` sonrasında yalnız reverse / ters yazılabilir', t: rest[1] }; return { type: 'scale', rev }; }
+      if (ty === 'scale') {
+        // scale · scale reverse · scale blue (beyaz → mavi: sayı büyüdükçe koyulaşır) · scale white blue · scale red yellow green · scale #fff #2563eb
+        let rev = false; const cols = [];
+        for (const t of rest.slice(1)) {
+          const g = fw(t);
+          if (['reverse', 'ters', 'tersten'].includes(g)) { rev = true; continue; }
+          if (['to', 'and', 've', 'color', 'colour', 'renk'].includes(g) || (t.t === 'op' && (t.v === ',' || t.v === '-' || t.v === '>'))) continue;
+          let h = null;
+          if (t.t === 'hex') { h = t.v.toLowerCase(); if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; }
+          else if (t.t === 'id') h = SCALE_COLORS[g] || GCOLORS[g] || COLORS[g] || null;
+          if (!h) return { err: '`scale` sonrasında renk (en çok üç) ya da reverse / ters yazılabilir (ör. scale blue · scale white blue · scale red yellow green)', t };
+          cols.push(h);
+        }
+        if (cols.length > 3) return { err: '`scale` en çok üç renk alır (küçük, orta, büyük)', t: rest[1] };
+        return { type: 'scale', rev, cols };
+      }
+      if (ty === 'bar') {
+        // bar · bar blue · bar #2563eb · bar green solid (düz dolgu; yazılmazsa Excel gibi sağa doğru solar)
+        let color = null, solid = false;
+        for (const t of rest.slice(1)) {
+          const g = fw(t);
+          if (['solid', 'duz', 'flat'].includes(g)) { solid = true; continue; }
+          if (['gradient', 'gecisli', 'color', 'colour', 'renk'].includes(g)) continue;
+          let h = null;
+          if (t.t === 'hex') { h = t.v.toLowerCase(); if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; }
+          else if (t.t === 'id') h = BAR_COLORS[g] || GCOLORS[g] || null;
+          if (!h || color) return { err: '`bar` sonrasında bir renk ve / veya solid (düz) yazılabilir (ör. bar blue · bar green solid · bar #2563eb)', t };
+          color = h;
+        }
+        return { type: 'bar', color, solid };
+      }
       if (rest.length > 1) return { err: '`' + rest[0].v + '` sonrasında fazla öğe', t: rest[1] };
       return { type: ty };
     }
@@ -3705,8 +3791,17 @@ function makeRules(ctx, si, T, plan) {
         if (!f) fail('Bu kural türü başka hücrelere uygulanamaz: ' + p.type);
         ru = { type: 'formula', range: Object.assign({}, g), formula: f };
       }
-      if (p.type === 'scale') { if (p.rev) { ru.c1 = '#63be7b'; ru.c2 = '#ffeb84'; ru.c3 = '#f8696b'; } else { ru.c1 = '#f8696b'; ru.c2 = '#ffeb84'; ru.c3 = '#63be7b'; } delete ru.rev; }
-      if (p.type === 'bar') ru.color = (style && style.bg) || '#4f8ef7';
+      if (p.type === 'scale') {
+        const cs = p.cols && p.cols.length ? (p.cols.length === 1 ? ['#ffffff', null, p.cols[0]] : p.cols.length === 2 ? [p.cols[0], null, p.cols[1]] : p.cols.slice()) : ['#f8696b', '#ffeb84', '#63be7b'];
+        if (p.rev) cs.reverse();
+        ru.c1 = cs[0]; ru.c2 = cs[1]; ru.c3 = cs[2]; delete ru.rev; delete ru.cols;
+      }
+      if (p.type === 'bar') {
+        // `bar color blue`: soluk dolgu rengi yerine aynı adın çubuk rengi (çubuk görünür olsun)
+        const strong = bg => { const k = Object.keys(COLORS).find(n => COLORS[n] === bg); return (k && (BAR_COLORS[k] || GCOLORS[k])) || bg; };
+        ru.color = p.color || (style && style.bg ? strong(style.bg) : '#4f8ef7');
+        if (p.solid) ru.solid = true; else delete ru.solid;
+      }
     } else {
       // ifade: basit karşılaştırma (Sütun op sabit) ve alan o sütunsa yerel kural (gt / eq …), değilse formül; ikisi de JS sonucuyla doğrulanır
       const ast = plan.pred.ast, env = makeEnv(wb, si, ctx.D, T); env.alias = plan.alias || null;
@@ -4614,6 +4709,12 @@ function extractExtras(src) {
 // grafik seri renkleri (canlı tonlar; hücre boyama renkleri soluk olduğu için ayrı)
 const GCOLORS = { red: '#dc2626', kirmizi: '#dc2626', green: '#16a34a', yesil: '#16a34a', blue: '#2563eb', mavi: '#2563eb', yellow: '#eab308', sari: '#eab308', orange: '#ea580c', turuncu: '#ea580c',
   purple: '#7c3aed', mor: '#7c3aed', pink: '#db2777', pembe: '#db2777', gray: '#64748b', grey: '#64748b', gri: '#64748b', black: '#111827', siyah: '#111827', cyan: '#0891b2', turkuaz: '#0891b2' };
+// renk ölçeğinin koyu ucu (üstündeki siyah yazı okunur kalsın diye GCOLORS'tan açık)
+const SCALE_COLORS = { blue: '#5a8ac6', mavi: '#5a8ac6', green: '#63be7b', yesil: '#63be7b', red: '#f8696b', kirmizi: '#f8696b', yellow: '#ffeb84', sari: '#ffeb84', orange: '#f7a35c', turuncu: '#f7a35c',
+  purple: '#9b7fd1', mor: '#9b7fd1', pink: '#ee82b4', pembe: '#ee82b4', gray: '#9aa3ad', grey: '#9aa3ad', gri: '#9aa3ad', cyan: '#4fb6c9', turkuaz: '#4fb6c9', white: '#ffffff', beyaz: '#ffffff' };
+// veri çubuğu renkleri (Excel'in hazır çubuk renkleri)
+const BAR_COLORS = { blue: '#4f8ef7', mavi: '#4f8ef7', green: '#63c384', yesil: '#63c384', red: '#ff555a', kirmizi: '#ff555a', orange: '#ffb628', turuncu: '#ffb628', yellow: '#f2c811', sari: '#f2c811',
+  purple: '#9b59d0', mor: '#9b59d0', pink: '#ee6fa9', pembe: '#ee6fa9', cyan: '#008aef', turkuaz: '#22b8cf', gray: '#8a94a3', grey: '#8a94a3', gri: '#8a94a3' };
 const SET_W = new Set(['set', 'yerlestir', 'koy']);
 function rewriteSet(src) {
   let tk; try { tk = lex(src, true); } catch (e) { return src; }
@@ -5288,15 +5389,66 @@ function nextStep(ctx, st) {
   if (errs.length) fail(errs[0].msg);
   s2.lineText = nt; return s2;
 }
+// çok hedef (to I and J · to I1, K1): bitişikse tek yazım (to I); aralıklıysa her kaynak sütun için ayrı adım
+function multiTarget(st) {
+  const ref = st.toRef != null, names = [ref ? st.toRef : st.to].concat(st.toMore).map(v => String(v).trim()), txt = names.join(', ');
+  const P = names.map(v => { const a = /\d/.test(v) ? parseAddrRef(v.toUpperCase()) : null; return a ? { r: a.r, c: a.c } : { r: null, c: X.colIndex(v.toUpperCase()) }; });
+  if (P.some(p => (p.r == null) !== (P[0].r == null))) fail(`Hedefler karışık (to ${txt}): hepsi sütun (to I and J) ya da hepsi hücre (to I1 and K1) olmalı`);
+  if (new Set(P.map(p => p.r + ':' + p.c)).size !== P.length) fail(`Aynı hedef iki kez yazılmış (to ${txt})`);
+  let src = st.src || [];
+  // choose A and B to I and J (tek adım): iki hedef yazıldıysa kaynak aranan sütunlardır (kaydın tamamı değil)
+  if (!src.length && st.choose && !st.choose.all && (st.choose.cols.length === P.length || st.choose.cols.length === 1)) {
+    src = st.choose.cols.map(v => ({ kind: 'col', v }));
+    st = Object.assign({}, st, { src, list: Object.assign({}, st.list || {}, { cols: src.map(x => x.v) }) });
+  }
+  const n = src.length, m = P.length;
+  const near = P.every((p, k) => !k || (p.c === P[k - 1].c + 1 && p.r === P[k - 1].r));
+  if (near && (n === 0 || n === m)) return [Object.assign({}, st, { toMore: null })];
+  if (n === 0) fail(`\`to ${txt}\`: hedefler yan yana değil; hangi sütun hangisine gidecek? Kaynağı yazın (ör. list A, B to ${txt.replace(/, /g, ' and ')})`);
+  if (n !== m && n !== 1) fail(`${n} kaynak sütun, ${m} hedef yazılmış (to ${txt}); sayılar eşit olmalı (ör. list A, B to I and J)`);
+  return P.map((_, k) => {
+    const s = src[n === 1 ? 0 : k];
+    return Object.assign({}, st, ref ? { toRef: names[k] } : { to: names[k] }, { toMore: null, text: '', src: [s],
+      list: st.list ? Object.assign({}, st.list, { cols: s.kind === 'col' ? [s.v] : [] }) : st.list,
+      names: st.names && st.names.length === m ? [st.names[k]] : st.names });
+  });
+}
 async function execStep(ctx, st) {
   const keep = ctx.chain; ctx.itAddr = false; ctx.afterClear = null;
+  fixTwoTarget(st, ctx.wb);
   st = itStep(ctx, nextStep(ctx, st));
   if (!st) { ctx.chain = []; return; }   // them boş (uyan satır yok): adım atlanır, zincir boş kalır
+  if (st.toMore && st.toMore.length) {
+    const parts = multiTarget(st);
+    if (parts.length === 1) st = parts[0];
+    else {
+      // aralıklı hedefler (to I and L): her kaynak sütun kendi hedefine, aynı satırlarla
+      let ch = ctx.chain; const n0 = ctx.res.steps.length, pc = [];
+      // arama / seçim kutusu (choose) bir kez sorulur: önce satırlar seçilir, sonra her sütun o satırlarla yazılır
+      if (st.choose || st.pickAsk) {
+        const sel = Object.assign({}, st, { toMore: null, to: null, toRef: null, toMode: null, src: [], list: null, color: null, colorRules: null, names: null, sort: null, top: null, unique: null, text: '' });
+        const save = ctx.opts; ctx.opts = Object.assign({}, save, { active: null });
+        try { await execStep(ctx, sel); } finally { ctx.opts = save; }
+        delete ctx.res.list; ctx.res.steps.length = n0;
+        if (Array.isArray(ctx.chain)) { ch = ctx.chain; for (const p of parts) { p.choose = null; p.pickAsk = null; p.conds = []; p.rows = null; } }
+        if (Array.isArray(ch) && !ch.length) { ctx.res.messages.push('Uyan satır yok; yazılmadı.'); return; }
+      }
+      for (const p of parts) { ctx.chain = ch; await execStep(ctx, p); pc.push(...(ctx.prevCols || [])); }
+      ctx.prevCols = [...new Set(pc)]; ctx.prevExpr = null;
+      const recs = ctx.res.steps.slice(n0).filter(s => Array.isArray(s.cells) && s.cells.length && Array.isArray(s.cells[0]));
+      if (recs.length > 1) { const L = recs[recs.length - 1], sh = L.target || L.sheet; L.cells = [].concat(...recs.filter(s => (s.target || s.sheet) === sh).map(s => s.cells)); }
+      return;
+    }
+  }
   const addr = ctx.itAddr, clr = ctx.afterClear; ctx.afterClear = null;
   // sonraki adımın them'i için: bu adımın kaynak sütunları; kaynak yazılmadıysa koşuldaki sütunlar (if A < 1000 move them … → A)
   try {
     const T = table(ctx.wb, ctx.si); let cols = (st.src || []).length && st.src.every(x => x.kind === 'col') ? st.src.map(x => resolveIn(ctx.wb, T, x.v)).filter(c => c >= 0) : [];
+    const chooseFirst = !cols.length && !(st.src || []).length && st.choose && !st.choose.all;
+    if (chooseFirst) for (const n of st.choose.cols) { const c = resolveIn(ctx.wb, T, n); if (c >= 0) cols.push(c); }
     if (!cols.length && !(st.src || []).length) for (const cd of st.conds || []) { const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name') { const c = resolveIn(ctx.wb, T, n.v); if (c >= 0) cols.push(c); } for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); }; walk(cd.ast); }
+    // choose A and B get them to I and J: them = aranan sütunlar (tablonun tamamı değil); choose all → hepsi
+    if (!cols.length && !(st.src || []).length && st.choose && !st.choose.all) for (const n of st.choose.cols) { const c = resolveIn(ctx.wb, T, n); if (c >= 0) cols.push(c); }
     ctx.prevCols = [...new Set(cols)];
   } catch (e) { ctx.prevCols = []; }
   // sonraki adımın them'i için: bu adım yalnız hesap yazdıysa (d*f · (d+c)*f, Adet) ve hedefi yoksa them = o hesap (d*f send them to J)
@@ -5489,6 +5641,14 @@ function speak(line, wb, si) {
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(?:column|col)\s+(\d+)\b/gi, (m, d) => nthCol(+d) || m);
   // üs ve yüzde: d^2 → d**2 · %18 / 18% → (18/100)
   t = t.replace(/\^/g, '**').replace(/%\s*(\d+(?:[.,]\d+)?)/g, (m, n) => '(' + n.replace(',', '.') + '/100)').replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
+  // veri çubuğu / renk ölçeği emir gibi: make bar A color green · bar A green · A bar green solid · make scale A blue → rule A bar green
+  {
+    const VW = '(?:data\\s*bars?|bars?|colou?r\\s+scale|scale|çubuk|cubuk|skala)', TG = '(?!(?:rule|color|colou?r|if|to|then|and|for|on|in|of)\\b)[\\p{L}_][\\p{L}\\p{N}_]*(?::[A-Za-z]{1,3}\\d+)?', ST = '(^|\\bthen\\s+|\\band\\s+|\\bve\\s+)';
+    const kind = w => /scale|skala/i.test(w) ? 'scale' : 'bar';
+    const fix = (pre, tg, w, rest) => (/^(?:and|ve)\s/i.test(pre) ? 'then ' : pre) + 'rule ' + tg + ' ' + kind(w) + (rest && rest.trim() ? ' ' + rest.trim() : '') + (/\s$/.test(rest || '') ? ' ' : '');
+    t = t.replace(new RegExp(ST + '(?:(?:make|do|add|draw|show|put|create|yap)\\s+)?(?:(?:a|the)\\s+)?(' + VW + ')\\s+(?:(?:for|on|in|to|of)\\s+)?(' + TG + ')((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, w, tg, rest) => fix(pre, tg, w, rest));
+    t = t.replace(new RegExp(ST + '(?:make\\s+)?(' + TG + ')\\s+(' + VW + ')(?![\\p{L}\\p{N}_])((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, tg, w, rest) => /^rule$/i.test(tg) ? m : fix(pre, tg, w, rest));
+  }
   for (const [re, to] of SPEAK_RULES) t = t.replace(re, to);
   t = t.replace(/\s+/g, ' ').trim();
   // also: ardından yalnız renk / başlık geliyorsa aynı işin eki (and), başka iş geliyorsa yeni adım (then)
@@ -5542,6 +5702,7 @@ async function run(wb, line, opts) {
   const r2 = await runCore(wb, alt, opts);
   if (r2.ok) { r2.understood = alt; r2.messages.unshift('Şöyle anlaşıldı: ' + alt); return r2; }
   if (r2.needConfirm || r2.cancelled) { r2.understood = alt; return r2; }
+  if (/(^|\bthen\s+)rule\s+\S+\s+(?:bar|scale)\b/i.test(alt)) { r2.understood = alt; r2.error = 'Şöyle anlaşıldı: ' + alt + '\n' + r2.error; return r2; }   // make bar A …: hata çubuk / ölçek kuralınınki olsun
   return r;
 }
 async function runCore(wb, line, opts) {
@@ -5816,7 +5977,7 @@ function buildCards() {
   const GO = 'Gönder';
   K('g-append', GO, 'list … append to … name', 'Kaynak → süzgeç → hedef: Ürün sütununun 1. ve 3. öğesini K sütununun altına, «GEREKLİ» başlığıyla ekler (append: son dolu hücrenin altına).', 'list Ürün choose 1,3 append to K name GEREKLİ');
   K('g-to-col', GO, 'to Sütun', 'Seçilen sütunların DEĞERLERİNİ (biçim ve dolguyla) hedef sütundan başlayarak yan yana yazar; dolu hücre varsa önce sorar. Başlık adı ya da harf yazılabilir.', 'list Ürün, Tutar if Tutar > 1000 to K');
-  K('g-to-cell', GO, 'to Hücre', 'Sonucu o hücreden aşağı yazar (to K5). Başka sayfa: to Sayfa2!E5 · to Sayfa2!E.', 'list Müşteri unique to K20');
+  K('g-to-cell', GO, 'to Hücre', 'Sonucu o hücreden aşağı yazar (to K5). Başka sayfa: to Sayfa2!E5 · to Sayfa2!E · iki parça da olur: to Sayfa2 to E · to E in Sayfa2.', 'list Müşteri unique to K20');
   K('g-sheet', GO, 'to Sayfa!Sütun', 'Başka sayfanın sütununa / hücresine yazar; sayfa yoksa açar (yakın ad varsa önerir).', 'list Ürün choose first 3 to Sayfa2!E');
   K('g-copy', GO, 'copy Sütun to …', 'copy = değerleri gönder (list gibi). Hedefe yazılan hücreler color ile boyanır.', 'copy A to K name Dikkatli OL color yellow');
   K('g-value', GO, 'choose if value', 'value (değer) = kaynak sütunun o satırdaki değeri; choose if = süzgeç. Renk hedefe yazılan hücrelere uygulanır.', 'list Adet choose if value > 50 append to K name Gerekli color green');
@@ -5860,7 +6021,7 @@ function buildCards() {
   W('expr', SD, 'Satır içi hesap', '', 'Sütun adı yerine hesap yazılır; her satır için hesaplanıp gönderilir (def yazmadan).', 'copy Adet * Fiyat to K name Tutar2', { ex2: 'list upper(Ürün) to K · list round(Fiyat * 1.2, 2) to K' });
   W('fn-to', SD, 'Fonksiyon() to', '', 'Tanımlı fonksiyonu hesaplar ama sonucu kendi sütununa değil, yazdığınız hedefe yazar.', 'Tutar() to K name Toplam');
   W('apply', SD, 'apply', 'with, uygula', 'Listelenen sütunun her değerine bir fonksiyon uygular.', 'list Fiyat apply KDV() to K name Vergi');
-  W('to', SH, 'to', '', 'Hedef: sütun (to K ya da to Net), hücre (to K5: oradan aşağı), sayfa (to Rapor) ya da sayfadaki hücre (to Sayfa2!B3). Dolu hücre varsa önce sorar.', 'list Ürün to K', { ex2: 'to K5 · to Rapor · to Sayfa2!B3 · to column K · to sheet Rapor' });
+  W('to', SH, 'to', '', 'Hedef: sütun (to K ya da to Net), hücre (to K5: oradan aşağı), sayfa (to Rapor) ya da sayfadaki hücre (to Sayfa2!B3). Dolu hücre varsa önce sorar.', 'list Ürün to K', { ex2: 'to K5 · to Rapor · to Sayfa2!B3 · to Sayfa2 to D · to D in Sayfa2 · to column K · to sheet Rapor' });
   W('append', SH, 'append to', 'add to, ekle', 'Altına ekler: hedef sütunda son dolu hücrenin ALTINA yazar (üzerine yazmaz). Baştan yazmak için set / to. to yazmadan da olur: append K (K bir sayfa adı değilse sütundur). Değer listesi: add gemi, uçak to F.', 'list Ürün choose 1,3 append to K name GEREKLİ');
   W('same', SH, 'same row', 'same rows, aynı, aynı satır, karşısına, yanına, beside', 'Karşısına yazar: kaynak satır kaçsa hedefte de o satıra (uymayan satırlar boş kalır, eski değerleri silinmez). Hedef sütun olmalı (to K · to Sayfa2!K: aynı satır numarası); sort / top / unique / choose 1,3 ve append to ile birlikte olmaz.', 'list Ürün, Fiyat if Fiyat > 500 same row to K name Kalem, Pahalı');
   W('when', SB, 'when', 'olunca', 'Renk koşulu: color red Pahalı when Fiyat > 800 → yalnız koşula uyan satırların o hücreleri boyanır (koşul kaynak satırın değerleriyle; value da olur). Adımda ikinci bir if, color cümlesinin hemen ardındaysa o da renk koşuludur; tek if her zaman süzgeçtir.', 'list Ürün, Fiyat if Fiyat > 500 to K name Kalem, Pahalı color green Kalem color red Pahalı when Fiyat > 800');
@@ -5887,7 +6048,7 @@ function buildCards() {
   W('by', SL, 'by', '', 'lookup hangi sütunda arasın. Yazmazsanız: sütun boyu aramada aranan sütunla aynı adlı başlık, yoksa kaynak tablonun ilk metin sütunu.', 'lookup P1 in Sayfa2 by Ürün get Fiyat');
   W('withlist', SL, 'with list', 'liste', 'Arama hücresine, kaynak sütundaki değerlerden açılır liste ekler.', 'lookup P1 in Sayfa2 get Fiyat with list');
   W('cellcond', SL, 'if Sütun == P1', '', 'Koşulda sabit yerine hücre: P1\'in değeriyle arar. Sonuna link eklerseniz canlı olur (P1 değişince güncellenir).', 'list Fiyat from Sayfa2 if Ürün == P1 to Q1 link');
-  W('del', SR, 'del', 'delete, sil', 'Koşula ya da satır aralığına uyan satırları siler. Koşulsuz çalışmaz. Sütun / hücre yazılırsa: del K and L sütunları kaldırır, del F2 · del F2:F5 hücreyi boşaltır, del K if … uyan satırlarda K boşalır.', 'del if Adet == 0', { ex2: 'del K and L · del F2 · del Tarih if Adet == 0' });
+  W('del', SR, 'del', 'delete, sil', 'Koşula ya da satır aralığına uyan satırları siler. Koşulsuz çalışmaz. Sütun / hücre yazılırsa: del K and L sütunları kaldırır, del F2 · del F2:F5 hücreyi boşaltır (rengi / biçimi de gider; yalnız içeriği silmek için clear), del K if … uyan satırlarda K boşalır.', 'del if Adet == 0', { ex2: 'del K and L · del F2 · del Tarih if Adet == 0' });
   W('clear', SR, 'clear', 'temizle, boşalt', 'Sütunun / hücrenin içeriğini siler, sütun ve biçim yerinde kalır.', 'clear Tutar', { ex2: 'clear F2:F5 · clear K if Durum == "Bitti"' });
   W('move', SR, 'move', 'taşı', 'Satırı / sütunu taşır: konuma (move 2 to end · move 5:7 to 2 · move 5 up), sütunu (move Fiyat to end) ya da başka sayfaya (move to Arsiv if …).', 'move 2 to end', { ex2: 'move to Arsiv if Durum == "Bitti"' });
   W('movecells', SR, 'move K1:K3 to M1', 'taşı, kes', 'Hücre bloğunu keser, hedefe yapıştırır (Excel kes-yapıştır gibi): bu hücrelere bakan formüller yeni yeri gösterir, üzerine yazılan hücrelere bakanlar #REF! olur; dolu hedefte önce sorar. Yön de olur: move E2:E5 down 2 · right. Başka sayfaya: to Sayfa2!B2.', 'move E2:E5 to K2', { ex2: 'move D2:E4 down 20 · move Sayfa2!B2:B4 to K1' });
@@ -6398,7 +6559,7 @@ function slotText(slot, v) {
 }
 function slotShow(slot, t) { t = String(t == null ? '' : t); return slot && !slot.fx && ['col', 'cols', 'text', 'target', 'cond'].includes(slot.type) && /^("[^"]*"|`[^`]*`)$/.test(t.trim()) ? t.trim().slice(1, -1) : t; }
 
-G.XCMD = { cmdSlots, slotSet, slotAdd, slotDel, slotText, slotShow, SLOT_CMDS, cmdSteps, typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
+G.XCMD = { _deleteRows: deleteRows, cmdSlots, slotSet, slotAdd, slotDel, slotText, slotShow, SLOT_CMDS, cmdSteps, typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
   parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo, fillChoose, pickText,
   // hedef türü (blok şeridi için): { kind: 'col'|'cell'|'sheet'|'new', letter?, addr?, sheet? } ya da null
   targetOf(wb, line, step) { try { const P = parse(line); const st = P.steps[step || 0]; if (!st) return null; const A = st.append ? appendAsTarget(wb, wb.active, st) : null; const vs = st.values && st.valSheet != null ? wb.sheetIndex(st.valSheet) : -1; const ctx = { wb, si: vs >= 0 ? vs : wb.active, res: { messages: [] } }; const fake = Object.assign({}, A && A.st ? A.st : st); if (st.toRef && wb.sheetIndex(String(st.to).trim()) < 0) return { kind: 'cell', sheet: st.to, ref: st.toRef }; const t = resolveTarget(ctx, fake); if (!t) return null; return Object.assign({}, t, t.c != null ? { letter: X.colName(t.c) } : {}, t.r != null ? { addr: X.addr(t.r, t.c) } : {}); } catch (e) { return null; } },

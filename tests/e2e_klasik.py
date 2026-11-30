@@ -756,6 +756,122 @@ def t_suzgec(a):
         n.close()
 
 
+SIL_ST = '''(() => { const sh = app.wb.sheet, cs = [...sh.cells.values()];
+    return { f: sh.filter ? [sh.filter.r1, sh.filter.r2] : null, hid: sh.filterR.size, bg: cs.filter(c => c.s && c.s.bg).length, val: cs.filter(c => c.v != null || c.f != null).length,
+             a1: app.wb.value(0, 0, 0), a1bg: ((app.wb.cell(0, 0, 0) || {}).s || {}).bg || null, cf: sh.cf.length }; })()'''
+
+
+@test('Silince normale döner: Ctrl+T tablo → Ctrl+A + Delete (süzgeç, renk, kural kalkar) · geri al / yinele · süzgeçte yalnız görünen silinir · başlık satırı silinince ▾ kalkar · kes-yapıştır tabloyu taşır')
+def t_sil_normale(a):
+    pg = a.pg
+    a.cell(2, 1); pg.keyboard.press('Control+t'); pg.wait_for_timeout(250)
+    pg.locator('.dlg-back .btn', has_text='Uygula').click(); pg.wait_for_timeout(250)
+    a.ev("(() => { const wb = app.wb; wb.begin(); wb.snapSheet(wb.active); wb.sheet.cf.push({ type: 'gt', a: 50, range: { r1: 1, c1: 3, r2: 14, c2: 3 }, style: { bg: '#fee2e2' } }); wb.end(); })()")
+    pg.wait_for_timeout(150)
+    s0 = a.ev(SIL_ST); rows0 = a.ev('app.wb.dims(app.wb.active).rows')
+    ok(s0['f'] == [0, 14] and s0['bg'] > 100 and s0['a1bg'] and s0['cf'] >= 1, f'tablo kurulmadı: {s0}')
+    # hepsini seç + Delete: sayfa normale döner
+    a.cell(3, 3); pg.keyboard.press('Control+a'); pg.keyboard.press('Delete'); pg.wait_for_timeout(250)
+    s1 = a.ev(SIL_ST)
+    eq([s1['f'], s1['bg'], s1['val'], s1['cf']], [None, 0, 0, 0], 'Ctrl+A + Delete sonrası (süzgeç, renk, değer, kural):')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(250)
+    eq(a.ev(SIL_ST), s0, 'geri al hepsini döndürür:')
+    pg.keyboard.press('Control+y'); pg.wait_for_timeout(250)
+    eq(a.ev(SIL_ST)['f'], None, 'yinele:')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(250)
+    # tek hücre Delete: içerik + biçim gider, tablo kalır
+    a.cell(3, 1); pg.keyboard.press('Delete'); pg.wait_for_timeout(200)
+    eq([a.ev('app.wb.cell(0, 3, 1) || null'), a.ev(SIL_ST)['f']], [None, [0, 14]], 'tek hücre normal, tablo yerinde:')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    # süzgeç açıkken Delete yalnız görünen satırları temizler
+    a.ev("(() => { app.wb.sheet.filter.crit = { 8: ['Aktif'] }; app.applyFilter(); app.grid.render(); })()"); pg.wait_for_timeout(150)
+    eq(_kf_hidden(a), 8, 'süzgeç (Aktif):')
+    a.ev("app.setSel({ r: 1, c: 0, r1: 1, c1: 0, r2: 14, c2: 8 })"); pg.keyboard.press('Delete'); pg.wait_for_timeout(250)
+    vis = a.ev("(() => { const sh = app.wb.sheet; let v = 0, h = 0; for (let r = 1; r <= 14; r++) { if (app.wb.value(0, r, 0) == null) continue; if (sh.filterR.has(r)) h++; else v++; } return [v, h, !!sh.filter]; })()")
+    eq(vis, [0, 8, True], 'görünen silindi, gizli 8 satırın verisi duruyor, süzgeç sürer:')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    # başlık satırını sil (satır sil): süzgeç kalkar, gizli satırlar görünür; geri al döndürür
+    a.ev("(() => { app.setSel({ r: 0, c: 0, r1: 0, c1: 0, r2: 0, c2: app.grid.nC - 1 }); app.deleteRows(); })()"); pg.wait_for_timeout(250)
+    eq([a.ev(SIL_ST)['f'], _kf_hidden(a)], [None, 0], 'başlık satırı silindi:')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    eq([a.ev(SIL_ST)['f'], _kf_hidden(a)], [[0, 14], 8], 'geri al süzgeci döndürür:')
+    # süzgeçliyken satır sil: yalnız görünen satırlar silinir
+    a.ev("(() => { app.setSel({ r: 1, c: 0, r1: 1, c1: 0, r2: 14, c2: app.grid.nC - 1 }); app.deleteRows(); })()"); pg.wait_for_timeout(250)
+    left = a.ev("(() => { const out = []; for (let r = 1; r <= 8; r++) out.push(app.wb.display(0, r, 8)); return [out, app.wb.sheet.filter && app.wb.sheet.filter.r2]; })()")
+    ok(left[1] == 8 and all(x and x != 'Aktif' for x in left[0]), f'süzgeçliyken satır sil: gizli satırlar kalmalı: {left}')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    eq(a.ev('app.wb.dims(app.wb.active).rows'), rows0, 'geri al: satırlar döndü')
+    # kes-yapıştır: tablo (süzgeç + kural) yeni yere taşınır, eski yer normal kalır
+    a.ev("(() => { app.wb.sheet.filter.crit = {}; app.applyFilter(); app.grid.render(); })()")
+    a.ev("app.setSel({ r: 0, c: 0, r1: 0, c1: 0, r2: 14, c2: 8 })"); pg.keyboard.press('Control+x'); pg.wait_for_timeout(150)
+    a.ev("app.setSel({ r: 20, c: 0, r1: 20, c1: 0, r2: 20, c2: 0 })"); pg.keyboard.press('Control+v'); pg.wait_for_timeout(400)
+    s2 = a.ev(SIL_ST); cf = a.ev("app.wb.sheet.cf.map(x => x.range.r1)")
+    ok(s2['f'] == [20, 34] and s2['a1'] is None and s2['a1bg'] is None and all(r >= 20 for r in cf), f'kes-yapıştır: {s2} kurallar: {cf}')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(250)
+    eq(a.ev(SIL_ST)['f'], [0, 14], 'kes-yapıştır geri al:')
+
+
+AF_NODES = "[...document.querySelectorAll('.af .af-rows .af-row')].map(r => [r.querySelector('.af-t').textContent, r.querySelector('.af-n').textContent, r.querySelector('input').checked ? 1 : r.querySelector('input').indeterminate ? 2 : 0])"
+
+
+@test('Süzgeç: tarih ağacı (yıl › ay › gün), renge göre süz, Yeniden uygula (düzenleme satırı gizlemez), xlsx dışa aktarma bozulmaz')
+def t_suzgec_agac_renk(a):
+    pg = a.pg
+    a.cell(2, 1); pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(150)
+    # tarih ağacı
+    _kf_open(a, 2)
+    eq([x[0] for x in a.ev(AF_NODES)], ['2026'], 'Tarih sütunu ağaç (tek yıl):')
+    pg.click('.af .af-node[data-id="y2026"] .af-tw'); pg.click('.af .af-node[data-id="y2026m11"] .af-tw'); pg.wait_for_timeout(80)
+    nd = a.ev(AF_NODES)
+    eq([x[0] for x in nd[:3]], ['2026', 'Kasım', '18'], 'yıl › ay › gün:')
+    eq([x[1] for x in nd if x[0] == '28'], ['3'], '28 Kasım adedi:')
+    pg.click('.af .af-node[data-id="y2026m11d28"] label'); pg.wait_for_timeout(40)
+    st = {x[0]: x[2] for x in a.ev(AF_NODES)}
+    ok(st['28'] == 0 and st['Kasım'] == 2 and st['2026'] == 2, f'üç durum: {st}')
+    a.shot('klasik_suzgec_agac.png')
+    pg.click('.af .af-ok'); pg.wait_for_timeout(200)
+    eq(_kf_hidden(a), 3, '28 Kasım gizli:')
+    _kf_open(a, 2); pg.keyboard.type('kasım'); pg.wait_for_timeout(80)
+    eq([x[0] for x in a.ev(AF_NODES)], ['2026', 'Kasım'], 'arama "kasım":')
+    pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+    eq((_kf_hidden(a), a.ev('app.wb.sheet.filter.crit')), (0, {}), 'kasım = hepsi → ölçüt kalkar:')
+    # renge göre süz
+    a.ev("(() => { const wb = app.wb, si = wb.active; wb.begin(); for (const r of [1, 2, 3]) wb.setStyle(si, r, 8, { bg: '#fde68a' }); wb.setStyle(si, 4, 8, { fc: '#DC2626' }); wb.end(); })()")
+    pg.wait_for_timeout(150)
+    _kf_open(a, 8)
+    sw = a.ev("[...document.querySelectorAll('.af .af-sw')].map(b => [b.dataset.kind, b.dataset.val, b.querySelector('small').textContent])")
+    eq(sw, [['fill', '#fde68a', '3'], ['fill', '', '11'], ['font', '#dc2626', '1'], ['font', '', '13']], 'renk kutucukları:')
+    a.shot('klasik_suzgec_renk.png')
+    pg.click('.af .af-sw[data-kind="fill"][data-val="#fde68a"]'); pg.wait_for_timeout(200)
+    eq((_kf_hidden(a), a.ev('app.wb.sheet.filter.colors')), (11, {'8': {'kind': 'fill', 'val': '#fde68a'}}), 'hücre rengine göre:')
+    # xlsx dışa aktarma: süzgeç alanı + gizli satırlar yazılır, hata yok
+    pg.click('#btnMenu'); pg.wait_for_selector('[data-exp=xlsx]')
+    with pg.expect_download(timeout=20000) as d:
+        pg.click('[data-exp=xlsx]')
+    path = os.path.join(TMP, 'renk_suzgec.xlsx'); d.value.save_as(path)
+    with zipfile.ZipFile(path) as z:
+        x1 = z.read('xl/worksheets/sheet1.xml').decode('utf-8')
+    ok('<autoFilter' in x1 and x1.count('hidden="1"') >= 11, 'xlsx: autoFilter / gizli satırlar yazılmadı')
+    # değer listesi rengin yerine geçer; düzenleme satırı gizlemez; Yeniden uygula
+    _kf_open(a, 8); pg.keyboard.type('akt'); pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+    eq((a.ev('app.wb.sheet.filter.colors'), _kf_hidden(a)), ({}, 8), 'değer listesi renk ölçütünün yerine:')
+    a.type_cell(1, 8, 'Bitti')
+    ok(not a.ev('app.wb.sheet.filterR.has(1)') and _kf_hidden(a) == 8, 'düzenlenen satır Yeniden uygula\'ya kadar görünür kalmalı (Excel)')
+    _kf_open(a, 8)
+    pg.locator('.af .af-act', has_text='Yeniden uygula').click(); pg.wait_for_timeout(200)
+    ok(a.ev('app.wb.sheet.filterR.has(1)') and _kf_hidden(a) == 9, 'Yeniden uygula satırı gizlemedi')
+    pg.keyboard.press('Control+z'); pg.wait_for_timeout(200)
+    eq(_kf_hidden(a), 8, 'Yeniden uygula geri alınır:')
+    ok(a.ev("!!document.querySelector('[data-a=\"filterReapply\"]')"), 'Veri şeridinde "Yeniden uygula" düğmesi yok')
+    a.ev("app.act('filterReapply')"); pg.wait_for_timeout(150)
+    eq(_kf_hidden(a), 9, 'şerit eylemi Yeniden uygula:')
+    # koyu tema renk + ağaç
+    pg.click('#btnTheme'); pg.wait_for_timeout(200)
+    _kf_open(a, 2); pg.click('.af .af-node[data-id="y2026"] .af-tw'); pg.wait_for_timeout(250)
+    a.shot('klasik_suzgec_agac_koyu.png')
+    pg.keyboard.press('Escape'); pg.click('#btnTheme'); pg.wait_for_timeout(100)
+
+
 @test('Dar ekranda panel çekmece olur')
 def t_narrow(a):
     pass  # ayrı pencere boyutuyla run() içinde açılır

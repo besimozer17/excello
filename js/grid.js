@@ -180,7 +180,7 @@ class Grid {
           continue;
         }
         const o = info(r, c);
-        if (o.cf && o.cf.bar != null) { const bw = Math.max(0, (w - 4) * o.cf.bar); const gr = ctx.createLinearGradient(x, 0, x + bw, 0); gr.addColorStop(0, o.cf.barColor); gr.addColorStop(1, o.cf.barColor + '44'); ctx.fillStyle = gr; ctx.fillRect(x + 2, y + 3, bw, h - 6); }
+        if (o.cf && o.cf.bar != null) { const bw = Math.max(0, (w - 4) * o.cf.bar); const gr = ctx.createLinearGradient(x, 0, x + bw, 0); gr.addColorStop(0, o.cf.barColor + (o.cf.barSolid ? 'b3' : '')); gr.addColorStop(1, o.cf.barColor + (o.cf.barSolid ? 'b3' : '2e')); ctx.fillStyle = gr; ctx.fillRect(x + 2, y + 3, bw, h - 6); }
         if (!o.cell) {
           const sp = wb.spillAt(si, r, c); if (!sp) continue;
           const src = sh.cells.get(sp.src); this.drawText({ st: src && src.s && src.s.nf ? { nf: src.s.nf } : null, cf: o.cf }, r, c, x, y, w, h, pad, null);

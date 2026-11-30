@@ -444,10 +444,115 @@ class Workbook {
     });
     // süzgeç ölçütleri sütun numarasıyla saklanır: sütun eklenince / silinince kaydır (silinen sütunun ölçütü kalkar)
     if (axis === 'c' && sh.filter) for (const fld of ['crit', 'colors']) if (sh.filter[fld]) { const o = {}; for (const k in sh.filter[fld]) { const c = mvIdx(+k); if (c != null) o[c] = sh.filter[fld][k]; } sh.filter[fld] = o; }
+    // süzgecin başlık satırı silindiyse süzgeç kalkar (Excel gibi; alttaki veri satırı başlık olup ▾ almaz)
+    if (sh.filter && axis === 'r' && n < 0 && sh.filter.r1 >= at && sh.filter.r1 < at - n) sh.filter = null;
     if (sh.filter && !adjR(sh.filter, a1, a2)) sh.filter = null;
-    if (axis === 'c') this._colHook(si, mvIdx);   // görünüm durumu (modern süzgeç / sıralama)
+    if (!sh.filter && sh.filterR.size) sh.filterR = new Set();   // süzgeç kalktı: gizlediği satırlar yeniden görünür
+    if (axis === 'c') this._colHook(si, mvIdx);  // görünüm durumu (modern süzgeç / sıralama)
     else if (this.onRows) { try { this.onRows(si, mvIdx, at, n); } catch (e) { } }   // modern: "yeniden uygula" bekleyen satırlar kayar
     this.end();
+  }
+
+  // Alanı temizle: Delete / "Temizle" menüsü / kes-yapıştır kaynağı / modern "İçini temizle" bunu kullanır (komut dili de kullanabilir).
+  // ranges: [{r1,c1,r2,c2}] (bütün satır / sütun / sayfa seçimi kırpılmadan verilebilir: yalnız var olan hücreler gezilir).
+  // opt.mode: 'all' (varsayılan: içerik + biçim, hücre "normal" boş hücre olur) | 'contents' (yalnız içerik) | 'formats' (yalnız biçim)
+  // opt.visibleOnly: süzgecin gizlediği satırlara dokunulmaz (Excel gibi; gizli satırdaki veri sessizce silinmez)
+  // opt.keep: biçimde korunacak alanlar (ör. ['nf']: modern görünümde sütun türü); opt.images: alana bağlı görseller de silinir
+  // opt.rules === false: renk kuralı / açılır listeye dokunulmaz (modern: sütun özelliği); opt.clip: kısmen kesişen kural da kırpılır
+  // Yapılar ('all' / 'formats'): alanın TAMAMEN kapsadığı renk kuralı, açılır liste ('all') ve birleşim kalkar. Kısmen kesişen kural / liste
+  // yalnız 'formats' ya da opt.clip ile alanın kenarından kırpılır (formül kuralında yalnız alt / sağ kenar: sol üst köşe formülün çapasıdır);
+  // Delete'te kırpılmaz: yeniden yazılan değer kuralın rengini almaya devam eder (Excel'de de Delete kurala dokunmaz). 'all': süzgecin başlık satırı
+  // ya da bütün aralığı alandaysa süzgeç (tablo ▾ düğmeleri) kalkar ve gizlediği satırlar yeniden görünür. İçinde dokunulmayan gizli
+  // dolu hücre kalan yapıya dokunulmaz. Hepsi tek geri al adımıdır (işlem içinde çağrılırsa o işleme katılır).
+  // Dönen: { cells, skipped, filterOff, shown, cf, dv, merges, images }
+  clearArea(si, ranges, opt) {
+    opt = opt || {}; const mode = opt.mode || 'all', sh = this.sheets[si];
+    const out = { cells: 0, skipped: 0, filterOff: false, shown: 0, cf: 0, dv: 0, merges: 0, images: 0 };
+    const R = (ranges || []).filter(Boolean).map(g => ({ r1: Math.min(g.r1, g.r2), c1: Math.min(g.c1, g.c2), r2: Math.max(g.r1, g.r2), c2: Math.max(g.c1, g.c2) }));
+    if (!sh || !R.length) return out;
+    // çok parçalı seçim (modern: süzülmüş / sıralı satırlar tek tek gelir): hücre anahtarlarıyla hızlı arama
+    const area = R.reduce((a, g) => a + (g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1), 0);
+    const KS = R.length > 32 && area <= 2e6 ? new Set() : null;
+    if (KS) for (const g of R) for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) KS.add(key(r, c));
+    const inAny = KS ? (r, c) => KS.has(key(r, c)) : (r, c) => R.some(g => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+    const hidden = r => !!(opt.visibleOnly && sh.filter && sh.filterR.has(r));
+    const keep = opt.keep && opt.keep.length ? opt.keep : null;
+    const kept = s => { if (!keep || !s) return null; const o = {}; for (const k of keep) if (s[k] != null) o[k] = s[k]; return Object.keys(o).length ? o : null; };
+    // dikdörtgen alanların birleşimince tamamen kapsanıyor mu (koordinat sıkıştırma; parça sayısı az)
+    const covered = g => {
+      const P = R.filter(x => !(x.r2 < g.r1 || x.r1 > g.r2 || x.c2 < g.c1 || x.c1 > g.c2)).map(x => ({ r1: Math.max(x.r1, g.r1), c1: Math.max(x.c1, g.c1), r2: Math.min(x.r2, g.r2), c2: Math.min(x.c2, g.c2) }));
+      if (!P.length) return false;
+      if (KS) { if ((g.r2 - g.r1 + 1) * (g.c2 - g.c1 + 1) > 2e5) return false; for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) if (!KS.has(key(r, c))) return false; return true; }
+      if (P.some(x => x.r1 === g.r1 && x.c1 === g.c1 && x.r2 === g.r2 && x.c2 === g.c2)) return true;
+      const ys = [...new Set([g.r1, g.r2 + 1, ...P.flatMap(x => [x.r1, x.r2 + 1])])].sort((a, b) => a - b);
+      const xs = [...new Set([g.c1, g.c2 + 1, ...P.flatMap(x => [x.c1, x.c2 + 1])])].sort((a, b) => a - b);
+      for (let i = 0; i < ys.length - 1; i++) for (let j = 0; j < xs.length - 1; j++) if (!P.some(x => ys[i] >= x.r1 && ys[i] <= x.r2 && xs[j] >= x.c1 && xs[j] <= x.c2)) return false;
+      return true;
+    };
+    const overlaps = g => R.some(x => !(x.r2 < g.r1 || x.r1 > g.r2 || x.c2 < g.c1 || x.c1 > g.c2));
+    // dokunulmayacak (süzgeçte gizli, dolu) hücreler: bunları içeren yapı yerinde kalır
+    const skipped = [];
+    if (opt.visibleOnly && sh.filter && sh.filterR.size) for (const [k, c] of sh.cells) { const r = kr(k), cc = kc(k); if (sh.filterR.has(r) && inAny(r, cc) && (c.v != null && c.v !== '' || c.f != null || c.s)) skipped.push([r, cc]); }
+    out.skipped = skipped.length;
+    const holdsSkipped = g => skipped.some(([r, c]) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+    // kenardan kırp: alan kuralın bütün genişliğini (yüksekliğini) üstten / alttan (soldan / sağdan) kaplıyorsa
+    const clip = (g, anchorFixed) => {
+      let ch = true;
+      while (ch) {
+        ch = false;
+        for (const x of R) {
+          if (x.c1 <= g.c1 && x.c2 >= g.c2) {
+            if (!anchorFixed && x.r1 <= g.r1 && x.r2 >= g.r1 && x.r2 < g.r2) { g.r1 = x.r2 + 1; ch = true; }
+            else if (x.r2 >= g.r2 && x.r1 > g.r1 && x.r1 <= g.r2) { g.r2 = x.r1 - 1; ch = true; }
+          }
+          if (x.r1 <= g.r1 && x.r2 >= g.r2) {
+            if (!anchorFixed && x.c1 <= g.c1 && x.c2 >= g.c1 && x.c2 < g.c2) { g.c1 = x.c2 + 1; ch = true; }
+            else if (x.c2 >= g.c2 && x.c1 > g.c1 && x.c1 <= g.c2) { g.c2 = x.c1 - 1; ch = true; }
+          }
+        }
+      }
+    };
+    const structs = mode === 'all' || mode === 'formats', rules = structs && opt.rules !== false, clipOk = mode === 'formats' || !!opt.clip;
+    const ruleHit = g => g && overlaps(g) && !holdsSkipped(g) && (clipOk || covered(g));
+    const f = sh.filter;
+    const dropFilter = mode === 'all' && f && (covered({ r1: f.r1, c1: f.c1, r2: f.r1, c2: f.c2 }) || covered(f));
+    const cfHit = rules ? sh.cf.filter(x => ruleHit(x.range)) : [];
+    const dvHit = rules && mode === 'all' ? sh.dv.filter(x => ruleHit(x.range)) : [];
+    const mgHit = structs ? sh.merges.filter(m => covered(m) && !holdsSkipped(m)) : [];
+    const imHit = opt.images && mode !== 'formats' ? (sh.images || []).filter(im => inAny(im.row, im.col) && !hidden(im.row)) : [];
+    this.begin();
+    try {
+      // yapı değişecekse önce sayfanın tamamı saklanır (geri al: içerik + biçim + süzgeç + kural birlikte döner)
+      if (dropFilter || cfHit.length || dvHit.length || mgHit.length || imHit.length) this.snapSheet(si);
+      for (const [k, c] of Array.from(sh.cells)) {
+        const r = kr(k), cc = kc(k); if (!inAny(r, cc)) continue;
+        if (hidden(r)) continue;
+        if (mode === 'contents') { if (c.v == null && c.f == null) continue; this.patchCell(si, r, cc, { v: null, f: null }); }
+        else if (mode === 'formats') { if (!c.s) continue; this.patchCell(si, r, cc, { s: kept(c.s) }); }
+        else {
+          if (c.v == null && c.f == null && (!c.s || (keep && Object.keys(c.s).every(k => keep.includes(k))))) continue;   // zaten normal
+          const s = kept(c.s); this.setCell(si, r, cc, s ? { v: null, f: null, s } : null);
+        }
+        out.cells++;
+      }
+      const fix = (list, hit, isCf) => {
+        if (!hit.length) return list;
+        return list.filter(x => {
+          if (!hit.includes(x)) return true;
+          if (covered(x.range)) { out[isCf ? 'cf' : 'dv']++; return false; }
+          const g = Object.assign({}, x.range); clip(g, isCf && x.type === 'formula');
+          if (g.r1 > g.r2 || g.c1 > g.c2) { out[isCf ? 'cf' : 'dv']++; return false; }
+          x.range = g; return true;
+        });
+      };
+      sh.cf = fix(sh.cf, cfHit, true);
+      sh.dv = fix(sh.dv, dvHit, false);
+      if (mgHit.length) { sh.merges = sh.merges.filter(m => !mgHit.includes(m)); out.merges = mgHit.length; }
+      if (imHit.length) { sh.images = sh.images.filter(im => !imHit.includes(im)); out.images = imHit.length; }
+      if (dropFilter) { out.filterOff = true; out.shown = sh.filterR.size; sh.filter = null; sh.filterR = new Set(); }
+      if (cfHit.length) sh._cfCache = null;
+    } finally { this.end(); }
+    return out;
   }
 
   // Alan değerlerini 2B dizi olarak al
@@ -547,8 +652,8 @@ class Workbook {
       case 'above': return num != null && num > st().avg ? sty : null;
       case 'below': return num != null && num < st().avg ? sty : null;
       case 'neg': return num != null && num < 0 ? sty : null;
-      case 'scale': { if (num == null) return null; const s = st(); const t = s.max === s.min ? 0.5 : (num - s.min) / (s.max - s.min); return { bg: mix(rule.c1 || '#f8696b', rule.c3 || '#63be7b', t, rule.c2 || '#ffeb84') }; }
-      case 'bar': { if (num == null) return null; const s = st(); const lo = Math.min(0, s.min), hi = Math.max(0, s.max); return { bar: hi === lo ? 0 : (num - lo) / (hi - lo), barColor: rule.color || '#4f8ef7' }; }
+      case 'scale': { if (num == null) return null; const s = st(); const t = s.max === s.min ? 0.5 : (num - s.min) / (s.max - s.min); return { bg: mix(rule.c1 || '#f8696b', rule.c3 || '#63be7b', t, rule.c2 === null ? null : rule.c2 || '#ffeb84') }; }   // c2 null = iki renkli ölçek (beyaz → mavi)
+      case 'bar': { if (num == null) return null; const s = st(); const lo = Math.min(0, s.min), hi = Math.max(0, s.max); return { bar: hi === lo ? 0 : (num - lo) / (hi - lo), barColor: rule.color || '#4f8ef7', barSolid: rule.solid ? 1 : 0 }; }
       case 'icons': {
         // simge takımı (3Arrows · 3Flags · 4Rating · 5Quarters …): n simge, eşikler yüzde (3: 33/67 · 4: 25/50/75 · 5: 20/40/60/80)
         // icon: up / mid / down (çizim için en yakın üç düzey) · iconLevel: 1 (en düşük) … n · iconSet: takım adı

@@ -658,14 +658,19 @@ class App {
     wb.end();
   }
   toggle(prop) { const st = (this.wb.cell(this.wb.active, this.sel.r, this.sel.c) || {}).s || {}; this.styleSel({ [prop]: st[prop] ? null : 1 }); }
-  clearSel(mode) {
-    const wb = this.wb, sh = wb.sheet, g = this.selBounds();
-    const removesImages = mode !== 'formats' && (sh.images || []).some(image => image.row >= g.r1 && image.row <= g.r2 && image.col >= g.c1 && image.col <= g.c2);
-    wb.begin();
-    if (removesImages) { wb.snapSheet(wb.active); sh.images = sh.images.filter(image => image.row < g.r1 || image.row > g.r2 || image.col < g.c1 || image.col > g.c2); }
-    this.forSel((si, r, c) => { const cell = wb.cell(si, r, c); if (!cell) return; if (mode === 'all') wb.setCell(si, r, c, null); else if (mode === 'formats') wb.patchCell(si, r, c, { s: null }); else wb.patchCell(si, r, c, { v: null, f: null }); });
-    if (mode === 'all' || mode === 'formats') { const g = this.selBounds(); const sh = wb.sheet; const inter = x => !(x.range.r2 < g.r1 || x.range.r1 > g.r2 || x.range.c2 < g.c1 || x.range.c1 > g.c2); if (sh.cf.some(inter) || (mode === 'all' && sh.dv.some(inter))) { wb.snapSheet(wb.active); sh.cf = sh.cf.filter(x => !inter(x)); if (mode === 'all') sh.dv = sh.dv.filter(x => !inter(x)); } }
-    wb.end();
+  // Temizle: 'all' (Delete / Backspace, "Sil"): içerik + biçim gider, hücre normal boş hücre olur; alanın tamamen kapsadığı renk kuralı,
+  // açılır liste, birleşim kalkar; süzgecin (Ctrl+T tablosunun) başlık satırı ya da tamamı silinirse ▾ düğmeleri de kalkar.
+  // 'contents': yalnız içerik · 'formats': yalnız biçim (kısmen kesişen renk kuralı kırpılır; opt.clip ile 'all'da da: "Tümünü temizle").
+  // Süzgeçte gizli satırlara dokunulmaz (Excel gibi). Ortak iş: wb.clearArea (model.js).
+  clearSel(mode, opt) {
+    const wb = this.wb, si = wb.active; mode = mode || 'all';
+    // seçim kırpılmadan verilir (bütün satır / sütun / sayfa): kural / süzgeç aralığı kullanılan alanın dışına taşabilir
+    const nR = this.grid.nR || 200, nC = this.grid.nC || 30;
+    const ranges = this.allRanges(false).map(g => ({ r1: g.r1, c1: g.c1, r2: g.r2 >= nR - 1 ? X.MAXR - 1 : g.r2, c2: g.c2 >= nC - 1 ? X.MAXC - 1 : g.c2 }));
+    const res = wb.clearArea(si, ranges, Object.assign({ mode, visibleOnly: true, images: true }, opt));
+    if (res.filterOff) U.toast('Süzgeç kaldırıldı' + (res.shown ? ' · süzgeçte gizli ' + res.shown + ' satır yeniden göründü' + (res.skipped ? ' (içindeki veri silinmedi)' : '') : ''));
+    else if (res.skipped) U.toast('Süzgeçte gizli satırlara dokunulmadı (' + res.skipped + ' hücre); yalnız görünenler temizlendi');
+    return res;
   }
   setNF(code) { this.styleSel({ nf: code }); }
   changeDecimals(delta) {
@@ -716,7 +721,19 @@ class App {
     this.setSel({ r: 0, c: to, r1: 0, c1: to, r2: Math.max(this.grid.nR - 1, 0), c2: to });
     U.toast('✓ Sütun taşındı');
   }
-  deleteRows() { const s = this.selBounds(); this.wb.shift(this.wb.active, 'r', s.r1, -(s.r2 - s.r1 + 1)); this.setSel({ r: s.r1, c: this.sel.c, r1: s.r1, c1: this.sel.c1, r2: s.r1, c2: this.sel.c2 }); }
+  // süzgeç açıkken yalnız görünen satırlar silinir (Excel gibi): aradaki gizli satırlar ve verisi yerinde kalır
+  deleteRows() {
+    const s = this.selBounds(), wb = this.wb, si = wb.active, sh = wb.sheet;
+    const hid = sh.filter ? [...sh.filterR].filter(r => r >= s.r1 && r <= s.r2).length : 0;
+    if (!hid) wb.shift(si, 'r', s.r1, -(s.r2 - s.r1 + 1));
+    else {
+      wb.begin();
+      try { for (let r = s.r2; r >= s.r1; r--) { if (wb.sheets[si].filterR.has(r)) continue; const e = r; while (r - 1 >= s.r1 && !wb.sheets[si].filterR.has(r - 1)) r--; wb.shift(si, 'r', r, -(e - r + 1)); } }
+      finally { wb.end(); }
+      U.toast('Görünen satırlar silindi · süzgeçte gizli ' + hid + ' satır yerinde kaldı');
+    }
+    this.setSel({ r: s.r1, c: this.sel.c, r1: s.r1, c1: this.sel.c1, r2: s.r1, c2: this.sel.c2 });
+  }
   deleteCols() { const s = this.selBounds(); this.wb.shift(this.wb.active, 'c', s.c1, -(s.c2 - s.c1 + 1)); this.setSel({ r: this.sel.r, c: s.c1, r1: this.sel.r1, c1: s.c1, r2: this.sel.r2, c2: s.c1 }); }
   hide(axis, show) {
     const wb = this.wb, sh = wb.sheet, s = this.selBounds(); wb.begin(); wb.snapSheet(wb.active);
@@ -848,8 +865,18 @@ class App {
     // başka sayfaya taşınınca kaynak sayfanın adını alır (önce =C2*D2 hedef sayfanın C2'sine, kesilen Fiyat'a bakan Tutar / TOPLA boşa bakıyordu)
     const mv = cd.cut && !tr && jobs.length === 1 ? { dr: jobs[0].r1 - cd.g.r1, dc: jobs[0].c1 - cd.g.c1 } : null;
     wb.begin();
+    let carry = null;
     if (cd.cut) {
-      wb.snapSheet(cd.si); for (let r = cd.g.r1; r <= cd.g.r2; r++) for (let c = cd.g.c1; c <= cd.g.c2; c++) wb.setCell(cd.si, r, c, null);
+      wb.snapSheet(cd.si);
+      // kesilen alanın tamamen içindeki renk kuralı / açılır liste / süzgeç (tablo ▾) yeni yere taşınır (Excel gibi); kaynakta kalan
+      // birleşim, kapsanan yapı ve biçim wb.clearArea ile temizlenir: kesilen yer normal boş hücreye döner
+      const ssh = wb.sheets[cd.si], inside = g => !!g && g.r1 >= cd.g.r1 && g.r2 <= cd.g.r2 && g.c1 >= cd.g.c1 && g.c2 <= cd.g.c2;
+      if (mv && wb.sheets[cd.si]) {
+        carry = { cf: ssh.cf.filter(x => inside(x.range)), dv: ssh.dv.filter(x => inside(x.range)), filter: inside(ssh.filter) ? ssh.filter : null, hidden: [] };
+        ssh.cf = ssh.cf.filter(x => !carry.cf.includes(x)); ssh.dv = ssh.dv.filter(x => !carry.dv.includes(x));
+        if (carry.filter) { carry.hidden = [...ssh.filterR].filter(r => r >= cd.g.r1 && r <= cd.g.r2); ssh.filter = null; ssh.filterR = new Set(); }
+      }
+      wb.clearArea(cd.si, [cd.g], { mode: 'all' });
       if (mv) wb.sheets.forEach((sh, k) => { const ch = []; for (const [key, x] of sh.cells) if (x.f != null) { const nf = this.moveRefs(x.f, k, k, cd.si, cd.g, si, mv.dr, mv.dc); if (nf !== x.f) ch.push([key, nf]); } for (const [key, nf] of ch) wb.patchCell(k, M.kr(key), M.kc(key), { f: nf }); });
     }
     if (mode !== 'values' && mode !== 'formats') wb.snapSheet(si);
@@ -866,6 +893,17 @@ class App {
     }
     const kept = pasted.length ? wb.keepPastedValues(si, pasted) : [];
     if (mode !== 'values' && mode !== 'formats' && cd.merges.length && !tr) { const sh = wb.sheet; for (const job of jobs) for (const m of cd.merges) sh.merges.push({ r1: job.r1 + m.r1, c1: job.c1 + m.c1, r2: job.r1 + m.r2, c2: job.c1 + m.c2 }); }
+    if (carry && (carry.cf.length || carry.dv.length || carry.filter)) {
+      wb.snapSheet(si); const dsh = wb.sheets[si], { dr, dc } = mv;
+      const mvG = g => Object.assign({}, g, { r1: g.r1 + dr, r2: g.r2 + dr, c1: g.c1 + dc, c2: g.c2 + dc });
+      const mvRule = x => { const y = JSON.parse(JSON.stringify(x)); y.range = mvG(x.range); if (y.formula) y.formula = this.moveRefs(y.formula, cd.si, si, cd.si, cd.g, si, dr, dc); return y; };
+      dsh.cf.push(...carry.cf.map(mvRule)); dsh.dv.push(...carry.dv.map(mvRule)); dsh._cfCache = null;
+      if (carry.filter) {
+        const f = carry.filter, keys = o => { const out = {}; Object.keys(o || {}).forEach(c => { out[+c + dc] = o[c]; }); return out; };
+        dsh.filter = Object.assign(mvG(f), { crit: keys(f.crit), colors: keys(f.colors) });
+        dsh.filterR = new Set(carry.hidden.map(r => r + dr));   // sayfada tek süzgeç olur: eskisinin gizledikleri açılır
+      }
+    }
     wb.end();
     if (cd.cut) { this.clipData = null; this.clip = null; }
     if (jobs.length === 1) { const job = jobs[0]; this.setSel({ r: job.r1, c: job.c1, r1: job.r1, c1: job.c1, r2: job.r1 + job.rows - 1, c2: job.c1 + job.cols - 1 }); }
@@ -1562,7 +1600,7 @@ class App {
       ...(cell && cell.f ? [{ text: 'Formülü açıkla', icon: 'calc', onClick: () => U.alert(X.addr(this.sel.r, this.sel.c) + ' hücresindeki formül:\n=' + X.toDisplay(cell.f) + '\n\n' + X.describeFormula(cell.f) + '\n\nGeçerli sonuç: ' + this.wb.display(this.wb.active, this.sel.r, this.sel.c), 'Formül açıklaması') }] : []),
       { sep: 1 }, { text: 'Hazır hesap…', icon: 'wand', onClick: () => this.wiz.openRecipes() }, { text: 'Renk kuralı…', icon: 'rules', onClick: () => this.rulesDialog() }, { text: 'Açılır liste…', icon: 'list', onClick: () => this.validationDialog() },
       { sep: 1 }, { text: 'Üste satır ekle', icon: 'rowAdd', onClick: () => this.insertRows() }, { text: 'Sola sütun ekle', icon: 'colAdd', onClick: () => this.insertCols() }, { text: 'Satırı sil', icon: 'rowDel', onClick: () => this.deleteRows() }, { text: 'Sütunu sil', icon: 'colDel', onClick: () => this.deleteCols() },
-      { sep: 1 }, { text: 'İçeriği temizle', icon: 'eraser', kbd: 'Del', onClick: () => this.clearSel('contents') }, { text: 'Biçimi temizle', icon: 'eraser', onClick: () => this.clearSel('formats') }, ...this.extraMenu()]);
+      { sep: 1 }, { text: 'Sil (içerik + biçim)', icon: 'trash', kbd: 'Del', onClick: () => this.clearSel('all') }, { text: 'Yalnız içeriği temizle', icon: 'eraser', onClick: () => this.clearSel('contents') }, { text: 'Biçimi temizle', icon: 'eraser', onClick: () => this.clearSel('formats') }, ...this.extraMenu()]);
   }
 
   // ---------- şerit ----------
@@ -1646,7 +1684,7 @@ class App {
       case 'border': return U.menu(el, [{ text: 'Tüm kenarlıklar', icon: 'grid', onClick: () => this.borders('all') }, { text: 'Dış kenarlık', icon: 'border', onClick: () => this.borders('outer') }, { text: 'Kalın dış kenarlık', icon: 'border', onClick: () => this.borders('thick') }, { text: 'Alt kenarlık', icon: 'minus', onClick: () => this.borders('bottom') }, { text: 'Çift alt (toplam)', icon: 'minus', onClick: () => this.borders('double') }, { text: 'Üst kenarlık', icon: 'minus', onClick: () => this.borders('top') }, { text: 'Sol', icon: 'alignL', onClick: () => this.borders('left') }, { text: 'Sağ', icon: 'alignR', onClick: () => this.borders('right') }, { sep: 1 }, { text: 'Kenarlık rengi…', swatch: this.penColor || '#000', onClick: () => U.colorPicker(el, c => { this.penColor = c || '#000000'; }, 'Siyah') }, { text: 'Kenarlık yok', icon: 'x', onClick: () => this.borders('none') }]);
       case 'tableStyle': return this.tableStyleDialog();
       case 'rules': return this.rulesDialog();
-      case 'clear': return U.menu(el, [{ text: 'İçeriği temizle', icon: 'eraser', onClick: () => this.clearSel('contents') }, { text: 'Biçimi temizle', icon: 'fill', onClick: () => this.clearSel('formats') }, { text: 'Tümünü temizle', icon: 'trash', danger: 1, onClick: () => this.clearSel('all') }]);
+      case 'clear': return U.menu(el, [{ text: 'İçeriği temizle', icon: 'eraser', onClick: () => this.clearSel('contents') }, { text: 'Biçimi temizle', icon: 'fill', onClick: () => this.clearSel('formats') }, { text: 'Tümünü temizle', icon: 'trash', danger: 1, onClick: () => this.clearSel('all', { clip: true }) }]);
       case 'rowAdd': return this.insertRows(); case 'colAdd': return this.insertCols(); case 'rowDel': return this.deleteRows(); case 'colDel': return this.deleteCols();
       case 'chart': return this.chartDialog();
       case 'template': return this.templateDialog();
@@ -2024,7 +2062,7 @@ class App {
       if (k === 'PageDown') { e.preventDefault(); this.moveSel('pgdn'); return; } if (k === 'PageUp') { e.preventDefault(); this.moveSel('pgup'); return; }
       if (k === 'Home') { e.preventDefault(); this.setSel({ r: this.sel.r, c: 0, r1: this.sel.r, c1: 0, r2: this.sel.r, c2: 0 }, true); return; }
       if (k === 'F2') { e.preventDefault(); g.startEdit(null, 'edit'); return; }
-      if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); this.clearSel('contents'); return; }
+      if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); this.clearSel('all'); return; }   // içerik + biçim: silinen yer normal boş hücre olur
       if (k === 'Escape' && this.multiMode) { this.setMultiMode(false); return; }
       if (k === 'Escape') { this.clip = null; this.clipExtra = null; this.clipData = null; if (this.sels.length) { this.sels = []; this.onSelChange(); } g.render(); return; }
       if (k.length === 1 && !e.altKey) { e.preventDefault(); g.startEdit(k, 'enter'); }

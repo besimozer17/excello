@@ -914,13 +914,92 @@ test('name kuralları: append + farklı başlık değişmez; append yok → yaz�
   // kaynaksız name: sondaki gerçek sütunlar kaynak (append to E name Gerekli A, C if …)
   wb = pipeFx(); await mustOk(wb, 'append to E name Gerekli A, C if Puan > 50'); eq([val(wb, 'E1'), val(wb, 'F1')], ['Gerekli', 'Fiyat']); eq(colVals(wb, 'E', 2, 5), [60, 70, 55, null]); eq(colVals(wb, 'F', 2, 4), [5, 20, 1]);
 });
+test('iki parçalı hedef: to Sayfa2 to F = to Sayfa2!F (kullanıcı 30.11); koşul / renk / hesap / fonksiyon / rule / sort ile birleşir', async () => {
+  const col = (wb, c, n) => { const o = []; for (let r = 1; r <= n; r++) o.push(val(wb, c + r, 'Sayfa2')); return o; };
+  const ALL = ['Ürün', 'Ali', 'Veli', 'Ayşe', 'Fatma', 'Can', 'Ece'];
+  // aynı hedefin bütün yazımları
+  for (const tg of ['to Sayfa2 to F', 'to F to Sayfa2', 'to Sayfa2 F', 'to F in Sayfa2', 'to F on sheet Sayfa2', 'to sheet Sayfa2 column F', 'to column F sheet Sayfa2', 'to Sayfa2 to F1', 'to Sayfa2 cell F1', 'to Sayfa2!F']) {
+    for (const head of ['list A get them ', 'list A then get them ', 'list A ', 'list A send them ', 'list A copy them ']) {
+      const wb = base(), cmd = head + tg + ' name Ürün';
+      await mustOk(wb, cmd); eq(col(wb, 'F', 7), ALL, cmd); eq([val(wb, 'F1'), val(wb, 'G1'), val(wb, 'A2')], ['Tarih', null, 'Ali'], cmd + ' (etkin sayfa değişmemeli)');
+    }
+  }
+  // koşul + matematik fonksiyonu + renk + çok sütun + çok başlık
+  let wb = base(); await mustOk(wb, 'list A, B if sqrt(B) > 5 and C < 30 get them to Sayfa2 to F name Ürün, Adet color green');
+  eq(col(wb, 'F', 4), ['Ürün', 'Ayşe', 'Can', null]); eq(col(wb, 'G', 3), ['Adet', 50, 100]); ok(bg(wb, 'F2', 'Sayfa2') && bg(wb, 'G3', 'Sayfa2'), 'yazılan hücreler boyanmalı'); eq(bg(wb, 'A4'), null);
+  // önce tabloyu boya, sonra gönder
+  wb = base(); await mustOk(wb, 'list A if B > 20 make color green get them to Sayfa2 to F name Ürün');
+  eq(col(wb, 'F', 5), ['Ürün', 'Veli', 'Ayşe', 'Can', null]); ok(bg(wb, 'A3') && !bg(wb, 'A2'), 'tabloda uyan satırlar boyanmalı');
+  // hesap · def fonksiyonu · özet · sıralama · ilk N
+  wb = base(); await mustOk(wb, 'B*C get them to Sayfa2 to F name Tutar'); eq(col(wb, 'F', 4), ['Tutar', 50, 1200, 1000]);
+  wb = base(); await mustOk(wb, 'list Toplam() get them to Sayfa2 to F5'); ok(val(wb, 'F5', 'Sayfa2') != null, 'fonksiyon sonucu gönderilmeli');
+  wb = base(); await mustOk(wb, 'sum B get them to Sayfa2 to F1'); eq(val(wb, 'F1', 'Sayfa2'), 197);
+  wb = base(); await mustOk(wb, 'list A get them to Sayfa2 to F name Ürün sort A'); eq(col(wb, 'F', 3), ['Ürün', 'Ali', 'Ayşe']);
+  wb = base(); await mustOk(wb, 'list A top 2 B get them to Sayfa2 to F name Ürün'); eq(col(wb, 'F', 4), ['Ürün', 'Can', 'Ayşe', null]);
+  // rule: gönderilen hücrelere canlı kural
+  wb = base(); await mustOk(wb, 'list B get them to Sayfa2 to F name Adet then rule it > 20 color red');
+  const cf = wb.sheets[wb.sheetIndex('Sayfa2')].cf || []; eq(cf.length, 1); eq([cf[0].range.c1, cf[0].range.r1, cf[0].range.r2], [5, 1, 6]);
+  // başlık adıyla sütun (hangisi sayfa: var olan sayfa adından anlaşılır) · yeni başlık · değer listesi · taşıma
+  wb = base(); await mustOk(wb, 'list A to Sayfa2 to Yeni'); eq(col(wb, 'E', 3), ['Yeni', 'Ali', 'Veli']);
+  wb = base(); await mustOk(wb, 'list A to Yeni to Sayfa2'); eq(col(wb, 'E', 3), ['Yeni', 'Ali', 'Veli']);
+  wb = base(); await mustOk(wb, 'add 1,2,3 to Sayfa2 to F'); eq(col(wb, 'F', 4).filter(x => x != null), [1, 2, 3]);
+  wb = base(); await mustOk(wb, 'list A move them to Sayfa2 to F name Ürün'); eq(col(wb, 'F', 3), ['Ürün', 'Ali', 'Veli']); eq(val(wb, 'A2'), null);
+  ok(XCMD.isCommand('list A get them to Sayfa2 to F name Ürün', base()), 'isCommand tanımalı');
+  // belirsiz / hatalı yazım açık hata verir, sayfa açmaz
+  for (const bad of ['list A to K L', 'list A to K to L', 'list A to Sayfa2 to F to G']) { wb = base(); const r = await run(wb, bad); ok(!r.ok, bad + ' hata vermeli'); eq(wb.sheets.length, 3, bad); }
+});
+test('veri çubuğu ve renk ölçeği renkli yazılır: rule B bar blue · bar green solid · scale blue · scale white blue · reverse (kullanıcı 30.11)', async () => {
+  const cf0 = wb => (wb.sheets[wb.active].cf || [])[0];
+  let wb = base(); await mustOk(wb, 'rule B bar blue'); eq([cf0(wb).type, cf0(wb).color, !!cf0(wb).solid], ['bar', '#4f8ef7', false]);
+  eq(wb.cfStyle(wb.active, 5, 1), { bar: 1, barColor: '#4f8ef7', barSolid: 0 }); eq(wb.cfStyle(wb.active, 3, 1).bar, 0.5);
+  wb = base(); await mustOk(wb, 'rule B bar color blue'); eq(cf0(wb).color, '#4f8ef7', 'soluk dolgu rengi değil, çubuk rengi');
+  wb = base(); await mustOk(wb, 'rule B bar green solid'); eq([cf0(wb).color, cf0(wb).solid], ['#63c384', true]); eq(wb.cfStyle(wb.active, 5, 1).barSolid, 1);
+  wb = base(); await mustOk(wb, 'rule B bar #2563eb'); eq(cf0(wb).color, '#2563eb');
+  wb = base(); await mustOk(wb, 'rule B bar'); eq(cf0(wb).color, '#4f8ef7');
+  for (const bad of ['rule B bar blue red', 'rule B bar banana', 'rule B scale banana', 'rule B scale red blue green pink']) { wb = base(); ok(!(await run(wb, bad)).ok, bad + ' hata vermeli'); }
+  wb = base(); await mustOk(wb, 'rule B scale blue'); eq([cf0(wb).c1, cf0(wb).c2, cf0(wb).c3], ['#ffffff', null, '#5a8ac6']);
+  eq([wb.cfStyle(wb.active, 4, 1).bg, wb.cfStyle(wb.active, 5, 1).bg, wb.cfStyle(wb.active, 3, 1).bg], ['#ffffff', '#5a8ac6', '#adc5e3'], 'iki renkli ölçekte ortada sarı olmaz');
+  wb = base(); await mustOk(wb, 'rule B scale white green'); eq([cf0(wb).c1, cf0(wb).c2, cf0(wb).c3], ['#ffffff', null, '#63be7b']);
+  wb = base(); await mustOk(wb, 'rule B scale blue reverse'); eq([cf0(wb).c1, cf0(wb).c3], ['#5a8ac6', '#ffffff']);
+  wb = base(); await mustOk(wb, 'rule B scale'); eq([cf0(wb).c1, cf0(wb).c2, cf0(wb).c3], ['#f8696b', '#ffeb84', '#63be7b']);
+  wb = base(); await mustOk(wb, 'rule B scale reverse'); eq([cf0(wb).c1, cf0(wb).c3], ['#63be7b', '#f8696b']);
+  // emir gibi yazım: make bar A color green (kullanıcı 30.11) → rule A bar green
+  for (const [cmd, type, color, c] of [['make bar B color green', 'bar', '#63c384', 1], ['bar B green', 'bar', '#63c384', 1], ['B bar green solid', 'bar', '#63c384', 1], ['make a bar for B', 'bar', '#4f8ef7', 1],
+    ['make bar Adet color green', 'bar', '#63c384', 1], ['make bar C color blue', 'bar', '#4f8ef7', 2], ['make scale B blue', 'scale', null, 1], ['scale B blue', 'scale', null, 1], ['B scale', 'scale', null, 1]]) {
+    wb = base(); await mustOk(wb, cmd); eq([cf0(wb).type, cf0(wb).color || null, cf0(wb).range.c1], [type, color, c], cmd); ok(XCMD.isCommand(cmd, base()), cmd + ' komut sayılmalı');
+  }
+  wb = base(); await mustOk(wb, 'make bar B color green then make scale C blue'); eq((wb.sheets[wb.active].cf || []).map(x => x.type), ['bar', 'scale']);
+  wb = base(); await mustOk(wb, 'list B to K name X and make bar it green'); eq([cf0(wb).type, cf0(wb).range.c1], ['bar', 10]);
+  ok(!XCMD.isCommand('Snack bar menu', base()), 'düz metin komut sayılmamalı');
+  // başka sayfaya gönderilen listeye çubuk
+  wb = base(); await mustOk(wb, 'list B if B > 20 get them to Sayfa2 to F name Adet then rule it bar green');
+  const s2 = wb.sheetIndex('Sayfa2'); eq(wb.cfStyle(s2, 3, 5), { bar: 1, barColor: '#63c384', barSolid: 0 });
+});
+test('del hücreyi normale döndürür (içerik + renk + kural), clear yalnız içeriği siler; başlığı silinen süzgeç kalkar (kullanıcı 30.11)', async () => {
+  let wb = base(); await mustOk(wb, 'A2:A4 color green'); ok(bg(wb, 'A2'), 'önce boyanmalı');
+  await mustOk(wb, 'del A2:A3'); eq([val(wb, 'A2'), bg(wb, 'A2'), bg(wb, 'A3')], [null, null, null]); ok(bg(wb, 'A4') && val(wb, 'A4') === 'Ayşe', 'silinmeyen hücre kalmalı');
+  wb = base(); await mustOk(wb, 'A2:A4 color green'); await mustOk(wb, 'clear A2:A3'); eq(val(wb, 'A2'), null); ok(bg(wb, 'A2'), 'clear biçimi bırakır');
+  // alanın tamamen kapsadığı canlı kural da kalkar; kısmen kesişen kalır
+  wb = base(); await mustOk(wb, 'rule B bar blue'); await mustOk(wb, 'del B2:B7'); eq((wb.sheets[wb.active].cf || []).length, 0);
+  wb = base(); await mustOk(wb, 'rule B bar blue'); await mustOk(wb, 'del B2:B3'); eq((wb.sheets[wb.active].cf || []).length, 1);
+  // toplu satır silme yolu (çok parça): süzgecin başlık satırı silinirse süzgeç kalkar
+  const rows = [['Ad', 'N']]; for (let k = 1; k <= 120; k++) rows.push(['x' + k, k % 2]);
+  wb = mk({ Sayfa1: [['Not'], [null]].concat(rows) }, ''); const sh = wb.sheets[0];
+  sh.filter = { r1: 2, c1: 0, r2: 122, c2: 1 }; sh.filterR = new Set([5, 9]);
+  XCMD._deleteRows ? XCMD._deleteRows(wb, 0, [2].concat(Array.from({ length: 40 }, (_, k) => 4 + k * 2))) : null;
+  if (XCMD._deleteRows) { eq(sh.filter, null); eq(sh.filterR.size, 0); }
+});
 test('etkin boş hücre: tablo dışında boşsa oraya yazar; içinde / doluysa sonuç penceresi', async () => {
   let wb = pipeFx(); let r = await mustOk(wb, 'list A choose 1,3', { active: { r: 9, c: 6 } }); eq(colVals(wb, 'G', 10, 12), [60, 70, null]); has(r.messages.join(' '), "G10'dan aşağı 2 değer"); ok(!r.list);
   wb = pipeFx(); r = await mustOk(wb, 'list A, B choose 1', { active: { r: 9, c: 6 } }); eq([val(wb, 'G10'), val(wb, 'H10')], [60, 'Ali'], 'çok sütun sağa');
   wb = pipeFx(); r = await mustOk(wb, 'list A choose 1,3', { active: { r: 2, c: 1 } }); ok(r.list, 'tablo içi → pencere'); eq(r.list.rows.length, 2);
   wb = pipeFx(); cell(wb, 'A1'); wb.sheets[0].cells.set(XM.key(9, 6), { v: 'dolu', f: null, s: null });
   r = await mustOk(wb, 'list A choose 1,3', { active: { r: 9, c: 6 } }); ok(r.list, 'dolu hücre → pencere');
-  wb = pipeFx(); r = await mustOk(wb, 'A choose 1 color green', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), 60); eq(bg(wb, 'G10'), '#c6efce'); eq(bg(wb, 'A2'), null, 'kaynak boyanmaz');
+  wb = pipeFx(); r = await mustOk(wb, 'A choose 1 color green', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), null, 'renk varsa seçili hücreye dökülmez'); eq(bg(wb, 'A2'), '#c6efce', 'tablo boyanır'); eq(bg(wb, 'A3'), null); ok(r.list);
+  // renk yazılmışsa seçili boş hücreye dökülmez, tablo boyanır; tıklanan yere almak için hedef açık yazılır (kullanıcı 30.11: list D if D <5 make color green · get them to)
+  wb = pipeFx(); r = await mustOk(wb, 'list C if C <5 make color green', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), null); eq(bg(wb, 'G10'), null); eq(bg(wb, 'C5'), '#c6efce'); eq([bg(wb, 'C2'), bg(wb, 'C6')], [null, null]); ok(r.list); eq(r.list.rows.length, 1);
+  wb = pipeFx(); r = await mustOk(wb, 'list C if C <5 make color green then get them to G10', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), 1); eq(val(wb, 'G11'), null); eq(bg(wb, 'C5'), '#c6efce');
+  wb = pipeFx(); await mustOk(wb, 'list C if C <5 to G10 color green'); eq(bg(wb, 'G10'), '#c6efce', 'açık hedef: yazılan boyanır'); eq(bg(wb, 'C5'), null);
   wb = pipeFx(); r = await run(wb, 'copy A'); ok(!r.ok); has(r.error, 'nereye');
   wb = pipeFx(); await mustOk(wb, 'copy A choose 2', { active: { r: 9, c: 6 } }); eq(val(wb, 'G10'), 40);
 });
@@ -2029,6 +2108,33 @@ test('konuşma dili (İngilizce): cümle motor diline çevrilir, them her adımd
   // düz metin komut sayılmaz; asıl yazımı çalışan komuta dokunulmaz
   for (const t of ['Total over budget', 'make sure to call Ali', 'Send report to Ali', 'Ali', 'over 5']) ok(!XCMD.isCommand(t, base()), 'komut değil: ' + t);
   r = await mustOk(base(), 'list Ad if Adet > 5 to K'); ok(!r.understood);
+});
+
+test('choose A and B get them to I and J: them = aranan sütunlar; çok hedef (and / virgül, bitişik / aralıklı) her parçayla birleşir', async () => {
+  // kullanıcı 30.11: «choose A get them to I» tablonun tamamını alıyordu; «choose A and B get them to I and J»
+  const T = { chooseTerm: 'Ali' }; let wb, r;
+  const row = (wb, r1, cols) => cols.map(c => val(wb, c + r1));
+  wb = base(); await mustOk(wb, 'choose A get them to I', T); eq(row(wb, 1, ['I', 'J']), ['Ad', null]); eq(row(wb, 2, ['I', 'J']), ['Ali', null]);
+  wb = base(); await mustOk(wb, 'choose all get them to I', T); eq(row(wb, 2, ['I', 'J', 'K']), ['Ali', 10, 5]);
+  for (const c of ['choose A and B get them to I and J', 'choose A, B get them to I, J', 'choose A and B then copy them to i and j', 'choose A and B to I and J', 'choose A and B if B > 5 get them to I and J']) {
+    wb = base(); await mustOk(wb, c, T); eq(row(wb, 1, ['I', 'J', 'K']), ['Ad', 'Adet', null], c); eq(row(wb, 2, ['I', 'J', 'K']), ['Ali', 10, null], c);
+  }
+  // istenildiği kadar, aralıklı; koşul + renk + name
+  wb = base(); await mustOk(wb, 'choose A, B, C, E get them to I, J, K, L', T); eq(row(wb, 2, ['I', 'J', 'K', 'L', 'M']), ['Ali', 10, 5, 'Aktif', null]);
+  wb = base(); await mustOk(wb, 'choose A and B and C get them to I and K and M if B > 5 color green name X, Y, Z', T);
+  eq(row(wb, 1, ['I', 'J', 'K', 'L', 'M']), ['X', null, 'Y', null, 'Z']); eq(row(wb, 2, ['I', 'K', 'M']), ['Ali', 10, 5]); eq(bg(wb, 'K2'), '#c6efce');
+  // tek adımda aralıklı hedef: arama bir kez sorulur
+  wb = base(); let asked = 0; await mustOk(wb, 'choose A and B to I and L', { choose: async () => { asked++; return 'Ali'; } }); eq(asked, 1); eq(row(wb, 2, ['I', 'J', 'L']), ['Ali', null, 10]);
+  // choose'suz: list / get, süzgeç + sıralama + sonraki them
+  wb = base(); await mustOk(wb, 'get A, B, C to I, K and M if C > 5 sort B'); eq(row(wb, 2, ['I', 'K', 'M']), ['Ece', 7, 8]); eq(row(wb, 3, ['I', 'K', 'M']), ['Veli', 30, 40]);
+  wb = base(); await mustOk(wb, 'get A to I and K'); eq(row(wb, 3, ['I', 'J', 'K']), ['Veli', null, 'Veli']);
+  wb = base(); await mustOk(wb, 'get A, B to H2 and K2'); eq(row(wb, 2, ['H', 'K']), ['Ali', 10]);
+  wb = base(); await mustOk(wb, 'get A, B to I and L then color them green'); ok(bg(wb, 'I2') && bg(wb, 'L7') && !bg(wb, 'J2'));
+  wb = base(); await mustOk(wb, 'get A, B to Sayfa2 to F and H'); eq([val(wb, 'F2', 'Sayfa2'), val(wb, 'G2', 'Sayfa2'), val(wb, 'H2', 'Sayfa2')], ['Ali', null, 10]);
+  // eski davranışlar: and + komut hedef sayılmaz; sayı uyuşmazlığı açık hata
+  wb = base(); await mustOk(wb, 'list A to I and color green'); ok(bg(wb, 'I2')); eq(val(wb, 'J2'), null);
+  r = await run(base(), 'get A, B, C to I and J'); ok(!r.ok); has(r.error, '3 kaynak sütun, 2 hedef');
+  r = await run(base(), 'get A, B to I and K1'); ok(!r.ok); has(r.error, 'Hedefler karışık');
 });
 
 // ---------- çalıştır ----------

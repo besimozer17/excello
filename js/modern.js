@@ -611,7 +611,8 @@ class Modern {
     const bg = (st && st.bg) || own.bg, fc = (st && st.fc) || own.fc;
     if (bg) { el.style.background = bg; el.style.color = fc || '#18181b'; } else if (fc) el.style.color = fc;
     if (own.b || (st && st.b)) el.style.fontWeight = '700';
-    if (st && st.bar != null) el.style.backgroundImage = `linear-gradient(90deg, ${st.barColor}55 ${(st.bar * 100).toFixed(1)}%, transparent ${(st.bar * 100).toFixed(1)}%)`;
+    // veri çubuğu: Excel gibi soldan sağa solar (bar blue); `solid` yazıldıysa düz dolgu
+    if (st && st.bar != null) { const p = (st.bar * 100).toFixed(1), c = /^#[0-9a-f]{6}$/i.test(st.barColor || '') ? st.barColor : '#4f8ef7'; el.style.backgroundImage = st.barSolid ? `linear-gradient(90deg, ${c}99 ${p}%, transparent ${p}%)` : `linear-gradient(90deg, ${c}e6 0%, ${c}2e ${p}%, transparent ${p}%)`; }
     if (st && st.icon) el.prepend(h('span', { class: 'm-ico ' + st.icon, text: st.icon === 'up' ? '▲ ' : st.icon === 'mid' ? '● ' : '▼ ' }));
   }
   // ---------- seçim: fareyle sürükle, dokunmatikte nokta-kutu ----------
@@ -1117,10 +1118,23 @@ class Modern {
     U.toast('✓ Yapıştırıldı' + (canAdd ? ' (' + extra + ' yeni kayıt)' : '') + (skipped ? ' · ' + skipped + ' hesaplanan hücre atlandı' : '') + (lost ? ' · ' + lost + ' hücre tablonun dışında kaldı' + (extra && !free ? ' (süzgeç / sıralama açıkken satır eklenmez)' : '') : ''));
     return true;
   }
+  // Delete / "İçini temizle": içerik + görünüm (renk, kalın, kenarlık…) gider, hücre normal boş hücre olur; sayı biçimi sütunun türüdür
+  // (para, tarih…), kalır; sütunun renk kuralı sütun özelliğidir, kalır. Tüm sayfa seçiliyse (Ctrl+A, arama / süzgeç yokken) sayfa
+  // tamamen normale döner: başlık, toplam, hesaplanan sütun, renk kuralı, açılır liste, süzgeç, birleşim dahil. Ortak iş: wb.clearArea.
   async selClear() {
+    const wb = this.wb, si = wb.active, m = this.msel, vs = this.vs[si] || {};
+    if (m && m.all && !(vs.q || '').trim() && !(vs.filters || []).length) {
+      if (!await U.confirm('Sayfadaki bütün hücreler (başlıklar, renkler ve kurallar dahil) silinsin mi? Geri al ile geri getirebilirsiniz.', 'Tümünü sil', 'Sil')) return;
+      wb.clearArea(si, [{ r1: 0, c1: 0, r2: X.MAXR - 1, c2: X.MAXC - 1 }], { mode: 'all', images: true });
+      this.msel = null; this.render(); return;
+    }
     const cells = this.selCells().filter(c => !c.col.computed); if (!cells.length) { U.toast('Hesaplanan hücreler silinmez'); return; }
     if (cells.length > 20 && !await U.confirm(cells.length + ' hücrenin içi temizlensin mi?', 'Temizle', 'Temizle')) return;
-    const wb = this.wb, si = wb.active; wb.begin(); cells.forEach(c => wb.patchCell(si, c.r, c.col.c, { v: null, f: null })); wb.end();
+    // sütun sütun ardışık satır parçaları (süzülmüş / sıralı görünümde satırlar sayfada dağınık olabilir)
+    const byCol = new Map(); cells.forEach(c => { if (!byCol.has(c.col.c)) byCol.set(c.col.c, []); byCol.get(c.col.c).push(c.r); });
+    const ranges = [];
+    for (const [c, rs] of byCol) { rs.sort((a, b) => a - b); let a = rs[0], b = rs[0]; for (let i = 1; i <= rs.length; i++) { if (i < rs.length && rs[i] === b + 1) { b = rs[i]; continue; } ranges.push({ r1: a, c1: c, r2: b, c2: c }); if (i < rs.length) a = b = rs[i]; } }
+    wb.clearArea(si, ranges, { mode: 'all', keep: ['nf'], rules: false });
   }
   // satır numarasına sağ tık: satır ekle / sil (seçili satırlar kadar); öbür işlemler seçim menüsünde
   rowMenu(e) {
@@ -2037,7 +2051,11 @@ class Modern {
         const opt = (t, d, rule, prev) => h('button', { class: 'm-opt', type: 'button', onclick: () => { addRule(Object.assign({ range: rangeOf(col), style: {} }, rule)); U.toast('✓ Eklendi'); } }, h('span', { class: 'm-opt-ic', style: prev }), h('span', null, h('b', { text: t }), h('small', { text: d })));
         box.append(opt('Renk ölçeği', 'Küçük değerler kırmızı, ortalar sarı, büyükler yeşil', { type: 'scale' }, { background: 'linear-gradient(90deg,#f8696b,#ffeb84,#63be7b)' }),
           opt('Ters renk ölçeği', 'Küçük değerler yeşil, büyükler kırmızı (ör. giderler)', { type: 'scale', c1: '#63be7b', c3: '#f8696b' }, { background: 'linear-gradient(90deg,#63be7b,#ffeb84,#f8696b)' }),
-          opt('Veri çubuğu', 'Her hücrede değeri kadar dolu bir çubuk', { type: 'bar', color: '#4f8ef7' }, { background: 'linear-gradient(90deg,#4f8ef7 60%,#dbeafe 60%)' }),
+          opt('Mavi ölçek', 'Sayı büyüdükçe mavi koyulaşır (küçükler beyaz)', { type: 'scale', c1: '#ffffff', c2: null, c3: '#5a8ac6' }, { background: 'linear-gradient(90deg,#ffffff,#5a8ac6)' }),
+          opt('Yeşil ölçek', 'Sayı büyüdükçe yeşil koyulaşır (küçükler beyaz)', { type: 'scale', c1: '#ffffff', c2: null, c3: '#63be7b' }, { background: 'linear-gradient(90deg,#ffffff,#63be7b)' }),
+          opt('Veri çubuğu (mavi)', 'Her hücrede değeri kadar uzayan, sağa doğru solan çubuk', { type: 'bar', color: '#4f8ef7' }, { background: 'linear-gradient(90deg,#4f8ef7 0%,#dbeafe 60%,transparent 60%)' }),
+          opt('Veri çubuğu (yeşil)', 'Aynısı yeşil', { type: 'bar', color: '#63c384' }, { background: 'linear-gradient(90deg,#63c384 0%,#dcfce7 60%,transparent 60%)' }),
+          opt('Veri çubuğu (turuncu)', 'Aynısı turuncu', { type: 'bar', color: '#ffb628' }, { background: 'linear-gradient(90deg,#ffb628 0%,#ffedd5 60%,transparent 60%)' }),
           opt('Ok simgeleri', 'Büyükler ▲ yeşil, ortalar ●, küçükler ▼ kırmızı', { type: 'icons' }, { background: 'var(--accent-soft)' }));
       } else {
         box.append(h('p', { class: 'hint', text: 'Bu sütundaki bütün değerleri aynı renge boyar.' }));

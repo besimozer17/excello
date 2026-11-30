@@ -1446,6 +1446,36 @@ def t_satir_no_sag_tik(B, base):
         P.close()
 
 
+@test
+def t_sil_normale(B, base):
+    """Silince normale döner: Delete içerik + rengi (dolgu, yazı rengi, kalın) siler, sütun türü (sayı biçimi) ve sütunun renk kuralı kalır;
+    Ctrl+A + Delete (onaylı) sayfayı tamamen boşaltır (başlık, biçim, kural, süzgeç); geri al / yinele hepsini döndürür."""
+    P = Page(B, base, name='sil normale')
+    pg = P.pg
+    try:
+        P.js("(() => { const wb = app.wb, si = wb.active; wb.begin(); wb.snapSheet(si); wb.setStyle(si, 2, 0, { bg: '#fee2e2', fc: '#b91c1c', b: 1 }); wb.setStyle(si, 2, 4, { bg: '#dcfce7' });"
+             " wb.sheet.cf.push({ type: 'gt', a: 100, range: { r1: 1, c1: 3, r2: 600, c2: 3 }, style: { bg: '#fee2e2' } }); wb.sheet.filter = { r1: 0, c1: 0, r2: 14, c2: 8, crit: {} }; wb.end(); })()")
+        pg.wait_for_timeout(200)
+        a3, nfC, nfE = P.val('A3'), (P.style('C3') or {}).get('nf'), (P.style('E3') or {}).get('nf')
+        P.click_cell('A3'); P.click_cell('E3', mods=['Shift']); pg.keyboard.press('Delete'); pg.wait_for_timeout(250)
+        eq('Delete: değerler gider', [P.val(x) for x in ('A3', 'B3', 'C3', 'D3', 'E3')], [None] * 5)
+        eq('Delete: renk / kalın gider, sayı biçimi (sütun türü) kalır', [P.style('A3'), P.style('C3'), P.style('E3')], [None, {'nf': nfC}, {'nf': nfE}])
+        eq('Delete: sütunun renk kuralı ve süzgeç kalır', P.js('[app.wb.sheet.cf.length, !!app.wb.sheet.filter]'), [1, True])
+        pg.keyboard.press('Control+z'); pg.wait_for_timeout(250)
+        eq('geri al: değer + renk döner', [P.val('A3'), (P.style('A3') or {}).get('bg'), (P.style('E3') or {}).get('bg')], [a3, '#fee2e2', '#dcfce7'])
+        # Ctrl+A + Delete: sayfa normale döner (onay penceresiyle)
+        P.click_cell('B5'); pg.keyboard.press('Control+a'); pg.wait_for_timeout(100); pg.keyboard.press('Delete'); pg.wait_for_timeout(250)
+        pg.locator('.dlg .dlg-foot .btn', has_text='Sil').first.click(); pg.wait_for_timeout(350)
+        eq('Ctrl+A + Delete: hücre, kural, süzgeç kalmaz', P.js('[app.wb.sheet.cells.size, app.wb.sheet.cf.length, app.wb.sheet.filter]'), [0, 0, None])
+        pg.keyboard.press('Control+z'); pg.wait_for_timeout(300)
+        eq('geri al: başlık + biçim + kural + süzgeç döner', P.js("[app.wb.value(app.wb.active, 0, 0), ((app.wb.cell(app.wb.active, 0, 0) || {}).s || {}).bg, app.wb.sheet.cf.length, !!app.wb.sheet.filter]"), ['Ürün', '#e8f0fe', 1, True])
+        pg.keyboard.press('Control+y'); pg.wait_for_timeout(300)
+        eq('yinele: yine boş', P.js('app.wb.sheet.cells.size'), 0)
+        ok('konsolda hata yok (sil normale)', not P.errors, P.errors)
+    finally:
+        P.close()
+
+
 AF_ITEMS = "[...document.querySelectorAll('.af .af-rows .af-row')].map(r => [r.querySelector('.af-t').textContent, +r.querySelector('.af-n').textContent, r.querySelector('input').checked])"
 VROWS = "app._vr.length"
 
@@ -1672,6 +1702,208 @@ def t_suzgec_uc_durumlar(B, base):
         ok('konsolda hata yok (süzgeç 375)', not M.errors, M.errors)
     finally:
         M.close()
+
+
+AF_NODES = "[...document.querySelectorAll('.af .af-rows .af-row')].map(r => [r.querySelector('.af-t').textContent, r.querySelector('.af-n').textContent, r.querySelector('input').checked ? 1 : r.querySelector('input').indeterminate ? 2 : 0])"
+
+
+def _af_node(P, nid):
+    return f'.af .af-node[data-id="{nid}"]'
+
+
+@test
+def t_suzgec_tarih_agaci(B, base):
+    """Tarih sütununda yıl › ay › gün ağacı: yeni yıl üstte, ay adları, günler, üç durum, saatli tarih güne toplanır, tarih olmayan
+    değerler (metin, yalnız saat, boş) altta düz liste; arama (yıl / ay adı / 28.11), klavye (→ ← ↑ ↓ Boşluk), yonga adı, kaydedilen görünüm."""
+    P = Page(B, base, name='süzgeç tarih ağacı')
+    pg = P.pg
+    try:
+        P.js("""(() => { const wb = app.wb; wb.begin(); const s = wb.addSheet('Tarihler'); const si = wb.sheets.indexOf(s);
+            const ser = (y, m, d) => Date.UTC(y, m - 1, d) / 864e5 + 25569;
+            wb.patchCell(si, 0, 0, { v: 'Tarih', f: null }); wb.patchCell(si, 0, 1, { v: 'Ad', f: null });
+            const rows = [[ser(2025, 12, 31), 'dd.mm.yyyy'], [ser(2026, 1, 15), 'dd.mm.yyyy'], [ser(2026, 11, 20), 'dd.mm.yyyy'], [ser(2026, 11, 28) + 14.5 / 24, 'dd.mm.yyyy hh:mm'],
+                          [ser(2026, 11, 28), 'dd.mm.yyyy'], ['yok', null], [null, null], [0.5, 'hh:mm']];
+            rows.forEach(([v, nf], i) => { const r = i + 1; if (v != null) wb.patchCell(si, r, 0, { v, f: null }); wb.setStyle(si, r, 0, { nf: nf || 'General' }); wb.patchCell(si, r, 1, { v: 'k' + r, f: null }); });
+            wb.end(); })()""")
+        pg.wait_for_timeout(250)
+        P.tab('Tarihler')
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        _af_open(P, 0)
+        it = P.js(AF_NODES)
+        eq('ağaç: yıllar (yeni üstte) + tarih olmayanlar altta düz liste', [x[0] for x in it], ['2026', '2025', '12:00', 'yok', '(Boş)'])
+        eq('yıl düğümünde adet (saatli tarih dahil)', it[0][1], '4')
+        ok('yalnız iki yıl düğümü, kapalı', P.js("document.querySelectorAll('.af .af-node').length") == 2 and P.js("document.querySelector('.af .af-node').getAttribute('aria-expanded')") == 'false')
+        tw = P.js("(() => { const b = document.querySelector('.af .af-tw').getBoundingClientRect(); return [b.width, b.height]; })()")
+        ok('aç / kapa oku en az 32 px', tw[0] >= 32 and tw[1] >= 32, tw)
+        pg.click(_af_node(P, 'y2026') + ' .af-tw'); pg.wait_for_timeout(60)
+        eq('yıl açılınca ay adları (Ocak, Kasım)', [x[0] for x in P.js(AF_NODES)][:4], ['2026', 'Ocak', 'Kasım', '2025'])
+        pg.click(_af_node(P, 'y2026m11') + ' .af-tw'); pg.wait_for_timeout(60)
+        eq('ay açılınca günler; saatli 28.11 güne toplanır (adet 2)', [x[:2] for x in P.js(AF_NODES)][:5], [['2026', '4'], ['Ocak', '1'], ['Kasım', '3'], ['20', '1'], ['28', '2']])
+        pg.click(_af_node(P, 'y2026m11d20') + ' label'); pg.wait_for_timeout(40)
+        st = {x[0]: x[2] for x in P.js(AF_NODES)}
+        ok('gün kaldırılınca ay ve yıl karışık (üç durum)', st['20'] == 0 and st['Kasım'] == 2 and st['2026'] == 2 and st['Ocak'] == 1, st)
+        P.shot('suzgec_agac')
+        pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('20.11 dışarıda: 7 kayıt', P.js(VROWS), 7)
+        # yalnız 2026 yılı → yonga "Tarih: 2026"
+        _af_open(P, 0); pg.click('.af .af-all'); pg.click('.af .af-all')
+        if P.js("document.querySelector('.af .af-all input').checked"):
+            pg.click('.af .af-all')
+        pg.click(_af_node(P, 'y2026') + ' label'); pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('yıl seç → yalnız o yılın 4 kaydı', P.js(VROWS), 4)
+        ok('yonga: "Tarih: 2026"', P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Tarih: 2026'))"), P.js("[...document.querySelectorAll('.m-chip')].map(c => c.textContent)"))
+        # arama "kasım": yıl açık, ay görünür; Enter → Kasım 2026
+        _af_open(P, 0); pg.keyboard.type('kasım'); pg.wait_for_timeout(100)
+        eq('arama "kasım": yıl (açık) › Kasım', [x[0] for x in P.js(AF_NODES)], ['2026', 'Kasım'])
+        pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        eq('arama "kasım" + Enter: 3 kayıt', P.js(VROWS), 3)
+        ok('yonga: "Tarih: Kasım 2026"', P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Tarih: Kasım 2026'))"))
+        # arama "28.11": gün dalı açık gösterilir; "2025": yıl eşleşir
+        _af_open(P, 0); pg.keyboard.type('28.11'); pg.wait_for_timeout(100)
+        eq('arama "28.11": 2026 › Kasım › 28', [x[0] for x in P.js(AF_NODES)], ['2026', 'Kasım', '28'])
+        pg.fill('.af .af-q', '2025'); pg.wait_for_timeout(100)
+        eq('arama "2025": yalnız yıl', [x[0] for x in P.js(AF_NODES)], ['2025'])
+        # Geçerli seçimi ekle: Kasım + 2025
+        pg.click('.af .af-add'); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        eq('ağaçta "Geçerli seçimi süzgece ekle": Kasım 2026 + 2025 → 4 kayıt', P.js(VROWS), 4)
+        # klavye: ↓ (Tümünü seç) ↓ 2026 → aç, ↓ Ocak, ← üst, ← kapat, Boşluk
+        _af_open(P, 0)
+        pg.keyboard.press('ArrowDown'); pg.keyboard.press('ArrowDown'); pg.keyboard.press('ArrowRight'); pg.wait_for_timeout(60)
+        ok('→ yılı açar', P.js(f"document.querySelector('{_af_node(P, 'y2026')}').getAttribute('aria-expanded')") == 'true')
+        pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(30)
+        ok('↓ ilk aya iner', P.js("document.activeElement.closest('.af-node') && document.activeElement.closest('.af-node').dataset.id") == 'y2026m1')
+        pg.keyboard.press('ArrowLeft'); pg.wait_for_timeout(30)
+        ok('← üst düğüme çıkar', P.js("document.activeElement.closest('.af-node').dataset.id") == 'y2026')
+        pg.keyboard.press('ArrowLeft'); pg.wait_for_timeout(60)
+        ok('← yılı kapatır', P.js(f"document.querySelector('{_af_node(P, 'y2026')}').getAttribute('aria-expanded')") == 'false')
+        pg.keyboard.press('Space'); pg.wait_for_timeout(30)
+        eq('Boşluk yıl düğümünü işaretler / kaldırır', P.js(AF_NODES)[0][2], 1)
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+        # kaydedilen görünüm yonga adını korur
+        _af_open(P, 0); pg.fill('.af .af-q', 'kasım'); pg.wait_for_timeout(80); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Geçerli görünümü kaydet')
+        pg.wait_for_selector('.dlg-back.show input.inp'); pg.fill('.dlg-back.show input.inp', 'Kasım'); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Kayıtlı görünümleri aç')
+        pg.locator('.dlg-back.show .btn.primary', has_text='Uygula').first.click(); pg.wait_for_timeout(300)
+        ok('kaydedilen görünüm: 3 kayıt + yonga "Tarih: Kasım 2026"', P.js(VROWS) == 3 and P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Tarih: Kasım 2026'))"))
+        # Sayfa1 tarih sütunu ağaç, Müşteri düz liste
+        P.tab('Sayfa1'); pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        _af_open(P, 2)
+        ok('örnek tablonun Tarih sütunu ağaç (tek yıl)', [x[0] for x in P.js(AF_NODES)] == ['2026'])
+        pg.keyboard.press('Escape'); _af_open(P, 1)
+        ok('metin sütununda ağaç yok', not P.js("!!document.querySelector('.af .af-node')"))
+        pg.keyboard.press('Escape')
+        # binlerce farklı gün: ağaç kapalı açılır, hızlı
+        P.js("""(() => { const wb = app.wb; wb.begin(); const s = wb.addSheet('Günler'); const si = wb.sheets.indexOf(s); wb.patchCell(si, 0, 0, { v: 'Gün', f: null });
+            for (let i = 1; i <= 4000; i++) { wb.patchCell(si, i, 0, { v: 40000 + i, f: null }); wb.setStyle(si, i, 0, { nf: 'dd.mm.yyyy' }); } wb.end(); })()""")
+        P.tab('Günler'); pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        t0 = P.js("performance.now()"); _af_open(P, 0); dt = P.js("performance.now()") - t0
+        ok('4000 farklı gün: ağaç kapalı (yalnız yıllar) ve hızlı açılır', P.js("document.querySelectorAll('.af .af-row').length") <= 15 and dt < 3000, [P.js("document.querySelectorAll('.af .af-row').length"), dt])
+        pg.keyboard.press('Escape')
+        # koyu tema + ağaç açık ekran görüntüsü
+        P.tab('Tarihler'); P.js("app.applyTheme('dark')"); pg.wait_for_timeout(200)
+        _af_open(P, 0); pg.click(_af_node(P, 'y2026') + ' .af-tw'); pg.click(_af_node(P, 'y2026m11') + ' .af-tw'); pg.wait_for_timeout(250)
+        P.shot('suzgec_agac_koyu')
+        pg.keyboard.press('Escape'); P.js("app.applyTheme('light')")
+        ok('konsolda hata yok (tarih ağacı)', not P.errors, P.errors)
+    finally:
+        P.close()
+    M = Page(B, base, w=375, hgt=740, name='süzgeç ağaç 375')
+    try:
+        M.pg.keyboard.press('Control+Shift+L'); M.pg.wait_for_timeout(250)
+        M.pg.locator('.m-t thead th[data-col="2"] .m-fbtn').scroll_into_view_if_needed()
+        _af_open(M, 2); M.pg.click(_af_node(M, 'y2026') + ' .af-tw'); M.pg.click(_af_node(M, 'y2026m11') + ' .af-tw'); M.pg.wait_for_timeout(300)
+        ok('375 px: ağaç alttan sayfada, yatay taşma yok', M.js("document.querySelector('.af').classList.contains('af-sheet') && document.querySelector('.af-list').scrollWidth <= document.querySelector('.af-list').clientWidth + 1"))
+        M.shot('suzgec_agac_375')
+        ok('konsolda hata yok (ağaç 375)', not M.errors, M.errors)
+    finally:
+        M.close()
+
+
+@test
+def t_suzgec_renk_yeniden(B, base):
+    """Renge göre süz (dolgu + yazı rengi + renk kuralı), değer listesiyle yer değiştirme, yonga kutucuğu, kaydedilen görünüm,
+    Sonuç sayfasında açık uyarı; "Yeniden uygula": düzenlenen / eklenen satır süzgece uymasa da kalır, düğmeyle gider, geri al tutarlı."""
+    P = Page(B, base, name='süzgeç renk + yeniden uygula')
+    pg = P.pg
+    try:
+        P.js("""(() => { const wb = app.wb, si = wb.active; wb.begin(); wb.snapSheet(si);
+            for (const r of [1, 2, 3]) wb.setStyle(si, r, 8, { bg: '#FDE68A' });
+            wb.setStyle(si, 4, 8, { fc: '#dc2626' });
+            wb.sheets[si].cf.push({ range: { r1: 1, c1: 3, r2: 14, c2: 3 }, type: 'gt', a: 100, style: { bg: '#bbf7d0' } });
+            wb.end(); })()""")
+        pg.wait_for_timeout(250)
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(250)
+        _af_open(P, 8)
+        sw = P.js("[...document.querySelectorAll('.af .af-sw')].map(b => [b.dataset.kind, b.dataset.val, b.querySelector('small').textContent])")
+        eq('renk bölümü: dolgu (#fde68a 3, dolgu yok 11) + yazı (#dc2626 1, otomatik 13)', sw, [['fill', '#fde68a', '3'], ['fill', '', '11'], ['font', '#dc2626', '1'], ['font', '', '13']])
+        sz = P.js("(() => { const b = document.querySelector('.af .af-sw').getBoundingClientRect(); return [b.width, b.height]; })()")
+        ok('renk kutucuğu dokunma alanı ≥ 32 px', sz[0] >= 32 and sz[1] >= 32, sz)
+        ok('açık renk kutucuğunun görünür kenarı var', P.js("getComputedStyle(document.querySelector('.af .af-chip')).boxShadow !== 'none'"))
+        pg.wait_for_timeout(200); P.shot('suzgec_renk')
+        pg.click('.af .af-sw[data-kind="fill"][data-val="#fde68a"]'); pg.wait_for_timeout(250)
+        eq('hücre rengine göre: 3 kayıt', P.js(VROWS), 3)
+        ok('yonga renk kutucuklu: "Durum: hücre rengi"', P.js("[...document.querySelectorAll('.m-chip')].some(c => c.textContent.includes('Durum: hücre rengi') && c.querySelector('.af-chip'))"))
+        _af_open(P, 8)
+        ok('seçili renk vurgulu', P.js("document.querySelector('.af .af-sw[data-val=\"#fde68a\"]').classList.contains('on')"))
+        pg.click('.af .af-sw[data-kind="font"][data-val="#dc2626"]'); pg.wait_for_timeout(250)
+        eq('yazı rengine göre (sütun başına tek renk): 1 kayıt', (P.js(VROWS), P.js("app.vsCur.filters.length")), (1, 1))
+        _af_open(P, 8); pg.click('.af .af-sw[data-kind="font"][data-val=""]'); pg.wait_for_timeout(250)
+        eq('"Otomatik" yazı rengi: 13 kayıt', P.js(VROWS), 13)
+        # değer listesi renk süzgecinin yerine geçer
+        _af_open(P, 8); _af_row(P, 'Bekliyor'); pg.click('.af .af-ok'); pg.wait_for_timeout(250)
+        eq('değer listesi renk süzgecinin yerine geçer', P.js("app.vsCur.filters.map(f => f.op)"), ['in'])
+        _af_open(P, 8); pg.locator('.af .af-act', has_text='süzgecini kaldır').click(); pg.wait_for_timeout(200)
+        # renk kuralıyla gelen dolgu
+        _af_open(P, 3)
+        ok('renk kuralı (Adet > 100) dolgusu listede', P.js("[...document.querySelectorAll('.af .af-sw')].some(b => b.dataset.val === '#bbf7d0' && b.querySelector('small').textContent === '2')"))
+        pg.click('.af .af-sw[data-kind="fill"][data-val="#bbf7d0"]'); pg.wait_for_timeout(250)
+        eq('renk kuralı rengine göre: 2 kayıt', P.js(VROWS), 2)
+        _af_open(P, 0)
+        ok('tek renkli sütunda renk bölümü gizli', not P.js("!!document.querySelector('.af .af-colors')"))
+        pg.keyboard.press('Escape')
+        # kaydedilen görünüm
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Geçerli görünümü kaydet')
+        pg.wait_for_selector('.dlg-back.show input.inp'); pg.fill('.dlg-back.show input.inp', 'Yeşiller'); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)
+        pg.locator('.m-tools .btn', has_text='Görünümler').click(); P.menu('Kayıtlı görünümleri aç')
+        pg.locator('.dlg-back.show .btn.primary', has_text='Uygula').first.click(); pg.wait_for_timeout(300)
+        eq('kaydedilen görünüm renk süzgeciyle', (P.js(VROWS), P.js("app.vsCur.filters[0].op"), P.js("app.vsCur.filters[0].val")), (2, 'color', '#bbf7d0'))
+        # sonuç sayfası: renk formüle alınamaz → açık uyarı
+        pg.locator('.m-tools .btn', has_text='Sonuç sayfası').click()
+        ok('sonuç sayfası ön izlemesi renk süzgecinin alınmadığını söyler', P.has_preview() and 'renk süzgeci' in P.js("document.querySelector('.dlg.xp-prevdlg').textContent"))
+        P.accept(); pg.wait_for_timeout(200)
+        ok('oluşturunca uyarı bildirimi', 'renk süzgeci' in (P.js("(document.querySelector('#toast') || {}).textContent || ''")))
+        # koyu tema renk bölümü
+        P.tab('Sayfa1'); P.js("app.applyTheme('dark')"); pg.wait_for_timeout(200)
+        _af_open(P, 3); pg.wait_for_timeout(250); P.shot('suzgec_renk_koyu'); pg.keyboard.press('Escape')
+        P.js("app.applyTheme('light')")
+        pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)   # kapat (bütün süzgeçler kalkar)
+        # --- yeniden uygula
+        if not P.js("!!document.querySelector('.m-fbtn')"):
+            pg.keyboard.press('Control+Shift+L'); pg.wait_for_timeout(200)
+        _af_open(P, 8); pg.fill('.af .af-q', 'aktif'); pg.keyboard.press('Enter'); pg.wait_for_timeout(250)
+        eq('Durum = Aktif: 6 kayıt', P.js(VROWS), 6)
+        P.click_vis(0, 8); pg.keyboard.type('Bitti'); pg.keyboard.press('Enter'); pg.wait_for_timeout(350)
+        eq('düzenlenen satır süzgece uymasa da görünür kalır', P.js(VROWS), 6)
+        ok('"Yeniden uygula (1 satır)" düğmesi görünür', '1 satır' in (P.js("(document.querySelector('.m-reapply') || {}).textContent || ''")))
+        P.js("app.wb.undo()"); pg.wait_for_timeout(250)
+        ok('geri al: değer geri gelir, bekleyen satır kalmaz', P.js(VROWS) == 6 and P.js("!document.querySelector('.m-reapply')"))
+        P.js("app.wb.redo()"); pg.wait_for_timeout(250)
+        ok('yinele: satır yine görünür bekler', P.js(VROWS) == 6 and P.js("!!document.querySelector('.m-reapply')"))
+        pg.click('.m-reapply'); pg.wait_for_timeout(250)
+        ok('"Yeniden uygula": satır gider, düğme kalkar', P.js(VROWS) == 5 and P.js("!document.querySelector('.m-reapply')"))
+        # yeni kayıt (tablonun sonuna) süzgece uymasa da kalır
+        P.js("(() => { const wb = app.wb, si = wb.active; wb.begin(); const r = app.insertRow(app.table(si)); wb.patchCell(si, r, 0, { v: 'Yeni', f: null }); wb.patchCell(si, r, 8, { v: 'Bekliyor', f: null }); wb.end(); })()")
+        pg.wait_for_timeout(300)
+        ok('yeni eklenen satır (Bekliyor) görünür bekler', P.js(VROWS) == 6 and '1 satır' in (P.js("(document.querySelector('.m-reapply') || {}).textContent || ''")))
+        # sayfa değişince yeniden süzülür
+        P.tab('Sayfa2'); P.tab('Sayfa1')
+        ok('sayfa değişince yeniden uygulanır', P.js(VROWS) == 5 and P.js("!document.querySelector('.m-reapply')"))
+        ok('konsolda hata yok (renk + yeniden uygula)', not P.errors, P.errors)
+    finally:
+        P.close()
 
 
 def main():
