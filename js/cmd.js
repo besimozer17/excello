@@ -1051,6 +1051,7 @@ const COLORS = {
   red: '#ffc7ce', kirmizi: '#ffc7ce', green: '#c6efce', yesil: '#c6efce', blue: '#cfe2ff', mavi: '#cfe2ff',
   yellow: '#fff2a8', sari: '#fff2a8', orange: '#ffd8a8', turuncu: '#ffd8a8', purple: '#e5d4f7', mor: '#e5d4f7',
   pink: '#fbd3e9', pembe: '#fbd3e9', gray: '#e2e3e5', grey: '#e2e3e5', gri: '#e2e3e5', white: '#ffffff', beyaz: '#ffffff',
+  brown: '#e6ccb2', kahverengi: '#e6ccb2', kahve: '#e6ccb2', cyan: '#c5f1f7', turkuaz: '#c5f1f7',
   none: null, yok: null, temizle: null, kaldir: null
 };
 const kwOf = t => t && t.t === 'id' && Object.prototype.hasOwnProperty.call(KW, fold(t.v)) ? KW[fold(t.v)] : null;
@@ -1722,7 +1723,7 @@ const SPEAK_START = /^(all|send|put|place|write|paste|transfer|carry|bring|show|
 function isCommand(text, ctx) {
   if (isCommandCore(text, ctx)) return true;
   if (typeof text !== 'string' || !ctx || !ctx.sheets) return false;
-  const t = cleanText(text).trim(); if (!SPEAK_START.test(t) && !/(^|\s)(them|it|those|these|bars?|scale|çubuk|cubuk|skala)(\s|$)/i.test(t)) return false;
+  const t = cleanText(text).trim(); if (!SPEAK_START.test(t) && !/(^|\s)(them|it|those|these|bars?|scale|çubuk|cubuk|skala|graph|chart|grafik|else|elif|otherwise|rule|if|eğer|eger)(\s|$)/i.test(t)) return false;
   let alt = null; try { alt = speak(t, ctx); } catch (e) { alt = null; }
   return !!alt && isCommandCore(alt.replace(/(^|\s)__next__(?=\s|$)/g, '$1ZZ1'), ctx);
 }
@@ -3563,7 +3564,7 @@ function parseRule(src) {
     const colorTok = y => !!y && (y.t === 'hex' || (y.t === 'id' && Object.prototype.hasOwnProperty.call(COLORS, fold(y.v))));
     const hexOf = (y, strong) => { if (y.t === 'hex') { let h = y.v.toLowerCase(); if (h.length === 4) h = '#' + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; return h; } const g = fold(y.v); return strong ? GCOLORS[g] || COLORS[g] : COLORS[g]; };
     if (t.t === 'id' && (kwOf(t) === 'color' || STYLE_TEXT_W.has(f))) {
-      if (!colorTok(nx)) { E('`' + t.v + '` için renk gerekli (red green blue yellow orange purple pink gray, kırmızı yeşil mavi…, #hex)', nx || t); break; }
+      if (!colorTok(nx)) { E('`' + t.v + '` için renk gerekli (red green blue yellow orange purple pink gray brown, kırmızı yeşil mavi…, #hex)', nx || t); break; }
       const h = hexOf(nx, STYLE_TEXT_W.has(f)); if (!h) { E('`' + t.v + ' ' + nx.v + '`: kuralın rengi olmalı (none olmaz; kuralı silmek için del rule …)', nx); break; }
       if (STYLE_TEXT_W.has(f)) { style.fc = h; R.fcName = nx.v; } else { style.bg = h; R.bgName = nx.v; }
       k++;
@@ -4725,6 +4726,21 @@ function extractExtras(src) {
       const j1 = j; runParts();
       if (j > j1) ex.blank.push([tk[j1].s, tk[j - 1].e]); else { j = j0 - 2; break; }
     }
+    if (kind === 'graph' && i === 0) {
+      // koşuldan sonra yazılan başlık / boyut / konum da grafiğindir: add graph x A y C if C > 100 name Pay size 6x14 to H2
+      // (koşulun içindeki `Ad == "Ali"` gibi sütun adları sayılmaz: önünde değer, ardında karşılaştırma olmayan sözcük aranır)
+      const end0 = j; let hit = false;
+      for (let k = j; k < tk.length; k++) {
+        const q = tk[k], pv = tk[k - 1], nq = tk[k + 1], fq = q.t === 'id' ? fold(q.v) : '';
+        if (q.t === 'id' && kwOf(q) === 'then') break;
+        if (q.t !== 'id' || !nq || nq.t === 'op' || !pv || pv.t === 'op' || (pv.t === 'id' && (kwOf(pv) || ['and', 'or', 'not', 've', 'veya', 'degil'].includes(fold(pv.v))))) continue;
+        if (k === end0 && !hit) continue;   // grafiğin hemen ardı: olağan sıra, yukarıda zaten denendi
+        if (!((NAMEW.has(fq) && !ex.title) || (SIZE_W.has(fq) && !ex.size) || (kwOf(q) === 'to' && !ex.pos))) continue;
+        const e0 = errs.length, p0 = ex.parts.length; j = k; runParts();
+        if (j > k && errs.length === e0) { ex.blank.push([tk[k].s, tk[j - 1].e]); k = j - 1; hit = true; } else { errs.length = e0; ex.parts.length = p0; }
+      }
+      j = end0;
+    }
     if (kind === 'graph' && !extras.some(q => q.kind === 'graph')) {
       // sıra serbest: grafik sözcüğünden önce yazılmış x / y / xN / yN parçaları da bu grafiğe aittir
       let fillAt = -1; const end = j, i0 = extras.length ? tk.findIndex(q => q.s >= extras[extras.length - 1].e) : 0;
@@ -4751,13 +4767,13 @@ function extractExtras(src) {
 }
 // grafik seri renkleri (canlı tonlar; hücre boyama renkleri soluk olduğu için ayrı)
 const GCOLORS = { red: '#dc2626', kirmizi: '#dc2626', green: '#16a34a', yesil: '#16a34a', blue: '#2563eb', mavi: '#2563eb', yellow: '#eab308', sari: '#eab308', orange: '#ea580c', turuncu: '#ea580c',
-  purple: '#7c3aed', mor: '#7c3aed', pink: '#db2777', pembe: '#db2777', gray: '#64748b', grey: '#64748b', gri: '#64748b', black: '#111827', siyah: '#111827', cyan: '#0891b2', turkuaz: '#0891b2' };
+  purple: '#7c3aed', mor: '#7c3aed', pink: '#db2777', pembe: '#db2777', gray: '#64748b', grey: '#64748b', gri: '#64748b', black: '#111827', siyah: '#111827', cyan: '#0891b2', turkuaz: '#0891b2', brown: '#92400e', kahverengi: '#92400e', kahve: '#92400e' };
 // renk ölçeğinin koyu ucu (üstündeki siyah yazı okunur kalsın diye GCOLORS'tan açık)
 const SCALE_COLORS = { blue: '#5a8ac6', mavi: '#5a8ac6', green: '#63be7b', yesil: '#63be7b', red: '#f8696b', kirmizi: '#f8696b', yellow: '#ffeb84', sari: '#ffeb84', orange: '#f7a35c', turuncu: '#f7a35c',
-  purple: '#9b7fd1', mor: '#9b7fd1', pink: '#ee82b4', pembe: '#ee82b4', gray: '#9aa3ad', grey: '#9aa3ad', gri: '#9aa3ad', cyan: '#4fb6c9', turkuaz: '#4fb6c9', white: '#ffffff', beyaz: '#ffffff' };
+  purple: '#9b7fd1', mor: '#9b7fd1', pink: '#ee82b4', pembe: '#ee82b4', gray: '#9aa3ad', grey: '#9aa3ad', gri: '#9aa3ad', cyan: '#4fb6c9', turkuaz: '#4fb6c9', white: '#ffffff', beyaz: '#ffffff', brown: '#b98b5e', kahverengi: '#b98b5e', kahve: '#b98b5e' };
 // veri çubuğu renkleri (Excel'in hazır çubuk renkleri)
 const BAR_COLORS = { blue: '#4f8ef7', mavi: '#4f8ef7', green: '#63c384', yesil: '#63c384', red: '#ff555a', kirmizi: '#ff555a', orange: '#ffb628', turuncu: '#ffb628', yellow: '#f2c811', sari: '#f2c811',
-  purple: '#9b59d0', mor: '#9b59d0', pink: '#ee6fa9', pembe: '#ee6fa9', cyan: '#008aef', turkuaz: '#22b8cf', gray: '#8a94a3', grey: '#8a94a3', gri: '#8a94a3' };
+  purple: '#9b59d0', mor: '#9b59d0', pink: '#ee6fa9', pembe: '#ee6fa9', cyan: '#008aef', turkuaz: '#22b8cf', gray: '#8a94a3', grey: '#8a94a3', gri: '#8a94a3', brown: '#b5651d', kahverengi: '#b5651d', kahve: '#b5651d' };
 const SET_W = new Set(['set', 'yerlestir', 'koy']);
 function rewriteSet(src) {
   let tk; try { tk = lex(src, true); } catch (e) { return src; }
@@ -5637,6 +5653,37 @@ const SPEAK_RULES = [
 ];
 // if KOŞUL İŞ else if KOŞUL2 İŞ2 else İŞ3 → her dal ayrı adım çifti (all if … then İŞ); sonraki dallar öncekilerin koşuluna uymayan satırlar.
 // Kısa dal: yalnız renk (else blue) ya da yalnız hedef (else to M) yazılırsa ilk dalın işi o parçası değiştirilerek kullanılır.
+// koşul kısaltmaları: if A, B < 2000 → if (A < 2000 and B < 2000) · if A < 200 B > 10 → if A < 200 and B > 10 (yan yana yazılan koşullar «ve» sayılır)
+function speakConds(t) {
+  const N = '[\\p{L}_][\\p{L}\\p{N}_]*', OP = '(?:[<>]=?|==|!=)', V = '(?:-?\\d+(?:[.,]\\d+)?|\u0001\\d+\u0001|[\\p{L}_][\\p{L}\\p{N}_]*)';
+  t = t.replace(new RegExp('(\\b(?:if|when|rule|live|and|or|not|eğer|eger)\\s+|\\(\\s*)(' + N + '(?:\\s*,\\s*(?:and\\s+|ve\\s+)?' + N + ')+)\\s*(' + OP + ')\\s*(' + V + ')', 'giu'),
+    (m, pre, list, op, v) => pre + '(' + list.split(/\s*,\s*(?:and\s+|ve\s+)?/i).map(c => c + ' ' + op + ' ' + v).join(' and ') + ')');
+  for (let k = 0; k < 8; k++) { const t2 = t.replace(new RegExp('(' + OP + '\\s*' + V + ')\\s*,?\\s+(?=' + N + '\\s*' + OP + ')', 'giu'), (m, a) => /\s(?:and|or|ve|veya)$/i.test(a) ? m : a + ' and '); if (t2 === t) break; t = t2; }
+  return t;
+}
+// canlı kural zinciri: rule [live] [if] A < 2000 color green else if A > 3000 color yellow else color brown
+//   → rule A < 2000 color green then rule not (A < 2000) and (A > 3000) color yellow then rule not (A < 2000) and not (A > 3000) color brown
+function speakRuleElse(t) {
+  t = t.replace(/(^|\bthen\s+)rule\s+(?:live\s+)?if\s+/gi, '$1rule ');
+  const isColor = w => Object.prototype.hasOwnProperty.call(COLORS, fold(w)) || /^#[0-9a-f]{3,8}$/i.test(w);
+  const STY = /(?:^|\s)(?=(?:make\s+|then\s+)?(?:(?:it|them|this)\s+)?(?:color|colour|paint|text|bold|renk|boya|kalin|kalın)\b)/i;
+  return t.replace(/(^|\bthen\s+)(rule\s(?:(?!\bthen\b)[^])*?\b(?:else|elif|otherwise)\b(?:(?!\bthen\b)[^])*)/gi, (m, pre, seg) => {
+    const tail = /\s+$/.exec(seg) ? ' ' : '';
+    const body = seg.replace(/^rule\s+/i, '').replace(/\blive\b/gi, ' ').replace(/\belif\b/gi, 'else if').replace(/\botherwise\b/gi, 'else').replace(/\bor\s+else\b/gi, 'else');
+    const B = [];
+    for (const raw of body.split(/\belse\b/i)) {
+      let x = raw.trim().replace(/^(?:and|then)\s+|\s+(?:and|then)$/gi, '').replace(/^if\s+/i, '').trim(); if (!x) return m;
+      let cond = '', sty = ''; const k = x.search(STY);
+      if (k >= 0) { cond = x.slice(0, k).trim(); sty = x.slice(k).trim().replace(/^(?:make|then)\s+/i, '').replace(/^(?:it|them|this)\s+/i, '').replace(/^(?:paint|colour|renk|boya)\b/i, 'color'); }
+      else { const w = x.split(/\s+/), last = w[w.length - 1]; if (!isColor(last)) return m; sty = 'color ' + last; cond = w.slice(0, -1).join(' ').replace(/\s+(?:make|then|is|to)$/i, ''); }
+      B.push({ cond, sty });
+    }
+    if (B.length < 2 || !B[0].cond || B.slice(1, -1).some(b => !b.cond)) return m;
+    const prev = [], out = [];
+    B.forEach((b, i) => { out.push('rule ' + (i ? prev.map(c => 'not (' + c + ')').concat(b.cond ? ['(' + b.cond + ')'] : []).join(' and ') : b.cond) + ' ' + b.sty); if (b.cond) prev.push(b.cond); });
+    return pre + out.join(' then ') + tail;
+  });
+}
 function speakElse(t) {
   t = t.replace(/\belif\b/gi, 'else if').replace(/\botherwise\b/gi, 'else').replace(/\bor\s+else\b/gi, 'else');
   if (!/\belse\b/i.test(t)) return null;
@@ -5684,9 +5731,16 @@ function speak(line, wb, si) {
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(?:column|col)\s+(\d+)\b/gi, (m, d) => nthCol(+d) || m);
   // üs ve yüzde: d^2 → d**2 · %18 / 18% → (18/100)
   t = t.replace(/\^/g, '**').replace(/%\s*(\d+(?:[.,]\d+)?)/g, (m, n) => '(' + n.replace(',', '.') + '/100)').replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
+  // grafik emir gibi: make graph to H2 x A y C · create a pie chart … · draw line graph … → add [tür] graph … ; graph of Tutar by Müşteri → graph x Müşteri y Tutar
+  {
+    const GT = Object.keys(GTYPES).join('|'), GW = '(?:graph|chart|plot|grafik|grafiği|grafigi)';
+    t = t.replace(new RegExp('(^|\\bthen\\s+|\\band\\s+|\\bve\\s+)(?:(?:please\\s+)?(?:make|create|draw|insert|show|plot|build|generate|give|put|do|yap|çiz|ciz|oluştur|olustur)\\s+)(?:me\\s+)?(?:(?:a|an|the|new|bir)\\s+)*(?:(' + GT + ')\\s+)?' + GW + '(?![\\p{L}\\p{N}_])', 'giu'), (m, pre, ty) => (/^(?:and|ve)\s/i.test(pre) ? 'then ' : pre) + 'add ' + (ty ? ty + ' ' : '') + 'graph');
+    t = t.replace(/\b(graph)\s+(?:of|for)\s+([\p{L}_][\p{L}\p{N}_]*)\s+(?:by|per|vs|versus|against|over)\s+([\p{L}_][\p{L}\p{N}_]*)/giu, '$1 x $3 y $2');
+    t = t.replace(/\b(add (?:[a-z]+ )?graph\b[^]*?)\s+(?:called|named|titled|with (?:the )?(?:title|name))\s+/gi, '$1 name ');
+  }
   // veri çubuğu / renk ölçeği emir gibi: make bar A color green · bar A green · A bar green solid · make scale A blue → rule A bar green
   {
-    const VW = '(?:data\\s*bars?|bars?|colou?r\\s+scale|scale|çubuk|cubuk|skala)', TG = '(?!(?:rule|color|colou?r|if|to|then|and|for|on|in|of)\\b)[\\p{L}_][\\p{L}\\p{N}_]*(?::[A-Za-z]{1,3}\\d+)?', ST = '(^|\\bthen\\s+|\\band\\s+|\\bve\\s+)';
+    const VW = '(?:data\\s*bars?|bars?|colou?r\\s+scale|scale|çubuk|cubuk|skala)(?!\\s+(?:graph|chart|grafik)\\b)', TG = '(?!(?:rule|color|colou?r|if|to|then|and|for|on|in|of|graph|chart|grafik)\\b)[\\p{L}_][\\p{L}\\p{N}_]*(?::[A-Za-z]{1,3}\\d+)?', ST = '(^|\\bthen\\s+|\\band\\s+|\\bve\\s+)';
     const kind = w => /scale|skala/i.test(w) ? 'scale' : 'bar';
     const TGL = TG + '(?:\\s*(?:,\\s*(?:(?:and|ve)\\s+)?|\\s(?:and|ve)\\s+)' + TG + ')*';
     const fix = (pre, tg, w, rest) => (/^(?:and|ve)\s/i.test(pre) ? 'then ' : pre) + 'rule ' + tg.replace(/\s*(?:,\s*(?:(?:and|ve)\s+)?|\s(?:and|ve)\s+)/giu, ',') + ' ' + kind(w) + (rest && rest.trim() ? ' ' + rest.trim() : '') + (/\s$/.test(rest || '') ? ' ' : '');
@@ -5700,6 +5754,8 @@ function speak(line, wb, si) {
   // B add them · add them from B → add B (adım bölünmeden önce: «add them» ayrı adım sanılmasın)
   t = t.replace(/(^|\bthen\s+|\band\s+)(?:from\s+)?([\p{L}_][\p{L}\p{N}_]*)\s+(?:add|append|include)\s+(?:them|it|this)(?=\s*(?:$|\bthen\b|\band\b))/giu, (m, a, c) => IT_W.has(fold(c)) ? m : a + 'add ' + c);
   t = t.replace(/\b(?:add|append|include)\s+(?:them|it|this)\s+from\s+([\p{L}_][\p{L}\p{N}_]*)/giu, 'add $1');
+  t = speakConds(t);
+  t = speakRuleElse(t);
   t = speakElse(t) || t;
   const sheets = wb && wb.sheets ? wb.sheets.map(s => s.name) : [];
   const COLS = '[\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*,\\s*[\\p{L}_][\\p{L}\\p{N}_]*)*';

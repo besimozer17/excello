@@ -996,6 +996,41 @@ test('çubuk / ölçek birden çok hedefe: make G8,H8,I8 bar green · ayrı dura
   wb = mk3(); await mustOk(wb, 'rule Adet > 5 and Fiyat > 5 color red'); eq(cfs(wb)[0].type, 'formula');
   for (const bad of ['rule G8,H8 bar green row', 'rule G8,Olmayan bar green', 'rule G8,H8 bar banana']) { wb = mk3(); ok(!(await run(wb, bad)).ok, bad + ' hata vermeli'); }
 });
+test('grafik emir gibi: make graph to H2 x Ad y Adet · koşuldan sonra name / size / to grafiğindir (kullanıcı 30.11)', async () => {
+  const ch = wb => (wb.sheets[wb.active].charts || [])[0];
+  for (const [cmd, type, title, pts] of [['make graph to H2 x Ad y Adet', 'column', '', 6], ['make graph to H2 x Ad y Adet name Satış', 'column', 'Satış', 6],
+    ['make graph to H2 x Ad y Adet if Adet > 20 name Büyük Satış', 'column', 'Büyük Satış', 3], ['add pie graph to H2 x Ad y Adet if Adet > 20 name Pay', 'pie', 'Pay', 3],
+    ['make a pie chart x Ad y Adet if Adet > 20 and Fiyat < 30 name Pay size 6x14 to H2', 'pie', 'Pay', 2], ['make bar graph to H2 x Ad y Adet name Satış color green', 'bar', 'Satış', 6],
+    ['create a line chart to H2 x Ad y Adet top 3 Adet name İlk', 'line', 'İlk', 3], ['make graph of Adet by Ad to H2 called Satış', 'column', 'Satış', 6],
+    ['draw graph to H2 x Ad y Adet if Durum == "Aktif" name Aktifler', 'column', 'Aktifler', 3], ['make graph x Ad y Adet if Adet > 20 to H2', 'column', '', 3]]) {
+    const wb = base(); await mustOk(wb, cmd); const c = ch(wb); ok(c, cmd + ': grafik yok');
+    const y = c.series[0].y, n = y.rows ? y.rows.length : y.r2 - y.r1 + 1;
+    eq([c.type, c.title, n, c.x > 500], [type, title, pts, true], cmd); ok(XCMD.isCommand(cmd, base()), cmd + ' komut sayılmalı');
+  }
+  let wb = base(); await mustOk(wb, 'add graph to H2 x Ad y Adet if Ad == "Ali" name Tek'); eq(ch(wb).title, 'Tek', 'koşuldaki Ad sütunu başlık sözcüğü sayılmaz');
+  wb = base(); await mustOk(wb, 'make Adet bar green then make graph to H2 x Ad y Adet'); eq([(wb.sheets[wb.active].cf || []).length, !!ch(wb)], [1, true]);
+  wb = base(); await mustOk(wb, 'make bar Adet green'); eq([(wb.sheets[wb.active].cf || [])[0].type, ch(wb) || null], ['bar', null], 'veri çubuğu grafik sanılmaz');
+});
+test('canlı kural zinciri: rule live if … color … else if … else … · if A, B < 2000 · if A < 200 B > 10 · brown (kullanıcı 30.11)', async () => {
+  const cfs = wb => (wb.sheets[wb.active].cf || []), col = (wb, c) => [1, 2, 3, 4, 5, 6].map(r => { const x = wb.cfStyle(wb.active, r, c); return (x && (x.bg || x.fc)) || null; });
+  const G = '#c6efce', Y = '#fff2a8', BR = '#e6ccb2';
+  // Adet: 10 30 50 0 100 7
+  for (const cmd of ['rule live if Adet <20 color  green else if Adet>40 color  yellow else color brown', 'rule Adet < 20 green else if Adet > 40 yellow else brown',
+    'rule if Adet < 20 color green elif Adet > 40 color yellow otherwise color brown', 'rule B < 20 color green else if B > 40 color yellow else color brown live']) {
+    const wb = base(); await mustOk(wb, cmd); eq(cfs(wb).length, 3, cmd); eq(col(wb, 1), [G, BR, Y, G, Y, G], cmd); eq(col(wb, 0), [null, null, null, null, null, null], cmd + ' (yalnız o sütun)');
+    ok(XCMD.isCommand(cmd, base()), cmd + ' komut sayılmalı');
+  }
+  let wb = base(); await mustOk(wb, 'rule Adet < 20 color green row else color brown row'); eq([col(wb, 0), cfs(wb).length], [[G, BR, BR, G, BR, G], 2]);
+  wb = base(); await mustOk(wb, 'rule Adet < 20 color green else if Adet > 40 text red bold else color brown then rule Fiyat bar blue'); eq(cfs(wb).map(x => x.type), ['lt', 'formula', 'formula', 'bar']);
+  // kısaltılmış koşullar: virgüllü sütunlar ve yan yana koşullar «ve» sayılır (Adet / Fiyat: 10/5 30/40 50/20 0/0 100/1 7/8)
+  wb = base(); await mustOk(wb, 'rule if Adet,Fiyat<20 color green'); eq(col(wb, 0), [G, null, null, G, null, G]);
+  wb = base(); await mustOk(wb, 'rule Adet>20 Fiyat>10 color green'); eq(col(wb, 0), [null, G, G, null, null, null]);
+  wb = base(); await mustOk(wb, 'rule live if B,C<20 color green else if B>20 C>10 color yellow else color brown'); eq(col(wb, 0), [G, Y, Y, G, BR, G]);
+  wb = base(); await mustOk(wb, 'color green if Adet, Fiyat < 20'); eq([1, 2, 3, 4, 5, 6].map(r => bg(wb, 'A' + (r + 1))), [G, null, null, G, null, G]);
+  wb = base(); await mustOk(wb, 'list Ad if Adet>20 Fiyat>10 to K'); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], ['Veli', 'Ayşe', null]);
+  wb = base(); await mustOk(wb, 'A2:A3 color brown'); eq(bg(wb, 'A2'), BR); await mustOk(wb, 'A2 color kahverengi'); eq(bg(wb, 'A2'), BR);
+  wb = base(); await mustOk(wb, 'rule Adet > 5 and Fiyat > 5 color red'); eq(cfs(wb).length, 1, 'olağan ifade değişmez');
+});
 test('del hücreyi normale döndürür (içerik + renk + kural), clear yalnız içeriği siler; başlığı silinen süzgeç kalkar (kullanıcı 30.11)', async () => {
   let wb = base(); await mustOk(wb, 'A2:A4 color green'); ok(bg(wb, 'A2'), 'önce boyanmalı');
   await mustOk(wb, 'del A2:A3'); eq([val(wb, 'A2'), bg(wb, 'A2'), bg(wb, 'A3')], [null, null, null]); ok(bg(wb, 'A4') && val(wb, 'A4') === 'Ayşe', 'silinmeyen hücre kalmalı');
