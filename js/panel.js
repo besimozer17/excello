@@ -184,6 +184,14 @@ function infoImg() {
   } catch (e) { infoImgUrl = INFO_IMG; }
   return infoImgUrl;
 }
+// «Bütün yazımlar»: girdinin her geçerli yazımı + kısa sonucu (motorun kartındaki c.uses; testte hepsi gerçekten çalıştırılır)
+function usesBox(c, onPick) {
+  if (!c.uses || !c.uses.length) return null;
+  return h('div', { class: 'xi-uses' }, h('small', { class: 'xi-uses-h', text: 'Bütün yazımlar (' + c.uses.length + ') · tıklayınca çubuğa yazılır' }),
+    ...c.uses.map(u => h('div', { class: 'xi-use' },
+      h('code', { class: 'xi-use-c', tabindex: '0', role: 'button', title: 'Çubuğa yaz', text: u[0], onclick: () => onPick(u[0]), onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); onPick(u[0]); } } }),
+      u[1] ? h('span', { class: 'xi-use-o', text: '→ ' + u[1] }) : null)));
+}
 function infoCards() { return ((XC() && XC().CARDS) || []).filter(c => !(c.kind === 'formula' && !c.dict)); }
 function infoGroup(c) { return c.dict ? String(c.cat || '').replace(/^Sözlük\s*·\s*/, '') : 'Tarif · ' + c.cat; }
 const firstSentence = s => { s = String(s || ''); const m = /^.*?[.!?](?=\s|$)/.exec(s); return m ? m[0] : s; };
@@ -461,13 +469,14 @@ function info(host, o) {
       : ex[0] === '=' ? h('pre', { class: 'xi-code', text: ex }) : h('pre', { class: 'xi-code' + (multi ? ' ml' : ''), html: hlCommand(ex).html });
     const rest = String(c.desc || '').slice(firstSentence(c.desc).length).trim();
     const more = rest || c.ex2 ? h('details', { class: 'xi-more' }, h('summary', { text: 'Ayrıntı' }), rest ? h('p', { text: rest }) : null, c.ex2 ? h('p', null, h('small', { text: 'Ayrıca: ' }), h('code', { text: c.ex2 })) : null) : null;
+    const uses = usesBox(c, ex2 => { if (XC().isDef(ex2)) { copyText(ex2); U.toast('✓ Kopyalandı (Fonksiyonlar sekmesine yapıştırın)'); } else { d.close(null); host.insertText(ex2); } });
     const acts = h('div', { class: 'xi-acts' },
       h('button', { class: 'xp-btn sm primary', type: 'button', 'data-act': 'try', title: 'Tablonuzda ön izlemeyle dener; onaylamadan yazmaz', onclick: async () => { d.hide(true); let r = null; try { r = await infoTry(host, c); } catch (e) { console.error(e); } if (!d.back.isConnected) return; if (r && (r.ok || !r.cancelled)) d.close(null); else d.hide(false); } }, h('span', { html: icon('eye') }), 'Dene'),
       c.kind !== 'def' ? h('button', { class: 'xp-btn sm', type: 'button', 'data-act': 'bar', onclick: () => { d.close(null); host.insertText(ex); } }, h('span', { html: icon('plus') }), 'Çubuğa yaz') : null,
       h('button', { class: 'xp-btn sm', type: 'button', 'data-act': 'copy', onclick: () => { copyText(ex); U.toast('✓ Kopyalandı'); } }, h('span', { html: icon('copy') }), 'Kopyala'));
     const el = h('article', { class: 'xi-e', 'data-id': c.id },
       h('div', { class: 'xi-h' }, h('span', { class: 'xi-k k-' + (c.kind || 'command'), text: c.kind === 'def' ? 'def' : ex[0] === '=' ? 'fx' : '›_' }), h('b', { class: 'xi-t', text: c.title }), syn),
-      h('p', { class: 'xi-s', text: firstSentence(c.desc) }), code, more, h('div', { class: 'xi-slot' }), acts);
+      h('p', { class: 'xi-s', text: firstSentence(c.desc) }), code, uses, more, h('div', { class: 'xi-slot' }), acts);
     if (io) io.observe(el); else setTimeout(() => fill(el), 0);
     return el;
   }
@@ -1357,7 +1366,7 @@ function engineWords() {
   }
   // komut başı olabilen sözcükler: sözlük / tarif örneklerinin ilk sözcüğü (list, lookup, graph, rule…) + ayrıştırıcının ana komutları
   for (const c of C) { const m = /^\s*([\p{L}]+)(?=[\s]|$)/u.exec(String(c.example || '')); if (m && (words.has(lower(m[1])) || KW[fold(m[1])])) starts.add(lower(m[1])); }
-  for (const k of Object.keys(KW)) { const v = KW[k]; if (['list', 'new', 'del', 'move', 'color', 'append', 'copy', 'duplicate', 'rows', 'choose', 'sum', 'avg', 'count', 'min', 'max', 'to', 'unique', 'sort', 'top', 'bottom'].includes(v)) starts.add(k); }
+  for (const k of Object.keys(KW)) { const v = KW[k]; if (['list', 'new', 'del', 'move', 'color', 'append', 'copy', 'duplicate', 'rows', 'choose', 'sum', 'avg', 'count', 'min', 'max', 'to', 'unique', 'sort', 'top', 'bottom', 'random', 'shuffle'].includes(v)) starts.add(k); }
   for (const k of Object.keys(KW)) add(KW[k]);
   try { Object.keys(XC().GTYPES || {}).forEach(g => { if (/^[a-z]+$/.test(g)) add(g); }); } catch (e) { }
   KW_EXTRA.forEach(w => add(w));
@@ -1876,7 +1885,7 @@ function cardScore(c, q) {
   if (w.some(x => x.startsWith(f))) return 1;
   if (String(c.syn || '').split(',').some(s => ff(s.trim()).startsWith(f))) return 2;
   if (t.includes(f)) return 3;
-  return ff(c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + c.example + ' ' + (c.ex2 || '') + ' ' + (c.en || '') + ' ' + c.cat).includes(f) ? 5 : 9;
+  return ff(c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + c.example + ' ' + (c.ex2 || '') + ' ' + (c.en || '') + ' ' + c.cat + ' ' + (c.uses || []).map(u => u.join(' ')).join(' ')).includes(f) ? 5 : 9;
 }
 
 // 2) Formül kartları
@@ -1921,6 +1930,8 @@ function renderCards(el, host, panel) {
         if (c.need) det.append(h('p', { class: 'xp-muted', text: c.need === 'file' ? 'Çalıştırınca dosya penceresi açılır.' : 'Çalıştırınca seçim / arama kutusu açılır.' }));
       } else if (c.kind === 'def') det.append(h('pre', { class: 'xp-ex-pre', html: c.template.split('\n').map(hlPyLine).join('\n') }));
       else det.append(h('div', { class: 'xp-ex' }, h('small', { text: 'Örnek' }), h('code', { html: hlCommand(c.template).html })));
+      const ub = usesBox(c, ex2 => { touch(c.id); if (XC().isDef(ex2)) { copyText(ex2); U.toast('✓ Kopyalandı'); } else host.insertText(ex2); });
+      if (ub) det.append(ub);
       const acts = h('div', { class: 'xp-card-a' });
       if (c.kind === 'def') {
         acts.append(h('button', { class: 'xp-btn sm primary', onclick: () => { touch(c.id); const wb = host.wb(); wb.code = upsertDef(wb.code || '', c.template); wb.dirty = true; try { wb.emit(); } catch (e) { } panel.show('funcs'); panels.forEach(p => p.refresh()); U.toast('✓ Fonksiyonlara eklendi'); } }, h('span', { html: icon('plus') }), 'Fonksiyonlara ekle'));

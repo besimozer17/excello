@@ -569,3 +569,11 @@ html.dark .af-chip { box-shadow: inset 0 0 0 1px rgba(255,255,255,.4); }
 .af-sheet .af-sw { height: 40px; }
 /* süzgeç yongasındaki renk kutucuğu */
 .m-chip .af-chip { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; margin: 0 2px; }
+
+/* F1 Bilgi + Sözlük: bütün yazımlar (c.uses) */
+.xi-uses { margin: 6px 0 8px; padding: 6px 8px; border-radius: 8px; background: var(--soft, rgba(127,127,127,.08)); font-size: 12.5px; }
+.xi-uses-h { display: block; color: var(--muted, #71717a); margin-bottom: 4px; }
+.xi-use { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; padding: 1px 0; }
+.xi-use-c { cursor: pointer; white-space: pre-wrap; word-break: break-word; }
+.xi-use-c:hover, .xi-use-c:focus { text-decoration: underline; outline: none; }
+.xi-use-o { color: var(--muted, #71717a); }

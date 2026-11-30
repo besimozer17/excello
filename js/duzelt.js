@@ -46,7 +46,7 @@ function near(w, pool, max) {
 
 // ================= sözcük dağarcığı: motorun kendisinden (XCMD.KEYWORDS + sözlük örnekleri); yeni sözcükler kendiliğinden girer =================
 let VOC = null;
-const MAIN = ['list', 'new', 'del', 'move', 'color', 'append', 'copy', 'duplicate', 'rows', 'choose', 'sum', 'avg', 'count', 'min', 'max', 'unique', 'sort', 'top', 'bottom', 'link', 'apply'];
+const MAIN = ['list', 'new', 'del', 'move', 'color', 'append', 'copy', 'duplicate', 'rows', 'choose', 'sum', 'avg', 'count', 'min', 'max', 'unique', 'sort', 'top', 'bottom', 'link', 'apply', 'random', 'shuffle'];
 function vocab() {
   const C = XC().CARDS || [], KW = XC().KEYWORDS || {}, key = C.length + ':' + Object.keys(KW).length;
   if (VOC && VOC.key === key) return VOC;
@@ -54,6 +54,8 @@ function vocab() {
   const addW = w => { w = String(w || '').trim(); if (/^[a-zçğıöşü]+$/.test(w)) all.add(fold(w)); };
   Object.keys(KW).forEach(addW);
   for (const c of C) {
+    // bütün yazımların (c.uses) yalnız ilk sözcüğü: komut başı (title · shuffle · random …); içteki işlev adları (pi) sözcük sayılmaz
+    for (const u of c.uses || []) { const w0 = (/^\s*([a-zçğıöşü]+)(?![\p{L}\p{N}_(])/u.exec(u[0]) || [])[1]; if (w0 && w0 !== 'def') { addW(w0); starts.add(fold(w0)); } }
     for (const src of [c.template, c.example, c.ex2]) {
       const s = String(src || ''); if (!s || s[0] === '=' || /^\s*def\s/i.test(s)) continue;
       const ws = s.replace(/"[^"]*"|'[^']*'|`[^`]*`/g, ' ').match(/[\p{L}_][\p{L}\p{N}_]*/gu) || [];

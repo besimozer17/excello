@@ -2283,6 +2283,183 @@ test('def içinde sütun özeti: avg(Tutar) = bütün sütun (tek değer, AVERAG
   wb = satis(); wb.code = 'def P(Adet): return product([Adet])'; await mustOk(wb, 'P() to I'); eq([val(wb, 'I2'), val(wb, 'I4')], [2, 4]);
 });
 
+// =================== rastgele (random · shuffle · rastgele sayı) + metin biçimi + yeni işlevler (v57, kullanıcı 30.11) ===================
+// tohumlu üreteç: sonuçlar her koşuda aynı (XCMD.setRandom); testler yine de özellik denetler (permütasyon, aralık, adet)
+function seeded(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const ADLAR = ['Ali', 'Veli', 'Ayşe', 'Fatma', 'Can', 'Ece'];
+const OW = { overwrite: true, confirm: async () => true };
+test('random: rastgele satır (list gibi) · sayı başta / sonda / list içinde · koşuldan sonra seçer · 0 / eksi hata · fazla sayı = hepsi', async () => {
+  XCMD.setRandom(seeded(7));
+  try {
+    let wb = base(), r = await mustOk(wb, 'random B, A');
+    eq(r.list.headers, ['Adet', 'Ad']); eq(r.list.rows.map(x => x[1]).slice().sort(), ADLAR.slice().sort(), 'hepsi, permütasyon');
+    ok(r.list.rows.map(x => x[1]).join() !== ADLAR.join(), 'sıra değişti');
+    ok(r.list.rows.every(x => { const i = ADLAR.indexOf(x[1]); return String([10, 30, 50, 0, 100, 7][i]) === x[0]; }), 'satırlar birlikte kalır');
+    for (const f of ['random 3 B, A', 'random B, A 3', 'list B, A random 3', 'rastgele 3 B, A', 'list B, A sort random 3']) {
+      r = await mustOk(base(), f); eq(r.list.rows.length, 3, f); eq(new Set(r.list.rows.map(x => x[1])).size, 3, f + ': yinelenmez');
+    }
+    wb = base(); await mustOk(wb, 'random 2 A to K'); ok(ADLAR.includes(val(wb, 'K2')) && ADLAR.includes(val(wb, 'K3')) && val(wb, 'K2') !== val(wb, 'K3') && val(wb, 'K4') == null, 'to K: 2 satır');
+    wb = base(); await mustOk(wb, 'list A if Adet > 20 random 2 to K'); ok(['Veli', 'Ayşe', 'Can'].includes(val(wb, 'K2')) && ['Veli', 'Ayşe', 'Can'].includes(val(wb, 'K3')) && val(wb, 'K4') == null, 'önce süz sonra seç');
+    wb = base(); r = await mustOk(wb, 'random 10 A to K'); has(r.messages.join(' '), '6 satır var'); eq(colVals(wb, 'K', 2, 7).slice().sort(), ADLAR.slice().sort());
+    wb = base(); await mustOk(wb, 'random 1 A to K1'); ok(ADLAR.includes(val(wb, 'K1')) && val(wb, 'K2') == null, 'kura: tek hücre');
+    wb = base(); await mustOk(wb, 'list A, B random 3 sort B desc to K'); const ks = colVals(wb, 'L', 2, 4); eq(ks, ks.slice().sort((x, y) => y - x), 'random + sort: seçilenler sıralı');
+    for (const f of ['random 0 A', 'random -2 A to K', 'random 1.5 A']) { r = await run(base(), f); ok(!r.ok, f); has(r.error, '1 ya da büyük', f); }
+    r = await run(base(), 'list A random 3 to Sayfa2!A1 live'); ok(!r.ok); has(r.error, 'canlı listede');
+    r = await run(base(), 'list A random 3 same row to K'); ok(!r.ok); has(r.error, 'random');
+    // boyama: rastgele 2 satır
+    wb = base(); await mustOk(wb, 'color green random 2'); eq([2, 3, 4, 5, 6, 7].filter(n => bg(wb, 'A' + n)).length, 2);
+    // a column named Random still reachable with backticks; random() call still a function
+    wb = base(); await mustOk(wb, 'list random() to K'); ok(typeof val(wb, 'K2') === 'number' && val(wb, 'K2') >= 0 && val(wb, 'K2') < 1);
+  } finally { XCMD.setRandom(null); }
+});
+test('random birleşim matrisi: her parça (to · to Sayfa2 to D · to I and K · if · name · color · then) sırayla uygulanır', async () => {
+  XCMD.setRandom(seeded(11));
+  try {
+    const bases = ['random 2 A, B', 'list A, B random 2', 'random A, B 2', 'rastgele 2 A, B'];
+    const tails = [
+      [' to K', w => ADLAR.includes(val(w, 'K2')) && ADLAR.includes(val(w, 'K3')) && val(w, 'K4') == null && typeof val(w, 'L2') === 'number'],
+      [' to K name X, Y', w => val(w, 'K1') === 'X' && val(w, 'L1') === 'Y'],
+      [' to K color green', w => bg(w, 'K2') === '#c6efce' && bg(w, 'K3') === '#c6efce' && !bg(w, 'K4')],
+      [' to Sayfa2 to F', w => ADLAR.includes(val(w, 'F2', 'Sayfa2')) && ADLAR.includes(val(w, 'F3', 'Sayfa2'))],
+      [' to I and K', w => ADLAR.includes(val(w, 'I2')) && typeof val(w, 'K2') === 'number' && val(w, 'J2') == null],
+      [' if Adet > 20 to K', w => ['Veli', 'Ayşe', 'Can'].includes(val(w, 'K2')) && ['Veli', 'Ayşe', 'Can'].includes(val(w, 'K3'))],
+      [' to K then color them yellow', w => bg(w, 'K2') === '#fff2a8' && bg(w, 'L3') === '#fff2a8'],
+      [' to K5', w => ADLAR.includes(val(w, 'K5')) && ADLAR.includes(val(w, 'K6')) && val(w, 'K7') == null]
+    ];
+    for (const b of bases) for (const [t, chk] of tails) { const wb = base(); await mustOk(wb, b + t, OW); ok(chk(wb), b + t); }
+  } finally { XCMD.setRandom(null); }
+});
+test('shuffle / karıştır / sort random: tablo yerinde karışır (satırlar bütün, formül izler, geri al); if / rows yalnız o satırlar', async () => {
+  XCMD.setRandom(seeded(3));
+  try {
+    const rowsOf = wb => [2, 3, 4, 5, 6, 7].map(n => [val(wb, 'A' + n), val(wb, 'B' + n), val(wb, 'C' + n)]);
+    for (const f of ['shuffle', 'karıştır', 'sort random']) {
+      const wb = base(); wb.sheets[0].cells.set(XM.key(1, 7), { v: null, f: 'B2*2', s: null }); wb.recalc();
+      const before = rowsOf(wb), r = await mustOk(wb, f); has(r.messages.join(' '), 'karıştırıldı', f);
+      const after = rowsOf(wb); ok(J(after) !== J(before), f + ': sıra değişti'); eq(after.map(J).sort(), before.map(J).sort(), f + ': satırlar bütün');
+      const aliRow = after.findIndex(x => x[0] === 'Ali') + 2; eq(fml(wb, 'H' + aliRow), 'B' + aliRow + '*2', f + ': formül satırıyla gider');
+      wb.undo(); eq(rowsOf(wb), before, f + ': geri al');
+    }
+    let wb = base(); await mustOk(wb, 'shuffle if Durum == "Aktif"');
+    eq([3, 5, 7].map(n => val(wb, 'A' + n)), ['Veli', 'Fatma', 'Ece'], 'uymayanlar yerinde'); eq([2, 4, 6].map(n => val(wb, 'A' + n)).sort(), ['Ali', 'Ayşe', 'Can'].sort());
+    wb = base(); await mustOk(wb, 'shuffle rows 2:4'); eq([5, 6, 7].map(n => val(wb, 'A' + n)), ['Fatma', 'Can', 'Ece']);
+    wb = base(); await mustOk(wb, 'shuffle A, B to K'); eq(colVals(wb, 'A', 2, 7), ADLAR, 'kaynak / hedef yazılınca tablo değişmez'); eq(colVals(wb, 'K', 2, 7).slice().sort(), ADLAR.slice().sort());
+    let r = await run(base(), 'shuffle color green'); ok(!r.ok); has(r.error, 'yerinde karıştırır');
+    ok(XCMD.isCommand('shuffle', base()) && XCMD.isCommand('sort random', base()) && XCMD.isCommand('karıştır', base()) && XCMD.isCommand('random 2 A, B', base()));
+  } finally { XCMD.setRandom(null); }
+});
+test('rastgele sayı: random 1 100 · 1 to 100 · between · ondalık · 0–1 · tek hücre · aralık · çok hedef · name / color / if · link formülü', async () => {
+  XCMD.setRandom(seeded(5));
+  try {
+    const ints = (a, lo, hi) => a.every(v => Number.isInteger(v) && v >= lo && v <= hi);
+    for (const f of ['random 1 100 to K', 'random 1 to 100 to K', 'random between 1 and 100 to K', 'rastgele 1 100 to K', 'random 100 1 to K', 'random 1-100 to K']) {
+      const wb = base(); await mustOk(wb, f); ok(ints(colVals(wb, 'K', 2, 7), 1, 100), f); ok(fml(wb, 'K2') == null, f + ': değer (formül değil)');
+    }
+    let wb = base(); await mustOk(wb, 'random 0.5 2.5 to K'); ok(colVals(wb, 'K', 2, 7).every(v => v >= 0.5 && v <= 2.5 && Math.round(v * 10) === v * 10), 'tek ondalık');
+    wb = base(); await mustOk(wb, 'random to K'); ok(colVals(wb, 'K', 2, 7).every(v => v >= 0 && v < 1));
+    wb = base(); await mustOk(wb, 'random 1 6 to K5'); ok(ints([val(wb, 'K5')], 1, 6) && val(wb, 'K6') == null && val(wb, 'K4') == null, 'tek hücre');
+    wb = base(); await mustOk(wb, 'random 1 6 to K5:K8'); ok(ints(colVals(wb, 'K', 5, 8), 1, 6) && val(wb, 'K9') == null, 'aralık');
+    wb = base(); await mustOk(wb, 'random 1 6 to K2:L3'); ok(ints([val(wb, 'K2'), val(wb, 'L2'), val(wb, 'K3'), val(wb, 'L3')], 1, 6) && val(wb, 'K4') == null, 'iki sütunlu aralık');
+    wb = base(); await mustOk(wb, 'random 1 100 to I and K'); ok(ints(colVals(wb, 'I', 2, 7), 1, 100) && ints(colVals(wb, 'K', 2, 7), 1, 100) && val(wb, 'J2') == null);
+    wb = base(); await mustOk(wb, 'random 1 100 to K name Puan color green'); eq([val(wb, 'K1'), bg(wb, 'K2')], ['Puan', '#c6efce']);
+    wb = base(); await mustOk(wb, 'random 1 100 to K if Durum == "Aktif"'); ok(ints(colVals(wb, 'K', 2, 4), 1, 100) && val(wb, 'K5') == null, 'yalnız uyan satır sayısı');
+    wb = base(); await mustOk(wb, 'random 1 6 to Sayfa2 to F', OW); ok(ints(colVals(wb, 'F', 2, 7, 'Sayfa2'), 1, 6));
+    wb = base(); await mustOk(wb, 'random 1 100 to K then color them red if > 50'); ok([2, 3, 4, 5, 6, 7].every(n => (val(wb, 'K' + n) > 50) === (bg(wb, 'K' + n) === '#ffc7ce')), 'then + öznesiz koşul');
+    wb = base(); await mustOk(wb, 'random 1 100 to K link'); eq(fml(wb, 'K2'), 'RANDBETWEEN(1,100)'); ok(ints(colVals(wb, 'K', 2, 7), 1, 100));
+    wb = base(); await mustOk(wb, 'random 0.5 2.5 to K link'); eq(fml(wb, 'K2'), 'ROUND(0.5+RAND()*(2.5-0.5),1)');
+    // boş sayfa: hücre hedefinde çalışır, sütun hedefinde açık ileti
+    wb = base(); wb.active = 2; await mustOk(wb, 'random 1 6 to A1:A3', { si: 2 }); ok(ints(colVals(wb, 'A', 1, 3, 'Arsiv'), 1, 6));
+    ok(XCMD.isCommand('random 1 100 to K', base()) && XCMD.isCommand('list randint(1, 6) to K', base()));
+  } finally { XCMD.setRandom(null); }
+});
+test('rastgele işlevler (def + ifade): random randint uniform randrange choice rand randbetween random.randint; formül yalnız link ile', async () => {
+  XCMD.setRandom(seeded(9));
+  try {
+    let wb = base(); await mustOk(wb, 'list randint(1, 6), uniform(2, 3), randrange(0, 100, 10), choice("x", "y"), random(), rand(), randbetween(5, 5) to K');
+    for (let n = 2; n <= 7; n++) {
+      const [a, b, c, d, e, f, g] = ['K', 'L', 'M', 'N', 'O', 'P', 'Q'].map(L => val(wb, L + n));
+      ok(Number.isInteger(a) && a >= 1 && a <= 6 && b >= 2 && b <= 3 && c % 10 === 0 && c >= 0 && c <= 90 && ['x', 'y'].includes(d) && e >= 0 && e < 1 && f >= 0 && f < 1 && g === 5, 'satır ' + n);
+    }
+    ok(fml(wb, 'K2') == null, 'değer yazılır');
+    wb = base(); wb.code = 'import random\ndef Zar(): return random.randint(1, 6)\ndef Kura(Ad): return choice(Ad, "-")'; await mustOk(wb, 'Zar()'); await mustOk(wb, 'Kura()');
+    ok(colVals(wb, 'G', 2, 7).every(v => v >= 1 && v <= 6) && fml(wb, 'G2') == null, 'def: değer (formül her hesapta değişirdi)');
+    ok([2, 3, 4, 5, 6, 7].every(n => val(wb, 'H' + n) === '-' || val(wb, 'H' + n) === val(wb, 'A' + n)));
+    wb = base(); await mustOk(wb, 'list random.randint(1, 6) to K'); ok(colVals(wb, 'K', 2, 7).every(v => v >= 1 && v <= 6));
+    wb = base(); await mustOk(wb, 'list choice("a", "b", "c") to K link'); eq(fml(wb, 'K2'), 'CHOOSE(RANDBETWEEN(1,3),"a","b","c")');
+    let r = await run(base(), 'list randint(5, 1) to K'); ok(r.ok); eq(val((await (async () => { const w = base(); await run(w, 'list randint(5, 1) to K'); return w; })()), 'K2'), '#NUM!');
+    r = await run(base(), 'list randrange(5, 5) to K'); ok(r.ok);
+    // tohum: aynı tohum aynı sonuç
+    const one = async () => { XCMD.setRandom(seeded(42)); const w = base(); await mustOk(w, 'random 1 1000 to K'); return colVals(w, 'K', 2, 7); };
+    eq(await one(), await one());
+  } finally { XCMD.setRandom(null); }
+});
+test('harf biçimi: title / capitalize / proper / make upper / first letter upper / capital / sentence / upper / lower / trim; to · if · then · çok sütun; Türkçe i/İ', async () => {
+  const fx = () => mk({ Sayfa1: [['Ad', 'Şehir', 'Not'], ['ahmet yılmaz', 'izmir', '  boş  '], ['İSMAİL ÖZTÜRK', 'İSTANBUL', 'x'], ['ılgaz ışık', 'ığdır', 'y']] });
+  const T3 = ['Ahmet Yılmaz', 'İsmail Öztürk', 'Ilgaz Işık'];
+  for (const f of ['title Ad', 'capitalize Ad', 'proper Ad', 'make title Ad', 'make upper Ad', 'make Ad upper', 'make first letter upper Ad', 'first letter upper Ad', 'capital Ad', 'capitals Ad', 'make Ad capital', 'uppercase first letter Ad', 'capitalize first letter Ad', 'make the first letters of Ad uppercase', 'title case Ad']) {
+    const wb = fx(); await mustOk(wb, f, OW); eq(colVals(wb, 'A', 2, 4), T3, f);
+  }
+  // sıra serbest: Sütun title (not: «Ad» başlığı `name` sözcüğünün Türkçesi olduğundan «Ad title» başlık yazımı sayılır; öteki sütunlarla)
+  for (const f of ['Şehir title', 'Şehir title case', 'Şehir baş harf büyük', 'make Şehir upper', 'make Şehir capital']) { const w = fx(); await mustOk(w, f, OW); eq(colVals(w, 'B', 2, 4), ['İzmir', 'İstanbul', 'Iğdır'], f); }
+  let wb = fx(); await mustOk(wb, 'upper Ad', OW); eq(colVals(wb, 'A', 2, 4), ['AHMET YILMAZ', 'İSMAİL ÖZTÜRK', 'ILGAZ IŞIK']);
+  wb = fx(); await mustOk(wb, 'make Ad all caps', OW); eq(val(wb, 'A2'), 'AHMET YILMAZ');
+  wb = fx(); await mustOk(wb, 'lower Ad', OW); eq(colVals(wb, 'A', 2, 4), ['ahmet yılmaz', 'ismail öztürk', 'ılgaz ışık']);
+  wb = fx(); await mustOk(wb, 'trim Not', OW); eq(val(wb, 'C2'), 'boş');
+  wb = fx(); await mustOk(wb, 'sentence Ad', OW); eq(colVals(wb, 'A', 2, 4), ['Ahmet yılmaz', 'İsmail öztürk', 'Ilgaz ışık'], 'yalnız ilk harf');
+  wb = fx(); await mustOk(wb, 'title Ad to K'); eq(colVals(wb, 'K', 2, 4), T3); eq(val(wb, 'A2'), 'ahmet yılmaz', 'kaynak değişmez');
+  wb = fx(); await mustOk(wb, 'make upper Ad to K name İsim'); eq([val(wb, 'K1'), val(wb, 'K2')], ['İsim', 'Ahmet Yılmaz']);
+  wb = fx(); await mustOk(wb, 'title Ad, Şehir', OW); eq([val(wb, 'A2'), val(wb, 'B2'), val(wb, 'B4')], ['Ahmet Yılmaz', 'İzmir', 'Iğdır']);
+  wb = fx(); await mustOk(wb, 'title Ad, Şehir to K'); eq([val(wb, 'K2'), val(wb, 'L2')], ['Ahmet Yılmaz', 'İzmir']);
+  wb = fx(); await mustOk(wb, 'upper Ad if Şehir == "izmir"', OW); eq(colVals(wb, 'A', 2, 4), ['AHMET YILMAZ', 'İSMAİL ÖZTÜRK', 'ılgaz ışık'], 'yalnız uyan satır, yerinde');
+  wb = fx(); await mustOk(wb, 'title Ad then color it green', OW); eq([val(wb, 'A4'), bg(wb, 'A4')], ['Ilgaz Işık', '#c6efce']);
+  wb = fx(); await mustOk(wb, 'list title(Ad), capitalize(Ad), swapcase(Şehir), Ad.capitalize() to K'); eq([val(wb, 'K2'), val(wb, 'L3'), val(wb, 'M2'), val(wb, 'N4')], ['Ahmet Yılmaz', 'İsmail öztürk', 'İZMİR', 'Ilgaz ışık']);
+  // yerinde yazma önce sorar (overwrite olmadan)
+  const r = await run(fx(), 'title Ad'); ok(r.needConfirm || r.ok);
+  ok(XCMD.isCommand('title Ad', fx()) && XCMD.isCommand('make upper Ad', fx()) && !XCMD.isCommand('upper deck', fx()));
+});
+test('yeni işlevler: metin (left right mid replace contains startswith endswith zfill find count is…) · tarih (weekday weeknum days edate eomonth hour) · değer = Excel formülü', async () => {
+  const fx = () => mk({ Sayfa1: [['Ad', 'Tarih', 'No'], ['Kalem', D('2026-11-20'), 7], ['Defter', D('2026-12-31'), 120], ['Silgi', D('2027-01-01'), 5]] });
+  let wb = fx(); await mustOk(wb, 'list left(Ad, 2), right(Ad, 2), mid(Ad, 2, 3), replace(Ad, "e", "E"), contains(Ad, "KAL"), startswith(Ad, "de"), endswith(Ad, "gi"), zfill(No, 4) to K');
+  eq(['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R'].map(L => val(wb, L + 2)), ['Ka', 'em', 'ale', 'KalEm', true, false, false, '0007']);
+  eq(['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R'].map(L => val(wb, L + 4)), ['Si', 'gi', 'ilg', 'Silgi', false, false, true, '0005']);
+  wb = fx(); await mustOk(wb, 'list Ad.find("l"), Ad.count("e"), str(No).zfill(5), Ad.isalpha(), str(No).isdigit(), Ad.isupper(), Ad.swapcase(), isnumber(No), isblank(No) to K');
+  eq(['K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S'].map(L => val(wb, L + 3)), [-1, 2, '00120', true, true, false, 'dEFTER', true, false]);
+  wb = fx(); await mustOk(wb, 'list weekday(Tarih), isoweekday(Tarih), weeknum(Tarih), days("31.12.2026", Tarih), edate(Tarih, 1), eomonth(Tarih, 0), hour(Tarih) to K');
+  eq(['K', 'L', 'M', 'N', 'P', 'Q'].map(L => val(wb, L + 2)), [4, 5, 47, 41, XF.parseDateLoose('2026-11-30').v, 0]);
+  eq([val(wb, 'M3'), val(wb, 'M4')], [53, 53], 'ISO hafta: 31.12.2026 ve 01.01.2027 → 53');
+  eq(wb.display(0, 1, 14), '20.12.2026', 'edate tarih biçimli'); eq(wb.display(0, 1, 10), '4', 'weekday düz sayı (Tarih biçimi alınmaz)');
+  // def → gerçek Excel formülü (değer JS ile denetlenir)
+  wb = fx(); wb.code = 'def Bas(Ad): return capitalize(Ad)\ndef Gun(Tarih): return weekday(Tarih)\ndef Kod(No): return zfill(No, 4)\ndef Var(Ad): return contains(Ad, "e")\ndef Kac(Ad): return Ad.count("e")';
+  for (const [f, fx2] of [['Bas()', 'UPPER(LEFT(A2,1))&LOWER(MID(A2,2,LEN(A2)))'], ['Gun()', 'WEEKDAY(B2,2)-1'], ['Kod()', 'REPT("0",MAX(0,4-LEN(C2)))&C2'], ['Var()', 'ISNUMBER(SEARCH("e",A2))']]) { const r = await mustOk(wb, f); eq(r.steps[r.steps.length - 1].formula, fx2, f); }
+  // tanınmayan Excel işlevi: Türkçe ileti işlev listesini verir
+  const r = await run(fx(), 'list round(VLOOKUP(Ad)) to K'); ok(!r.ok); has(r.error, 'rastgele: random randint');
+});
+test('Bilgi kartları: her yazım (uses) örnek kitapta gerçekten çalışır; random / rastgele / baş harf / büyük harf aranınca bulunur; her işlevin örneği var', async () => {
+  const cards = XCMD.CARDS.filter(c => c.uses);
+  ok(cards.length >= 9, 'yazımlı kart sayısı');
+  let n = 0;
+  XCMD.setRandom(seeded(1));
+  try {
+    for (const c of cards) for (const [ex] of c.uses) {
+      n++;
+      const wb = XCMD.sample(); wb.sheets.push(new XM.Sheet('Rapor'));
+      let cmd = ex;
+      if (XCMD.isDef(ex)) { wb.code += '\n' + ex; cmd = /^def\s+([\p{L}_][\p{L}\p{N}_]*)\(/u.exec(ex)[1] + '()'; }
+      const r = await run(wb, cmd, { overwrite: true, confirm: async () => true, pick: async () => [1, 2] });
+      ok(r.ok, `kart yazımı çalışmalı [${c.id}]: ${ex} → ${r.error}`);
+    }
+  } finally { XCMD.setRandom(null); }
+  ok(n >= 150, 'yazım sayısı ' + n);
+  // her işlev adının (BUILTINS + METHODS) en az bir çalışan örneği var
+  const all = cards.map(c => c.uses.map(u => u[0]).join(' ')).join(' ');
+  for (const f of XCMD.BUILTINS.filter(f => !['ortalama', 'mean'].includes(f))) ok(new RegExp('(^|[^\\w.])' + f + '\\(').test(all), 'işlev örneği yok: ' + f + '()');
+  for (const m of XCMD.METHODS) ok(all.includes('.' + m + '('), 'yöntem örneği yok: .' + m + '()');
+  // sözlük araması (kartın başlık / eş / yazımlarında)
+  const find = q => XCMD.CARDS.filter(c => (c.title + ' ' + (c.syn || '') + ' ' + c.desc + ' ' + (c.uses || []).map(u => u.join(' ')).join(' ')).toLocaleLowerCase('tr-TR').includes(q)).map(c => c.id);
+  for (const q of ['random', 'rastgele', 'baş harf', 'büyük harf', 'shuffle', 'karıştır', 'randint', 'make upper']) ok(find(q).length, 'aranınca bulunmalı: ' + q);
+  ok(XCMD.wordInfo('random') && XCMD.wordInfo('shuffle') && XCMD.wordInfo('rastgele'), 'wordInfo');
+});
+
 // ---------- çalıştır ----------
 (async () => {
   let pass = 0, failN = 0; const t0 = Date.now();
