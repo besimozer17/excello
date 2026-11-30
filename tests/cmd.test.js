@@ -2396,18 +2396,21 @@ test('rastgele işlevler (def + ifade): random randint uniform randrange choice 
 test('harf biçimi: title / capitalize / proper / make upper / first letter upper / capital / sentence / upper / lower / trim; to · if · then · çok sütun; Türkçe i/İ', async () => {
   const fx = () => mk({ Sayfa1: [['Ad', 'Şehir', 'Not'], ['ahmet yılmaz', 'izmir', '  boş  '], ['İSMAİL ÖZTÜRK', 'İSTANBUL', 'x'], ['ılgaz ışık', 'ığdır', 'y']] });
   const T3 = ['Ahmet Yılmaz', 'İsmail Öztürk', 'Ilgaz Işık'];
-  for (const f of ['title Ad', 'capitalize Ad', 'proper Ad', 'make title Ad', 'make upper Ad', 'make Ad upper', 'make first letter upper Ad', 'first letter upper Ad', 'capital Ad', 'capitals Ad', 'make Ad capital', 'uppercase first letter Ad', 'capitalize first letter Ad', 'make the first letters of Ad uppercase', 'title case Ad']) {
+  for (const f of ['title Ad', 'capitalize Ad', 'proper Ad', 'make title Ad', 'make first letter upper Ad', 'first letter upper Ad', 'capital Ad', 'capitals Ad', 'make Ad capital', 'uppercase first letter Ad', 'capitalize first letter Ad', 'make the first letters of Ad uppercase', 'title case Ad']) {
     const wb = fx(); await mustOk(wb, f, OW); eq(colVals(wb, 'A', 2, 4), T3, f);
   }
   // sıra serbest: Sütun title (not: «Ad» başlığı `name` sözcüğünün Türkçesi olduğundan «Ad title» başlık yazımı sayılır; öteki sütunlarla)
-  for (const f of ['Şehir title', 'Şehir title case', 'Şehir baş harf büyük', 'make Şehir upper', 'make Şehir capital']) { const w = fx(); await mustOk(w, f, OW); eq(colVals(w, 'B', 2, 4), ['İzmir', 'İstanbul', 'Iğdır'], f); }
+  for (const f of ['Şehir title', 'Şehir title case', 'Şehir baş harf büyük', 'make Şehir capital']) { const w = fx(); await mustOk(w, f, OW); eq(colVals(w, 'B', 2, 4), ['İzmir', 'İstanbul', 'Iğdır'], f); }
   let wb = fx(); await mustOk(wb, 'upper Ad', OW); eq(colVals(wb, 'A', 2, 4), ['AHMET YILMAZ', 'İSMAİL ÖZTÜRK', 'ILGAZ IŞIK']);
   wb = fx(); await mustOk(wb, 'make Ad all caps', OW); eq(val(wb, 'A2'), 'AHMET YILMAZ');
+  for (const f of ['make upper Ad', 'make Ad upper', 'uppercase Ad']) { const w = fx(); await mustOk(w, f, OW); eq(colVals(w, 'A', 2, 4), ['AHMET YILMAZ', 'İSMAİL ÖZTÜRK', 'ILGAZ IŞIK'], f); }
+  { const w = fx(); await mustOk(w, 'make Şehir upper', OW); eq(colVals(w, 'B', 2, 4), ['İZMİR', 'İSTANBUL', 'IĞDIR']); }
   wb = fx(); await mustOk(wb, 'lower Ad', OW); eq(colVals(wb, 'A', 2, 4), ['ahmet yılmaz', 'ismail öztürk', 'ılgaz ışık']);
   wb = fx(); await mustOk(wb, 'trim Not', OW); eq(val(wb, 'C2'), 'boş');
   wb = fx(); await mustOk(wb, 'sentence Ad', OW); eq(colVals(wb, 'A', 2, 4), ['Ahmet yılmaz', 'İsmail öztürk', 'Ilgaz ışık'], 'yalnız ilk harf');
   wb = fx(); await mustOk(wb, 'title Ad to K'); eq(colVals(wb, 'K', 2, 4), T3); eq(val(wb, 'A2'), 'ahmet yılmaz', 'kaynak değişmez');
-  wb = fx(); await mustOk(wb, 'make upper Ad to K name İsim'); eq([val(wb, 'K1'), val(wb, 'K2')], ['İsim', 'Ahmet Yılmaz']);
+  wb = fx(); await mustOk(wb, 'make upper Ad to K name İsim'); eq([val(wb, 'K1'), val(wb, 'K2')], ['İsim', 'AHMET YILMAZ']);
+  wb = fx(); await mustOk(wb, 'make title Ad to K name İsim'); eq([val(wb, 'K1'), val(wb, 'K2')], ['İsim', 'Ahmet Yılmaz']);
   wb = fx(); await mustOk(wb, 'title Ad, Şehir', OW); eq([val(wb, 'A2'), val(wb, 'B2'), val(wb, 'B4')], ['Ahmet Yılmaz', 'İzmir', 'Iğdır']);
   wb = fx(); await mustOk(wb, 'title Ad, Şehir to K'); eq([val(wb, 'K2'), val(wb, 'L2')], ['Ahmet Yılmaz', 'İzmir']);
   wb = fx(); await mustOk(wb, 'upper Ad if Şehir == "izmir"', OW); eq(colVals(wb, 'A', 2, 4), ['AHMET YILMAZ', 'İSMAİL ÖZTÜRK', 'ılgaz ışık'], 'yalnız uyan satır, yerinde');
