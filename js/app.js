@@ -335,6 +335,7 @@ class App {
   // opts: { raw: komut / def / "to" algılama yok (yapıştırma, Ctrl+Enter), noOffer: "sütuna uygula" teklifi gösterilmez }
   commitInput(si, r, c, text, opts) {
     opts = opts || {};
+    { const bc = X.bareCalc && X.bareCalc(text); if (bc) text = bc; }   // I16*J16 → =I16*J16
     const wb = this.wb; const cell = wb.cell(si, r, c); const st = cell && cell.s;
     // = ile başlamayan ve komut olan metin hücreye yazılmaz, komut olarak çalışır (hücreye yazmak için başına ')
     if (!opts.raw && G.XCMD && G.XP && text && text[0] !== '=' && text[0] !== "'" && !G.XCMD.isDef(text) && (G.XCMD.isCommand(text, wb) || (G.XCMD.typoLine && G.XCMD.typoLine(text, wb)) || (G.XFIX && G.XFIX.quickFix(text, wb)) || (G.XP.classify && G.XP.classify(text, wb, true) === 'command'))) {
@@ -377,7 +378,7 @@ class App {
     else for (let rr = r - 1; rr >= 0; rr--) { const o = wb.cell(si, rr, c); if (!filledCell(o)) continue; dateColumn = !!(o.s && X.isDateFormat(o.s.nf)); break; }
     if (dateColumn && pi.nf == null && X.parseNumLoose(text) != null) { U.toast('Tarih alanına tam tarih girin (GG.AA.YYYY).', 'warn'); return false; }
     const bad = wb.dvCheck(si, r, c, pi.v);
-    if (bad) { U.alert(bad, 'Kural'); return false; }
+    if (bad) { U.alert(bad + ' (Düzeltin ya da Esc ile vazgeçin.)', 'Kural'); return false; }
     wb.begin(); wb.patchCell(si, r, c, { v: pi.v, f: null });
     if (pi.nf && !(st && st.nf && (X.isDateFormat(st.nf) === X.isDateFormat(pi.nf)))) wb.setStyle(si, r, c, { nf: pi.nf });
     wb.end(); return true;

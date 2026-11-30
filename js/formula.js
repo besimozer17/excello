@@ -1297,7 +1297,19 @@ function trFormatCode(f) {
 }
 function isDateFormat(code) { return !!code && !/^(General|Genel|@)$/i.test(code) && isDateCode(code); }
 
+// I16*J16 · (C2+D2)/2 · A1*1,18: basinda = olmadan yazilan hucre hesabi (yalniz hucre adresi / sayi / + * / ^ ve ayrac; en az bir hucre ve bir + * / ^)
+// formul sayilir. Yalniz eksi iceren (A4-B5) kod / parca numarasi olabilir, metin kalir.
+function bareCalc(text) {
+  const t = String(text == null ? '' : text).trim();
+  if (!t || t[0] === '=' || t[0] === "'" || t.length > 200 || !/[*\/+^]/.test(t) || !/\$?[A-Za-z]{1,3}\$?[1-9]\d*/.test(t)) return null;
+  if (!/^[-+(\s]*(?:\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}|\d+(?:[.,]\d+)?)(?:[\s)]*[-+*\/^][\s(]*-?(?:\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}|\d+(?:[.,]\d+)?))+[\s)]*$/.test(t)) return null;
+  let d = 0; for (const ch of t) { if (ch === '(') d++; else if (ch === ')' && --d < 0) return null; } if (d) return null;
+  const f = '=' + t.replace(/[a-z]+(?=\$?\d)/g, m => m.toUpperCase());
+  try { parse(toStore(f.slice(1))); } catch (e) { return null; }
+  return f;
+}
 G.XF = {
+  bareCalc,
   FErr, E, isErr, ERRS, colName, colIndex, addr, parseAddr, quoteSheet, MAXR, MAXC,
   tokenize, serialize, parse, evaluate, toDisplay, describeFormula, toStore, shiftFormula, adjustFormula, renameSheetInFormula,
   FN, lookupFn, Range, Arr, isRng,

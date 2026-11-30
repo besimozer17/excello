@@ -1031,6 +1031,10 @@ test('canlı kural zinciri: rule live if … color … else if … else … · i
   wb = base(); await mustOk(wb, 'A2:A3 color brown'); eq(bg(wb, 'A2'), BR); await mustOk(wb, 'A2 color kahverengi'); eq(bg(wb, 'A2'), BR);
   wb = base(); await mustOk(wb, 'rule Adet > 5 and Fiyat > 5 color red'); eq(cfs(wb).length, 1, 'olağan ifade değişmez');
 });
+test('bareCalc: basinda = olmadan yazilan hucre hesabi formul sayilir (I16*J16), kod / metin sayilmaz', () => {
+  for (const [t, w] of [['I16*J16', '=I16*J16'], ['i16*j16', '=I16*J16'], ['(C2+D2)/2', '=(C2+D2)/2'], ['A1*1,18', '=A1*1,18'], ['A1 + B2 - 3', '=A1 + B2 - 3'], ['$A$1*B2', '=$A$1*B2'],
+    ['A4-B5', null], ['A4', null], ['3*4', null], ['Ali*Veli', null], ['A1*', null], ['K2', null], ['2026-11-30', null], ['A1/B1)', null], ['TOPLA(A1)*2', null], ['=A1*B1', null], ["'A1*B1", null], ['', null]]) eq(XF.bareCalc(t), w, t);
+});
 test('del hücreyi normale döndürür (içerik + renk + kural), clear yalnız içeriği siler; başlığı silinen süzgeç kalkar (kullanıcı 30.11)', async () => {
   let wb = base(); await mustOk(wb, 'A2:A4 color green'); ok(bg(wb, 'A2'), 'önce boyanmalı');
   await mustOk(wb, 'del A2:A3'); eq([val(wb, 'A2'), bg(wb, 'A2'), bg(wb, 'A3')], [null, null, null]); ok(bg(wb, 'A4') && val(wb, 'A4') === 'Ayşe', 'silinmeyen hücre kalmalı');

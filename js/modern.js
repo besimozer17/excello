@@ -1355,6 +1355,7 @@ class Modern {
   distinct(T, col) { const s = new Map(); for (let r = T.r0; r <= T.r2; r++) { const d = this.wb.display(T.si, r, col.c); if (d !== '' && !s.has(lc(d))) s.set(lc(d), d); } return [...s.values()]; }
   // interactive: hücre editöründen gelen giriş (`=D2*E2 to F` biçimi burada sütuna yönlendirilir)
   commitInput(si, r, c, text, interactive) {
+    { const bc = X.bareCalc && X.bareCalc(text); if (bc) text = bc; }   // I16*J16 → =I16*J16
     const wb = this.wb; const cell = wb.cell(si, r, c); const st = cell && cell.s;
     if (text.startsWith('=') && text.length > 1) {
       if (interactive) {

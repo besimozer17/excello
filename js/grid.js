@@ -794,12 +794,22 @@ class Grid {
     }
     this.refMarks = marks; this.render();
   }
+  // girdi kabul edilmedi (kural uyarısı vb.): uyarı penceresi açıksa odak onun düğmesine gider ve pencere kapanana dek yeniden kayıt denenmez
+  // (yoksa «Tamam»a basınca düzenleyici odak kaybedip aynı girdiyi yeniden kaydetmeye çalışır, aynı uyarı sonsuza dek yeniden açılırdı)
+  editRejected() {
+    const inp = this.activeInput(), top = U.topDialog && U.topDialog();
+    if (!top) { inp.focus(); return; }
+    this._rejDlg = top;
+    const btn = top.el.querySelector('.dlg-foot .btn'); if (btn) try { btn.focus(); } catch (e) { }
+    top.promise.then(() => { if (this._rejDlg === top) this._rejDlg = null; if (this.editing) try { this.activeInput().focus(); } catch (e) { } });
+  }
   commitEdit(move) {
     const ed = this.editing; if (!ed) return true;
+    if (this._rejDlg) return false;
     const text = this.activeInput().value;
     if (text !== ed.orig) {
       const ok = this.app.commitInput(ed.si, ed.r, ed.c, text);
-      if (!ok) { this.activeInput().focus(); return false; }
+      if (!ok) { this.editRejected(); return false; }
     }
     this.endEdit();
     if (this.si !== ed.si) { this.wb.active = ed.si; this.app.refreshSheet(); }
@@ -810,10 +820,11 @@ class Grid {
   // Ctrl+Enter: girdiyi seçili bütün hücrelere yazar; imleç yerinde kalır (tek hücrede normal kayıt)
   commitEditAll() {
     const ed = this.editing; if (!ed) return true;
+    if (this._rejDlg) return false;
     const text = this.activeInput().value;
     const res = this.app.commitToSelection ? this.app.commitToSelection(ed.si, ed.r, ed.c, text) : null;
     if (res === null) return this.commitEdit(null);
-    if (!res) { this.activeInput().focus(); return false; }
+    if (!res) { this.editRejected(); return false; }
     this.endEdit();
     if (this.si !== ed.si) { this.wb.active = ed.si; this.app.refreshSheet(); }
     this.app._skipMove = false;
