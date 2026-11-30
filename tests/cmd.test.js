@@ -975,6 +975,27 @@ test('veri çubuğu ve renk ölçeği renkli yazılır: rule B bar blue · bar g
   wb = base(); await mustOk(wb, 'list B if B > 20 get them to Sayfa2 to F name Adet then rule it bar green');
   const s2 = wb.sheetIndex('Sayfa2'); eq(wb.cfStyle(s2, 3, 5), { bar: 1, barColor: '#63c384', barSolid: 0 });
 });
+test('çubuk / ölçek birden çok hedefe: make G8,H8,I8 bar green · ayrı duran hücreler tek küme · sütunlar ayrı ayrı (kullanıcı 30.11)', async () => {
+  const mk3 = () => base({ Sayfa1: [['Ad', 'Adet', 'Fiyat', 'Sonuç', 'Durum', 'Tarih'], ['Ali', 10, 5], ['Veli', 30, 40], ['Ayşe', 50, 20], ['Fatma', 0, 0], ['Can', 100, 1], ['Ece', 7, 8], [null, null, null, null, null, null, 100, 250, 400]] });
+  const cfs = wb => wb.sheets[wb.active].cf || [], rg = x => XF.addr(x.range.r1, x.range.c1) + ':' + XF.addr(x.range.r2, x.range.c2);
+  for (const cmd of ['make G8,H8,I8 bar green', 'rule G8,H8,I8 bar green', 'make bar G8,H8,I8 green', 'make G8, H8 and I8 bar green', 'make bar G8, H8, I8 color green', 'bar G8,H8,I8 green', 'rule I8, G8, H8 bar green', 'rule G8, H8:I8 bar green']) {
+    const wb = mk3(); await mustOk(wb, cmd); eq(cfs(wb).map(x => [x.type, rg(x), x.color, x.grp == null]), [['bar', 'G8:I8', '#63c384', true]], cmd);
+    eq([6, 7, 8].map(c => wb.cfStyle(wb.active, 7, c).bar), [0.25, 0.625, 1], cmd + ' (çubuklar üç hücreye göre)'); ok(XCMD.isCommand(cmd, mk3()), cmd + ' komut sayılmalı');
+  }
+  // ayrı duran hücreler: iki kural, tek küme (çubuk ikisine birlikte bakar)
+  let wb = mk3(); await mustOk(wb, 'make G8,I8 bar green'); eq(cfs(wb).map(x => [rg(x), x.grp]), [['G8:G8', 1], ['I8:I8', 1]]);
+  eq([wb.cfStyle(wb.active, 7, 6).bar, wb.cfStyle(wb.active, 7, 7), wb.cfStyle(wb.active, 7, 8).bar], [0.25, null, 1]);
+  await mustOk(wb, 'rule B2, B4 scale blue'); eq(cfs(wb).slice(2).map(x => x.grp), [2, 2], 'yeni küme yeni numara alır'); eq([wb.cfStyle(wb.active, 1, 1).bg, wb.cfStyle(wb.active, 3, 1).bg], ['#ffffff', '#5a8ac6']);
+  // sütunlar ayrı ayrı (her sütun kendi içinde); koşul sözcükleriyle de
+  wb = mk3(); await mustOk(wb, 'make B,C bar green'); eq(cfs(wb).map(x => [rg(x), x.grp == null]), [['B2:B8', true], ['C2:C8', true]]); eq([wb.cfStyle(wb.active, 5, 1).bar, wb.cfStyle(wb.active, 2, 2).bar], [1, 1]);
+  wb = mk3(); await mustOk(wb, 'rule Adet and Fiyat top 1 color green'); eq(cfs(wb).map(x => [x.type, rg(x)]), [['top', 'B2:B8'], ['top', 'C2:C8']]);
+  wb = mk3(); await mustOk(wb, 'make G8,H8,I8 scale blue'); eq([6, 7, 8].map(c => wb.cfStyle(wb.active, 7, c).bg), ['#ffffff', '#adc5e3', '#5a8ac6']);
+  wb = mk3(); await mustOk(wb, 'make G8,H8,I8 bar color green solid then make B bar blue'); eq(cfs(wb).map(x => [rg(x), x.color, !!x.solid]), [['G8:I8', '#63c384', true], ['B2:B8', '#4f8ef7', false]]);
+  wb = mk3(); await mustOk(wb, 'rule B bar color green solid'); eq([cfs(wb)[0].color, cfs(wb)[0].solid], ['#63c384', true]);
+  // ifade bozulmaz; hatalar açık
+  wb = mk3(); await mustOk(wb, 'rule Adet > 5 and Fiyat > 5 color red'); eq(cfs(wb)[0].type, 'formula');
+  for (const bad of ['rule G8,H8 bar green row', 'rule G8,Olmayan bar green', 'rule G8,H8 bar banana']) { wb = mk3(); ok(!(await run(wb, bad)).ok, bad + ' hata vermeli'); }
+});
 test('del hücreyi normale döndürür (içerik + renk + kural), clear yalnız içeriği siler; başlığı silinen süzgeç kalkar (kullanıcı 30.11)', async () => {
   let wb = base(); await mustOk(wb, 'A2:A4 color green'); ok(bg(wb, 'A2'), 'önce boyanmalı');
   await mustOk(wb, 'del A2:A3'); eq([val(wb, 'A2'), bg(wb, 'A2'), bg(wb, 'A3')], [null, null, null]); ok(bg(wb, 'A4') && val(wb, 'A4') === 'Ayşe', 'silinmeyen hücre kalmalı');

@@ -582,9 +582,13 @@ class Workbook {
   cfStats(si, rule) {
     const s = this.sheets[si]; s._cfCache = s._cfCache || new Map();
     if (s._cfCache.has(rule)) return s._cfCache.get(rule);
-    const g = rule.range; const vals = []; const counts = new Map();
-    const d = this.dims(si); const r2 = Math.min(g.r2, d.rows - 1), c2 = Math.min(g.c2, d.cols - 1);
+    // grp: ayrı duran hücrelere birlikte konan kural (rule G13, I13 bar green) tek küme gibi ölçülür
+    const vals = []; const counts = new Map(); const d = this.dims(si);
+    const areas = rule.grp != null ? s.cf.filter(x => x !== rule && x.grp === rule.grp && x.type === rule.type).map(x => x.range).concat([rule.range]) : [rule.range];
+    for (const g of areas) {
+    const r2 = Math.min(g.r2, d.rows - 1), c2 = Math.min(g.c2, d.cols - 1);
     for (let r = g.r1; r <= r2; r++) for (let c = g.c1; c <= c2; c++) { const v = this.value(si, r, c); if (typeof v === 'number') vals.push(v); if (v != null && v !== '') { const k = typeof v === 'string' ? v.toLocaleLowerCase('tr-TR') : String(v); counts.set(k, (counts.get(k) || 0) + 1); } }
+    }
     const sorted = vals.slice().sort((a, b) => a - b);
     const st = { min: sorted[0], max: sorted[sorted.length - 1], avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0, sorted, counts };
     s._cfCache.set(rule, st); return st;

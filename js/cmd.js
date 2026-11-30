@@ -3610,6 +3610,21 @@ function parseRule(src) {
     if (a2.t === 'id' && RE_ABS.test(a2.v) && b3 && b3.t === 'op' && b3.v === ':' && b4 && b4.t === 'id') { tgt = { v: a2.v + ':' + b4.v, s: a2.s, e: b4.e }; j = 5; } else { tgt = { v: a2.v, s: a2.s, e: a2.e }; j = 3; }
   }
   else if (a0.t === 'id' || a0.t === 'bq' || a0.t === 'str') { tgt = { v: a0.v, s: a0.s, e: a0.e }; j = 1; }
+  // birden çok hedef: rule G13, H13, I13 bar green · rule B and C top 3 color green (ardından koşul sözcüğü geliyorsa; yoksa `A and B` ifadedir)
+  let tgts = null;
+  if (tgt) {
+    const sep = t => !!t && ((t.t === 'op' && t.v === ',') || (t.t === 'id' && (fold(t.v) === 'and' || fold(t.v) === 've')));
+    const list = [tgt]; let k = j;
+    while (sep(body[k])) {
+      let q = k + 1; if (body[k].t === 'op' && body[q] && body[q].t === 'id' && sep(body[q])) q++;
+      const b0 = body[q], b1 = body[q + 1], b2 = body[q + 2];
+      if (!b0 || !(b0.t === 'id' || b0.t === 'bq')) break;
+      if (b0.t === 'id' && RE_ABS.test(b0.v) && b1 && b1.t === 'op' && b1.v === ':' && b2 && b2.t === 'id' && RE_ABS.test(b2.v) && b1.s === b0.e) { list.push({ v: b0.v + ':' + b2.v, s: b0.s, e: b2.e }); k = q + 3; }
+      else { list.push({ v: b0.v, s: b0.s, e: b0.e }); k = q + 1; }
+    }
+    const w = fw(body[k]);
+    if (list.length > 1 && (RULE_WORD[w] || ['top', 'bottom', 'above', 'below', 'en', 'ortalamanin', 'ortalama'].includes(w))) { tgts = list; j = k; }
+  }
   const rest = body.slice(j), rw = rest.map(fw);
   const special = () => {
     if (!tgt) return null;
@@ -3689,7 +3704,9 @@ function parseRule(src) {
   if (sp) {
     const litOf2 = t => t.t === 'num' ? t.v : t.t === 'op' && t.v === '-' ? null : t.t === 'str' && dateLike(t.v) ? dateLike(t.v).v : t.t === 'str' ? t.v : null;
     if (sp.type === 'between') { const a = litOf2(sp.a), b = litOf2(sp.b); if (a == null || b == null) { E('`between`: iki değer gerekli (ör. Fiyat between 100 and 500)', sp.a); return { R, errs }; } sp.a = a; sp.b = b; }
-    R.target = tgt; R.pred = sp;
+    R.target = tgt; R.pred = sp; if (tgts) R.targets = tgts;
+    // bar color green solid: renkten sonra yazılan solid / gradient hedef sütun değil, çubuğun dolgusudur
+    if (sp.type === 'bar' && R.apply) { R.apply = R.apply.filter(it => { const g = fold(String(it.v)); if (['solid', 'duz', 'flat'].includes(g)) { sp.solid = true; return false; } return !['gradient', 'gecisli'].includes(g); }); if (!R.apply.length) R.apply = null; }
   } else {
     // genel ifade
     // Sayfa2!Fiyat > 500: sayfa öneki R.sheet'e alındı, ifade sütun adından başlar
@@ -3843,12 +3860,13 @@ function simpleTyped(wb, T, ast, g) {
 function ruleSheet(ctx, name, word) { return name != null ? findSheet(ctx.wb, name, '`' + word + '`') : ctx.si; }
 // kuraldaki sütun adları (görünme sırasıyla; `as` eşlemesi için)
 function ruleCols(R) {
-  if (R.pred.type) return R.target && !cellRefOf(R.target.v) ? [R.target.v] : [];
+  if (R.pred.type) return (R.targets || (R.target ? [R.target] : [])).filter(t => !cellRefOf(t.v)).map(t => t.v);
   const out = []; const walk = n => { if (!n || typeof n !== 'object') return; if (n.k === 'name' && !n.range && !absAddr(n.v) && !out.some(x => norm(x) === norm(n.v))) out.push(n.v); for (const k of ['a', 'b', 'c', 'obj']) if (n[k]) walk(n[k]); for (const k of ['items', 'args']) if (Array.isArray(n[k])) n[k].forEach(walk); };
   walk(R.pred.ast); return out;
 }
 // `as Tutar` · `in Sayfa3!D2:D50`: kuralı hedef sayfanın sütun / satırlarına uyarlar (sütun adları eşlenir, alan / satırlar daralır)
 function adaptRule(R) {
+  if (R.targets && (R.as || R.inRange)) fail('Birden çok hedefle `as` / `in Sayfa!aralık` yazılmaz; hedefleri tek tek yazın ya da yalnız sayfa adı verin (in Sayfa2)');
   let as = R.as ? R.as.slice() : null, rows = R.rows, apply = R.apply;
   if (R.inRange) {
     const g = cellRefOf(R.inRange); if (!g) fail(`\`in …!${R.inRange}\`: hücre aralığı anlaşılmadı (ör. in Sayfa3!D2:D50 · in Sayfa3!D)`);
@@ -3913,9 +3931,34 @@ async function doRule(ctx, R) {
   };
   const plan = { word: R.word, style: R.style, pred: R.pred, src: R.src, applies: [], predCol: null, predData: null, predOnRange: false, expr: R.pred.expr };
   if (R.pred.type) {
+    if (R.targets) {
+      // hücre / aralık parçaları tek küme: bitişikler birleşir (G13, H13, I13 → G13:I13), ayrı kalanlar aynı ölçeği paylaşır (grp); sütunlar ayrı ayrı
+      if (R.row || R.apply) fail(`\`${R.word}\`: birden çok hedefle row / hedef sütun yazılmaz`);
+      const cellsG = [], colsG = [];
+      for (const t of R.targets) { const cr = cellRefOf(t.v), isCell = cr && cr.r1 != null && !(cr.r1 === cr.r2 && cr.c1 === cr.c2 && T.byKey.has(norm(t.v))); (isCell ? cellsG : colsG).push(Object.assign({}, refOrCol(t.v, '`' + R.word + '`'))); }
+      const eqR = (a, b) => a.r1 === b.r1 && a.r2 === b.r2 && a.c1 === b.c1 && a.c2 === b.c2, inR = (a, b) => a.r1 >= b.r1 && a.r2 <= b.r2 && a.c1 >= b.c1 && a.c2 <= b.c2;
+      const merge = list => {
+        const L = list.filter((g, i) => !list.some((h, k) => k !== i && inR(g, h) && (!eqR(g, h) || k < i)));
+        for (let again = true; again;) {
+          again = false;
+          for (let a = 0; a < L.length && !again; a++) for (let b = a + 1; b < L.length && !again; b++) {
+            const x = L[a], y = L[b];
+            const side = x.r1 === y.r1 && x.r2 === y.r2 && (y.c1 === x.c2 + 1 || x.c1 === y.c2 + 1), under = x.c1 === y.c1 && x.c2 === y.c2 && (y.r1 === x.r2 + 1 || x.r1 === y.r2 + 1);
+            if (side || under) { L[a] = { r1: Math.min(x.r1, y.r1), r2: Math.max(x.r2, y.r2), c1: Math.min(x.c1, y.c1), c2: Math.max(x.c2, y.c2) }; L.splice(b, 1); again = true; }
+          }
+        }
+        return L;
+      };
+      const cg = merge(cellsG); let grp = null;
+      if (cg.length > 1) { grp = 1; for (const s of wb.sheets) for (const x of s.cf || []) if (x.grp >= grp) grp = x.grp + 1; }
+      for (const g of cg) plan.applies.push(grp ? { range: g, grp } : { range: g });
+      for (const g of colsG.filter((g, i) => !colsG.some((h, k) => k < i && eqR(g, h)))) plan.applies.push({ range: g });
+      plan.predOnRange = true;
+    } else {
     const g = refOrCol(R.target.v, '`' + R.word + '`');
     if (R.pred.type === 'scale' || R.pred.type === 'bar' || R.pred.type === 'icons' || !(R.row || R.apply)) { plan.applies.push({ range: g }); plan.predOnRange = true; }
     else { if (g.c1 !== g.c2) fail(`\`${R.target.v}\`: koşul tek sütunda olmalı (row / hedef sütunla)`); plan.predCol = g.c1; plan.predData = g; }
+    }
   } else {
     // ifade: alan = yazılan hedefler · row → tablonun bütün satırı · yoksa koşuldaki ilk sütun (yalnız bir sütun / aralık geçiyorsa) ya da bütün satır
     const inf = exprInfo(wb, T, R.pred.ast);
@@ -3927,7 +3970,7 @@ async function doRule(ctx, R) {
     else if (!R.apply) { if (inf.ranges.length) fail(`\`${R.pred.expr}\`: aralıklı koşulda bütün satır boyanmaz; hücreleri color'dan sonra yazın (ör. … color red F2:F15)`); const d = dataOf(T.c0); plan.applies.push({ range: { r1: d.r1, r2: d.r2, c1: T.c0, c2: T.c1 } }); }
     if (R.row && inf.ranges.length) fail('`row`: aralıklı koşul (F2:F9 > 3) bütün satıra uygulanmaz; sütun adı yazın');
   }
-  if (R.apply) for (const it of R.apply) plan.applies.push({ range: refOrCol(it.v, '`' + R.word + '`') });
+  if (R.apply && !R.targets) for (const it of R.apply) plan.applies.push({ range: refOrCol(it.v, '`' + R.word + '`') });
   else if (R.row && R.pred.type) { const d = dataOf(T.c0); plan.applies.push({ range: { r1: d.r1, r2: d.r2, c1: T.c0, c2: T.c1 } }); }
   // rows 2:50: kuralın alanı (ve top / yinelenen gibi kuralların veri alanı) o satırlar; veri henüz yoksa da kurulur
   if (R.rows) {
@@ -3943,12 +3986,12 @@ async function doRule(ctx, R) {
   if (plan.predData) { const L = follow(plan.predData); if (L) plan.predData.r2 = Math.max(plan.predData.r2, L.r + Math.max(1, L.cap) - 1); }
   for (const ap of plan.applies) if ((ap.range.r2 - ap.range.r1 + 1) * (ap.range.c2 - ap.range.c1 + 1) > 2000000) fail(`\`${rngTxt(ap.range)}\` çok büyük bir alan`);
   const rules = makeRules(ctx, si, T, plan);
-  rules.forEach((ru, i) => { const ap = plan.applies[i]; if (ap && ap.live) ru.followLive = ap.live; });
+  rules.forEach((ru, i) => { const ap = plan.applies[i]; if (ap && ap.live) ru.followLive = ap.live; if (ap && ap.grp) ru.grp = ap.grp; });
   const parts = [], cells = []; let upd = 0;
   for (const ru of rules) { const k = addRule(wb, si, ru); if (k.updated) upd++; parts.push(`${rngTxt(ru.range)}${ru.type === 'formula' ? ' =' + X.toDisplay(ru.formula) : ''} (şu an ${k.n} hücre)`); cells.push(...ruleCells(ru.range)); }
   wb.recalc();
   const look = R.style ? [R.style.bg && 'dolgu ' + (R.bgName || R.style.bg), R.style.fc && 'yazı ' + (R.fcName || R.style.fc), R.style.b && 'kalın'].filter(Boolean).join(' + ') : RTYPE_TR[R.pred.type];
-  res.messages.push(`${onSheet(ctx, si)}Canlı kural${upd ? ' (güncellendi)' : ''}: ${R.pred.expr || (R.target.v + ' ' + ruleDesc(Object.assign({}, rules[0], { src: null })))} → ${look}; ${parts.join(' · ')}. Veri değişince renk de değişir (kurallar: rules${si !== wb.active ? ' ' + sname : ''} · silmek: del rule ${wb.sheets[si].cf.indexOf(rules[rules.length - 1]) + 1}${si !== wb.active ? ' in ' + sname : ''}).${R.asNote ? ' Sütun eşlemesi: ' + R.asNote + '.' : ''}${rules.some(ru => ru.followLive) ? ' Canlı listeyle birlikte büyür.' : ''}`);
+  res.messages.push(`${onSheet(ctx, si)}Canlı kural${upd ? ' (güncellendi)' : ''}: ${R.pred.expr || ((R.targets ? R.targets.map(t => t.v).join(', ') : R.target.v) + ' ' + ruleDesc(Object.assign({}, rules[0], { src: null })))} → ${look}; ${parts.join(' · ')}. Veri değişince renk de değişir (kurallar: rules${si !== wb.active ? ' ' + sname : ''} · silmek: del rule ${wb.sheets[si].cf.indexOf(rules[rules.length - 1]) + 1}${si !== wb.active ? ' in ' + sname : ''}).${R.asNote ? ' Sütun eşlemesi: ' + R.asNote + '.' : ''}${rules.some(ru => ru.followLive) ? ' Canlı listeyle birlikte büyür.' : ''}${rules.some(ru => ru.grp) ? ' Ayrı duran hücreler tek küme sayılır (çubuk / ölçek hepsine göre).' : ''}`);
   res.steps.push({ kind: 'rule', sheet: sname, cells, count: rules.length, rows: [], range: rules.map(r => rngTxt(r.range)).join(', ') });
   ctx.chain = null;
 }
@@ -5645,9 +5688,10 @@ function speak(line, wb, si) {
   {
     const VW = '(?:data\\s*bars?|bars?|colou?r\\s+scale|scale|çubuk|cubuk|skala)', TG = '(?!(?:rule|color|colou?r|if|to|then|and|for|on|in|of)\\b)[\\p{L}_][\\p{L}\\p{N}_]*(?::[A-Za-z]{1,3}\\d+)?', ST = '(^|\\bthen\\s+|\\band\\s+|\\bve\\s+)';
     const kind = w => /scale|skala/i.test(w) ? 'scale' : 'bar';
-    const fix = (pre, tg, w, rest) => (/^(?:and|ve)\s/i.test(pre) ? 'then ' : pre) + 'rule ' + tg + ' ' + kind(w) + (rest && rest.trim() ? ' ' + rest.trim() : '') + (/\s$/.test(rest || '') ? ' ' : '');
-    t = t.replace(new RegExp(ST + '(?:(?:make|do|add|draw|show|put|create|yap)\\s+)?(?:(?:a|the)\\s+)?(' + VW + ')\\s+(?:(?:for|on|in|to|of)\\s+)?(' + TG + ')((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, w, tg, rest) => fix(pre, tg, w, rest));
-    t = t.replace(new RegExp(ST + '(?:make\\s+)?(' + TG + ')\\s+(' + VW + ')(?![\\p{L}\\p{N}_])((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, tg, w, rest) => /^rule$/i.test(tg) ? m : fix(pre, tg, w, rest));
+    const TGL = TG + '(?:\\s*(?:,\\s*(?:(?:and|ve)\\s+)?|\\s(?:and|ve)\\s+)' + TG + ')*';
+    const fix = (pre, tg, w, rest) => (/^(?:and|ve)\s/i.test(pre) ? 'then ' : pre) + 'rule ' + tg.replace(/\s*(?:,\s*(?:(?:and|ve)\s+)?|\s(?:and|ve)\s+)/giu, ',') + ' ' + kind(w) + (rest && rest.trim() ? ' ' + rest.trim() : '') + (/\s$/.test(rest || '') ? ' ' : '');
+    t = t.replace(new RegExp(ST + '(?:(?:make|do|add|draw|show|put|create|yap)\\s+)?(?:(?:a|the)\\s+)?(' + VW + ')\\s+(?:(?:for|on|in|to|of)\\s+)?(' + TGL + ')((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, w, tg, rest) => fix(pre, tg, w, rest));
+    t = t.replace(new RegExp(ST + '(?:make\\s+)?(' + TGL + ')\\s+(' + VW + ')(?![\\p{L}\\p{N}_])((?:(?!\\bthen\\b).)*)', 'giu'), (m, pre, tg, w, rest) => /^rule$/i.test(tg) ? m : fix(pre, tg, w, rest));
   }
   for (const [re, to] of SPEAK_RULES) t = t.replace(re, to);
   t = t.replace(/\s+/g, ' ').trim();
