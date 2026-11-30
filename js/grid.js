@@ -200,7 +200,7 @@ class Grid {
     if (f && f.r1 >= r0 && f.r1 <= r1) {
       for (let c = Math.max(f.c1, c0); c <= Math.min(f.c2, c1); c++) {
         const x = xs[c - c0] + ws[c - c0], y = this.yOf(f.r1), h = this.rh(f.r1); const s = Math.min(20 * z, h - 4);
-        const active = f.crit && f.crit[c]; ctx.fillStyle = active ? col.accent : (col.dark ? '#3f3f46' : '#f4f4f5'); ctx.strokeStyle = col.dark ? '#52525b' : '#d4d4d8';
+        const active = (f.crit && f.crit[c]) || (f.colors && f.colors[c]); ctx.fillStyle = active ? col.accent : (col.dark ? '#3f3f46' : '#f4f4f5'); ctx.strokeStyle = col.dark ? '#52525b' : '#d4d4d8';
         const bx = x - s - 3, by = y + (h - s) / 2; G.XC && rr(ctx, bx, by, s, s, 4); ctx.fill(); ctx.stroke();
         ctx.strokeStyle = active ? '#fff' : col.headFg; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(bx + s * 0.3, by + s * 0.42); ctx.lineTo(bx + s * 0.5, by + s * 0.62); ctx.lineTo(bx + s * 0.7, by + s * 0.42); ctx.stroke(); ctx.lineWidth = 1;
       }

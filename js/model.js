@@ -175,7 +175,14 @@ class Workbook {
     for (const x of todo) { const nv = this.value(si, x.r, x.c); if (blank(x.cv) ? isErr(nv) : blank(nv)) { out.push({ r: x.r, c: x.c, f: this.cell(si, x.r, x.c).f }); this.patchCell(si, x.r, x.c, { v: x.cv == null ? null : x.cv, f: null }); } }
     return out;
   }
-  begin() { if (!this.tx) this.tx = { cells: new Map(), sheets: new Map(), list: null, depth: 0 }; this.tx.depth++; }
+  begin() {
+    if (!this.tx) {
+      this.tx = { cells: new Map(), sheets: new Map(), list: null, depth: 0 };
+      // görünür tutulan süzgeç satırları (modern "yeniden uygula"): işlemden önceki hâl, geri al ile döner
+      if (this.pinState) { try { this.tx.pins = this.pinState.get(); } catch (e) { } }
+    }
+    this.tx.depth++;
+  }
   end() {
     const t = this.tx; if (!t) return; if (--t.depth > 0) return; this.tx = null;
     if (t.cells.size || t.sheets.size || t.list) { this.undoS.push(t); if (this.undoS.length > 100) this.undoS.shift(); this.redoS = []; }
@@ -219,6 +226,7 @@ class Workbook {
     }
     // görünüm durumu (modern süzgeç / sıralama sütun numaraları; bkz. _colHook): geri al / yinele ile birlikte döner
     if (t.view && this.viewState) { inv.view = this.viewState.get(); this.viewState.set(t.view); }
+    if (t.pins && this.pinState) { inv.pins = this.pinState.get(); this.pinState.set(t.pins); }
     return inv;
   }
   // sütun numaraları değişti (taşıma / ekleme / silme): görünüm durumunu işleme kaydet (geri alınabilsin), sonra kancayı çağır
@@ -374,7 +382,8 @@ class Workbook {
       const [c1, c2] = mapRangeCols(sh.filter.c1, sh.filter.c2);
       const crit = {};
       Object.keys(sh.filter.crit || {}).forEach(c => { crit[mapCol(+c)] = sh.filter.crit[c]; });
-      sh.filter = Object.assign({}, sh.filter, { c1, c2, crit });
+      const colors = {}; Object.keys(sh.filter.colors || {}).forEach(c => { colors[mapCol(+c)] = sh.filter.colors[c]; });
+      sh.filter = Object.assign({}, sh.filter, { c1, c2, crit, colors });
     }
     this._colHook(si, mapCol);   // görünüm durumu (modern süzgeç / sıralama)
     this.end();
@@ -434,9 +443,10 @@ class Workbook {
       return true;
     });
     // süzgeç ölçütleri sütun numarasıyla saklanır: sütun eklenince / silinince kaydır (silinen sütunun ölçütü kalkar)
-    if (axis === 'c' && sh.filter && sh.filter.crit) { const crit = {}; for (const k in sh.filter.crit) { const c = mvIdx(+k); if (c != null) crit[c] = sh.filter.crit[k]; } sh.filter.crit = crit; }
+    if (axis === 'c' && sh.filter) for (const fld of ['crit', 'colors']) if (sh.filter[fld]) { const o = {}; for (const k in sh.filter[fld]) { const c = mvIdx(+k); if (c != null) o[c] = sh.filter[fld][k]; } sh.filter[fld] = o; }
     if (sh.filter && !adjR(sh.filter, a1, a2)) sh.filter = null;
     if (axis === 'c') this._colHook(si, mvIdx);   // görünüm durumu (modern süzgeç / sıralama)
+    else if (this.onRows) { try { this.onRows(si, mvIdx, at, n); } catch (e) { } }   // modern: "yeniden uygula" bekleyen satırlar kayar
     this.end();
   }
 
@@ -456,6 +466,13 @@ class Workbook {
       if (st) out = Object.assign(out || {}, st);
     }
     return out;
+  }
+  // ekranda görünen dolgu ('fill') / yazı ('font') rengi: renk kuralı (koşullu biçim) hücrenin kendi biçimini ezer (grid / modern çizimiyle
+  // aynı sıra); renk yoksa null. "Renge göre süz" bunu kullanır. Renk küçük harfe indirilir (#16A34A = #16a34a).
+  shownColor(si, r, c, kind) {
+    const cell = this.cell(si, r, c), st = cell && cell.s, cf = this.cfStyle(si, r, c);
+    const v = kind === 'font' ? ((cf && cf.fc) || (st && st.fc)) : ((cf && cf.bg) || (st && st.bg));
+    return v ? String(v).trim().toLowerCase() : null;
   }
   cfStats(si, rule) {
     const s = this.sheets[si]; s._cfCache = s._cfCache || new Map();

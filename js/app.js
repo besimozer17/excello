@@ -1135,14 +1135,27 @@ class App {
   toggleFilter() {
     const wb = this.wb, sh = wb.sheet; wb.begin(); wb.snapSheet(wb.active);
     U.closeAutoFilter();
-    if (sh.filter) { const n = Object.keys(sh.filter.crit || {}).length; sh.filter = null; sh.filterR.clear(); U.toast(n ? 'Süzgeç kapatıldı: ' + n + ' süzgeç kaldırıldı' : 'Süzgeç kapatıldı'); }
+    if (sh.filter) { const n = Object.keys(sh.filter.crit || {}).length + Object.keys(sh.filter.colors || {}).length; sh.filter = null; sh.filterR.clear(); U.toast(n ? 'Süzgeç kapatıldı: ' + n + ' süzgeç kaldırıldı' : 'Süzgeç kapatıldı'); }
     else { const g = this.targetRange(); sh.filter = { r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2, crit: {} }; U.toast('Başlıklardaki ▾ düğmelerine dokunarak filtreleyin (Alt+↓)'); }
     wb.end();
   }
   applyFilter() {
     const wb = this.wb, si = wb.active, sh = wb.sheet, f = sh.filter; sh.filterR = new Set(); if (!f) return;
     const d = wb.dims(si); f.r2 = Math.max(f.r2, d.rows - 1);
-    for (let r = f.r1 + 1; r <= f.r2; r++) for (const c in f.crit) { const set = f.crit[c]; if (!set) continue; if (!set.includes(wb.display(si, r, +c))) { sh.filterR.add(r); break; } }
+    const cols = Object.keys(f.colors || {}).filter(c => f.colors[c]);
+    for (let r = f.r1 + 1; r <= f.r2; r++) {
+      let hide = false;
+      for (const c in f.crit) { const set = f.crit[c]; if (!set) continue; if (!set.includes(wb.display(si, r, +c))) { hide = true; break; } }
+      // renge göre süz: ekranda görünen dolgu / yazı rengi (renk kuralı + hücre biçimi)
+      if (!hide) for (const c of cols) { const x = f.colors[c]; if (wb.shownColor(si, r, +c, x.kind) !== (x.val || null)) { hide = true; break; } }
+      if (hide) sh.filterR.add(r);
+    }
+  }
+  // Excel "Yeniden uygula": ölçütler aynı kalır, satırlar bugünkü değerlere göre yeniden süzülür (hücre düzenlemesi satırı kendiliğinden gizlemez)
+  reapplyFilter() {
+    const wb = this.wb, sh = wb.sheet; U.closeAutoFilter();
+    if (!sh.filter) { U.toast('Süzgeç kapalı: önce Ctrl+Shift+L', 'warn'); return; }
+    wb.begin(); wb.snapSheet(wb.active); this.applyFilter(); wb.end(); U.toast('Süzgeç yeniden uygulandı');
   }
   // ▾ süzgeç kutusu (UI.autoFilter, modernle ortak): başlık hücresinin ALTINDA açılır. Listede yalnız ÖTEKİ sütunların
   // süzgeçlerinden geçen satırların değerleri (Excel gibi); işaretliler bu sütunun ölçütü (yoksa hepsi)
@@ -1150,27 +1163,44 @@ class App {
     const wb = this.wb, si = wb.active, sh = wb.sheet, f = sh.filter; if (!f || c < f.c1 || c > f.c2) return;
     const d = wb.dims(si); const r2 = Math.max(f.r2, d.rows - 1);
     const others = Object.keys(f.crit || {}).filter(k => +k !== c && f.crit[k]).map(k => [+k, new Set(f.crit[k])]);
-    const map = new Map();
+    const ocol = Object.keys(f.colors || {}).filter(k => +k !== c && f.colors[k]).map(k => [+k, f.colors[k]]);
+    const map = new Map(), fill = new Map(), font = new Map(); let nb = 0, nd = 0;
     for (let r = f.r1 + 1; r <= r2; r++) {
       if (others.some(([k, s]) => !s.has(wb.display(si, r, k)))) continue;
-      const t = wb.display(si, r, c); let it = map.get(t);
-      if (!it) map.set(t, it = { k: t, n: 0, v: wb.value(si, r, c) }); it.n++;
+      if (ocol.some(([k, x]) => wb.shownColor(si, r, k, x.kind) !== (x.val || null))) continue;
+      const t = wb.display(si, r, c), v = wb.value(si, r, c);
+      // tarih: sayı + tarih biçimli hücre → ağaçta yıl › ay › gün
+      const dt = typeof v === 'number' && X.isDateFormat(wb.numFmt(si, r, c) || '') ? v : undefined;
+      if (t !== '') { nb++; if (dt != null && U.afYMD(dt)) nd++; }
+      let it = map.get(t); if (!it) map.set(t, it = { k: t, n: 0, v, d: dt }); it.n++;
+      const cf = wb.shownColor(si, r, c, 'fill'), ct = wb.shownColor(si, r, c, 'font');
+      fill.set(cf, (fill.get(cf) || 0) + 1); font.set(ct, (font.get(ct) || 0) + 1);
     }
     const items = U.afSort([...map.values()]);
+    const clist = m => [...m].map(([val, n]) => ({ val, n })).sort((a, b) => (a.val == null) - (b.val == null) || b.n - a.n);
+    const curC = f.colors && f.colors[c] ? { kind: f.colors[c].kind, val: f.colors[c].val || null } : null;
     const cur = f.crit[c] ? new Set(f.crit[c]) : null;
+    const has = !!(cur || curC), any = Object.keys(f.crit || {}).length + Object.keys(f.colors || {}).length > 0;
     const g = { r1: f.r1, c1: f.c1, r2: r2, c2: f.c2 };
     const name = wb.display(si, f.r1, c) || 'Sütun ' + X.colName(c);
     const anchor = () => { const sf = this.wb.sheet.filter; if (!sf || !this.grid) return null; const rect = this.grid.cellRect(sf.r1, c); const wr = $('#gridWrap').getBoundingClientRect(); return { left: wr.left + rect.x, top: wr.top + rect.y, bottom: wr.top + rect.y + rect.h, right: wr.left + rect.x + rect.w }; };
     U.autoFilter(anchor, { key: 'k' + si + ':' + c, title: name, items, sel: cur,
+      // ağaç yalnız tarih sütununda (dolu hücrelerin en az dörtte üçü tarih biçimli sayı); tek tük tarihte düz liste
+      dateTree: nd > 0 && nd * 4 >= nb * 3,
+      colors: { fill: clist(fill), font: clist(font), cur: curC },
       actions: [
         { text: 'A → Z / Küçükten büyüğe sırala', icon: 'sortA', onClick: () => this.sort([{ c, asc: true }], g, true) },
         { text: 'Z → A / Büyükten küçüğe sırala', icon: 'sortD', onClick: () => this.sort([{ c, asc: false }], g, true) },
-        { text: '“' + name + '” süzgecini kaldır', icon: 'eraser', disabled: !cur, onClick: () => this.setFilterCrit(c, null) }
+        { text: '“' + name + '” süzgecini kaldır', icon: 'eraser', disabled: !has, onClick: () => this.setFilterCrit(c, null) },
+        { text: 'Yeniden uygula', icon: 'undo', disabled: !any, onClick: () => this.reapplyFilter() }
       ],
-      onApply: vals => this.setFilterCrit(c, vals) });
+      onApply: vals => this.setFilterCrit(c, vals),
+      onColor: (kind, val) => this.setFilterColor(c, kind, val) });
   }
-  setFilterCrit(c, vals) { const wb = this.wb, sh = wb.sheet; wb.begin(); wb.snapSheet(wb.active); if (vals) sh.filter.crit[c] = vals; else delete sh.filter.crit[c]; this.applyFilter(); wb.end(); }
-  clearFilters() { const wb = this.wb, sh = wb.sheet; if (!sh.filter) return; wb.begin(); wb.snapSheet(wb.active); sh.filter.crit = {}; sh.filterR.clear(); wb.end(); }
+  // sütun başına tek ölçüt (Excel): değer listesi ile renk birbirinin yerine geçer
+  setFilterCrit(c, vals) { const wb = this.wb, sh = wb.sheet; wb.begin(); wb.snapSheet(wb.active); if (vals) sh.filter.crit[c] = vals; else delete sh.filter.crit[c]; if (sh.filter.colors) delete sh.filter.colors[c]; this.applyFilter(); wb.end(); }
+  setFilterColor(c, kind, val) { const wb = this.wb, sh = wb.sheet; wb.begin(); wb.snapSheet(wb.active); const o = sh.filter.colors || (sh.filter.colors = {}); delete sh.filter.crit[c]; if (val === undefined) delete o[c]; else o[c] = { kind, val: val || null }; this.applyFilter(); wb.end(); }
+  clearFilters() { const wb = this.wb, sh = wb.sheet; if (!sh.filter) return; wb.begin(); wb.snapSheet(wb.active); sh.filter.crit = {}; sh.filter.colors = {}; sh.filterR.clear(); wb.end(); }
   removeDuplicates() {
     const g = this.targetRange(); const wb = this.wb, si = wb.active; let header = this.detectHeader(g);
     const body = h('div', { class: 'form' }); const hdr = h('input', { type: 'checkbox', checked: header }); const cols = [];
@@ -1560,7 +1590,7 @@ class App {
       ],
       'Veri': [
         [B('sortA', 'sortA', 'A → Z'), B('sortD', 'sortD', 'Z → A'), B('sortX', 'sortA', 'Özel sırala')],
-        [B('filter', 'filter', 'Filtre'), B('filterClear', 'eraser', 'Filtreleri temizle')],
+        [B('filter', 'filter', 'Filtre'), B('filterClear', 'eraser', 'Filtreleri temizle'), B('filterReapply', 'undo', 'Yeniden uygula')],
         [B('dedupe', 'layers', 'Yinelenenleri kaldır'), B('find', 'search', 'Bul / Değiştir'), B('dv', 'list', 'Açılır liste / Kural'), B('fillMenu', 'fillDown', 'Doldur', { menu: 1 })],
       ],
       'Görünüm': [
@@ -1634,7 +1664,7 @@ class App {
       case 'xpCmd': return this.focusCommand();
       case 'xpSample': return this.openSample();
       case 'sortA': return this.quickSort(true); case 'sortD': return this.quickSort(false); case 'sortX': return this.sortDialog();
-      case 'filter': return this.toggleFilter(); case 'filterClear': return this.clearFilters();
+      case 'filter': return this.toggleFilter(); case 'filterClear': return this.clearFilters(); case 'filterReapply': return this.reapplyFilter();
       case 'dedupe': return this.removeDuplicates(); case 'find': return this.findReplace();
       case 'fillMenu': return U.menu(el, [{ text: 'Aşağı doldur', icon: 'fillDown', kbd: 'Ctrl+D', onClick: () => this.fill('down') }, { text: 'Sağa doldur', icon: 'right', kbd: 'Ctrl+R', onClick: () => this.fill('right') }, { text: 'Seri doldur (1, 2, 3…)', icon: 'hash', onClick: () => this.fill('series') }, { sep: 1 }, { text: 'Sütuna uygula (etkin hücredeki formülü tablonun tüm satırlarına)', icon: 'table', onClick: () => this.applyColumnFromActive() }, { text: 'Seçili hücrelere yaz: Ctrl+Enter · tutamaca çift tık: tablonun sonuna kadar', icon: 'info', disabled: true }]);
       case 'zoomIn': return this.setZoom(this.zoom + 0.1); case 'zoomOut': return this.setZoom(this.zoom - 0.1); case 'zoom100': return this.setZoom(1);

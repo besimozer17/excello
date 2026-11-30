@@ -3114,7 +3114,8 @@ async function execStepCore(ctx, st) {
   // ---- boru hattı hedefi: to E · to E5 · to Sayfa2!E · append to E · name · etkin boş hücre ----
   let tg = st.append ? null : resolveTarget(ctx, st);
   const isLast = ctx.stepNo === ctx.nSteps - 1;
-  if (!tg && !st.append && !st.move && !st.del && !st.agg.length && isLast && (st.list || st.copySrc || st.apply) && st.src.length > 0 && !st.fns.length && ctx.opts.active && ctx.opts.active.r != null) {
+  // renk yazılmışsa seçili boş hücreye dökülmez: renk tabloyu boyar (list D if D < 5 make color green); tıklanan yere almak için hedef açık yazılır (… get them to K1)
+  if (!tg && !st.color && !st.append && !st.move && !st.del && !st.agg.length && isLast && (st.list || st.copySrc || st.apply) && st.src.length > 0 && !st.fns.length && ctx.opts.active && ctx.opts.active.r != null) {
     const a = ctx.opts.active, T0 = table(wb, si);
     const inside = T0.cols.length && a.c >= T0.c0 && a.c <= T0.c1 && a.r >= (T0.hr >= 0 ? T0.hr : T0.start) && a.r <= T0.last;
     if (!inside && !filled(wb.cell(si, a.r, a.c))) tg = { kind: 'active', si, r: a.r, c: a.c };
@@ -5870,7 +5871,7 @@ function buildCards() {
   W('link', SH, 'link', 'bağla', 'Değer yerine canlı bağlantı formülü yazar (=A2, başka sayfadan =Sayfa1!A2); kaynak değişince hedef de değişir. Hücre de bağlanır: link E2:E5 to K1 · link Sayfa2!B2 to K1; hesap formül olarak gider (link E2:E5 * 2 to K1).', 'link E2:E5 to K1', { ex2: 'list Ürün to K link · link Sayfa2!B2 to K1' });
   W('wot', SH, 'wot', 'without, hariç', 'Aktarırken yazdığınız sütunları DIŞARIDA bırakır.', 'new all wot Müşteri, Tarih');
   W('only', SH, 'only', 'sadece, yalnız', 'Aktarırken YALNIZ yazdığınız sütunları alır.', 'new all only Ürün, Tutar');
-  W('active', SH, 'Boş hücreye yazma', '', 'Hedef yazmazsanız ve tablonun dışında boş bir hücre seçiliyse sonuç o hücreden aşağı yazılır.', 'list Ürün choose 1,3');
+  W('active', SH, 'Boş hücreye yazma', '', 'Hedef yazmazsanız ve tablonun dışında boş bir hücre seçiliyse sonuç o hücreden aşağı yazılır. Renk yazarsanız seçili hücreye yazılmaz, tablodaki uyan satırlar boyanır; yazdırmak için hedefi açık yazın (… get them to K1 · to K color green).', 'list Ürün choose 1,3');
   W('color', SB, 'color', 'renk, boya, make, paint', 'Boyar. Hedef varsa YAZILAN hücreleri (color yellow Pahalı / color yellow K: yalnız o hedef sütun; birden çok color olur; when Fiyat > 3000 ile koşullu), hedef yoksa uyan satırları. color none rengi kaldırır.', 'color green if Durum == "Ödendi"', { ex2: 'renkler: red green blue yellow orange purple pink gray white · #ffcc00' });
   W('graph', SG, 'graph', 'chart, grafik', 'Grafik ekler. Hücre adresi konumdur; "add" ve "to" yazmasanız da olur.', 'graph x Ürün, y Tutar to K1', { ex2: 'add graph  (ilk metin sütunu x, sayısallar y)' });
   W('graph-xy', SG, 'x / y', '', 'x = yatay eksen, y = değerler. Sütun harfi, başlık, satır numarası (x 1) ya da aralık (y D2:D15) yazılır.', 'graph K1 x A y D');

@@ -216,12 +216,16 @@ function menu(anchor, items) {
 // ---------- Otomatik süzgeç kutusu (Excel AutoFilter, Ctrl+Shift+L → ▾) ----------
 // İki görünüm de kullanır (modern: başlıktaki ▾ düğmesi, klasik: tuvaldeki ▾). Sütunun ALTINA hizalı açılır; sağa / aşağı sığmazsa
 // sola / yukarı kayar; dar ekranda (≤ 480 px) alttan açılan tam genişlik sayfa olur. İçerik: eylemler (sırala, süzgeci kaldır,
-// koşulla süz) · arama (Türkçe harf duyarsız) · üç durumlu "(Tümünü seç)" · değer listesi (adetli, "(Boş)" en sonda) · arama varken
-// "Geçerli seçimi süzgece ekle" · Tamam / Vazgeç. Tuşlar: Enter = Tamam, Esc = kapat, ↑ ↓ listede gez, Boşluk işaretle; dışarı tık kapatır.
+// koşulla süz, yeniden uygula) · renge göre süz (sütunda birden çok renk varsa) · arama (Türkçe harf duyarsız) · üç durumlu
+// "(Tümünü seç)" · değer listesi (adetli, "(Boş)" en sonda; tarih sütununda yıl › ay › gün ağacı) · arama varken "Geçerli seçimi
+// süzgece ekle" · Tamam / Vazgeç. Tuşlar: Enter = Tamam, Esc = kapat, ↑ ↓ gez, → aç, ← kapat, Boşluk işaretle; dışarı tık kapatır.
 // anchor: öğe | {left, top, bottom, right} | bunları veren işlev (kaydırınca yeniden konumlanır; çapa ekrandan çıkarsa kutu kapanır).
-// o: { key (aynı kutuya ikinci basış kapatır), title, items: [{ k, t?, n }], sel: Set | null (null = hepsi işaretli),
-//      actions: [{ text, icon, onClick, disabled, on }], onApply(vals | null)  (null = hepsi işaretli → süzgeç yok), onClose }
+// o: { key (aynı kutuya ikinci basış kapatır), title, items: [{ k, t?, n, v?, d? (tarih seri no → ağaç) }], sel: Set | null (null = hepsi),
+//      dateTree (true: d'si geçerli öğeler yıl › ay › gün ağacında), actions: [{ text, icon, onClick, disabled, on }],
+//      colors: { fill: [{ val, n }], font: [{ val, n }], cur: { kind, val } | null } (val null = dolgu yok / otomatik), onColor(kind, val | undefined),
+//      onApply(vals | null, info)  (null = hepsi işaretli → süzgeç yok; info.label: tarih seçiminin kısa adı, ör. "Kasım 2026"), onClose }
 const AF_LIMIT = 500;
+const AF_MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
 let afOpen = null, afGone = null;   // afGone: dışarı tıkla az önce kapanan kutu (aynı ▾'ye basış yeniden açmasın, kapatsın)
 function closeAutoFilter() { if (afOpen) afOpen.close(); }
 // değer listesi sırası (Excel): sayılar / tarihler (sayı sırası) · metin (Türkçe abc) · DOĞRU/YANLIŞ · hatalar · (Boş)
@@ -229,6 +233,14 @@ function afSort(items) {
   const rank = it => it.k === '' ? 4 : typeof it.v === 'number' ? 0 : typeof it.v === 'boolean' ? 2 : it.v && typeof it.v === 'object' ? 3 : 1;
   return items.sort((a, b) => { const ra = rank(a), rb = rank(b); if (ra !== rb) return ra - rb; if (ra === 0) return a.v - b.v || a.k.localeCompare(b.k, 'tr'); return a.k.localeCompare(b.k, 'tr', { numeric: true }); });
 }
+// tarih seri no → yıl / ay / gün (formül motoruyla aynı hesap: 25569 = 1.1.1970); 1'den küçük (yalnız saat, 1900 öncesi) ve 31.12.9999
+// sonrası tarih sayılmaz → düz listede kalır. Saatli değer güne toplanır.
+function afYMD(s) {
+  if (typeof s !== 'number' || !isFinite(s) || s < 1 || s >= 2958466) return null;
+  const d = new Date(Math.round((Math.floor(s) - 25569) * 864e5));
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
+}
+const p2 = n => (n < 10 ? '0' : '') + n;
 function autoFilter(anchor, o) {
   if (afOpen && o.key != null && afOpen.key === o.key) { afOpen.close(); return null; }
   // dışarı tıkla az önce kapanan kutunun kendi ▾'sine basıldıysa (klasik tuval: tık çapanın içinde) yeniden açma: ikinci basış kapatır
@@ -244,7 +256,31 @@ function autoFilter(anchor, o) {
   const keys = items.map(it => it.k);
   const base = new Set(o.sel ? keys.filter(k => o.sel.has(k)) : keys);
   const base0 = new Set(base);
-  let q = '', sres = new Set(), addSel = false, matches = items;
+  // --- tarih ağacı: yıl (yeni üstte) › ay (Ocak…Aralık) › gün; ağaçta olmayanlar (metin, hata, yalnız saat, (Boş)) altta düz liste
+  const nodes = new Map(); let years = [], plain = items;
+  if (o.dateTree) {
+    const ym = new Map(), dated = new Set();
+    for (const it of items) {
+      const t = it.k === '' ? null : afYMD(it.d); if (!t) continue; dated.add(it);
+      let Y = ym.get(t.y); if (!Y) ym.set(t.y, Y = { id: 'y' + t.y, lv: 0, label: String(t.y), s: String(t.y), keys: [], n: 0, km: new Map(), y: t.y });
+      let Mo = Y.km.get(t.m); if (!Mo) Y.km.set(t.m, Mo = { id: Y.id + 'm' + t.m, pid: Y.id, lv: 1, label: AF_MONTHS[t.m - 1], s: lcT(AF_MONTHS[t.m - 1]), keys: [], n: 0, km: new Map(), y: t.y, m: t.m });
+      let D = Mo.km.get(t.d); if (!D) Mo.km.set(t.d, D = { id: Mo.id + 'd' + t.d, pid: Mo.id, lv: 2, label: String(t.d), s: p2(t.d) + '.' + p2(t.m) + '.' + t.y, keys: [], n: 0, first: it.t });
+      for (const x of [Y, Mo, D]) { x.keys.push(it.k); x.n += it.n || 0; }
+      D.s += ' ' + it.lt;
+    }
+    if (dated.size) {
+      years = [...ym.values()].sort((a, b) => b.y - a.y);
+      for (const Y of years) {
+        Y.kids = [...Y.km.keys()].sort((a, b) => a - b).map(m => Y.km.get(m)); nodes.set(Y.id, Y);
+        for (const Mo of Y.kids) { Mo.kids = [...Mo.km.keys()].sort((a, b) => a - b).map(d => Mo.km.get(d)); nodes.set(Mo.id, Mo); for (const D of Mo.kids) nodes.set(D.id, D); }
+      }
+      plain = items.filter(it => !dated.has(it));
+    }
+  }
+  const datedKeys = new Set(); years.forEach(Y => Y.keys.forEach(k => datedKeys.add(k)));
+  let q = '', sres = new Set(), addSel = false, mkeys = keys;
+  const expN = new Set(); let expQ = new Set();
+  const exp = () => q ? expQ : expN;
   const sheet = innerWidth <= 480;
   const prevFocus = document.activeElement;
   const box = h('div', { class: 'af' + (sheet ? ' af-sheet' : ''), role: 'dialog', 'aria-label': (o.title || 'Süzgeç') + ' süzgeci', tabindex: '-1' });
@@ -254,51 +290,123 @@ function autoFilter(anchor, o) {
   const acts = h('div', { class: 'af-acts' });
   for (const a of o.actions || []) acts.append(h('button', { type: 'button', class: 'af-act' + (a.on ? ' on' : ''), disabled: a.disabled, onclick: () => { close(); a.onClick && a.onClick(); } },
     h('span', { class: 'af-aic', html: a.icon ? icon(a.icon) : '' }), h('span', { text: a.text })));
-  const qi = h('input', { class: 'af-q', type: 'search', placeholder: 'Ara', 'aria-label': 'Değerlerde ara', autocomplete: 'off', spellcheck: 'false' });
+  // --- renge göre süz: yalnız sütunda birden çok renk geçen tür (dolgu / yazı) gösterilir; seçili renge yeniden basmak kaldırır
+  let colorsEl = null;
+  if (o.colors) {
+    const cur0 = o.colors.cur;
+    const rowOf = (kind, lst, title) => {
+      if (!lst || lst.length < 2) return null;
+      return h('div', { class: 'af-crow' }, h('span', { class: 'af-clab', text: title }), h('div', { class: 'af-sws' }, ...lst.map(x => {
+        const on = !!(cur0 && cur0.kind === kind && (cur0.val || null) === (x.val || null));
+        const nm = x.val ? x.val : kind === 'fill' ? 'Dolgu yok' : 'Otomatik';
+        return h('button', { type: 'button', class: 'af-sw' + (on ? ' on' : '') + (x.val ? '' : ' none'), 'data-kind': kind, 'data-val': x.val || '', 'aria-pressed': on ? 'true' : 'false',
+          title: (kind === 'fill' ? 'Hücre rengi: ' : 'Yazı rengi: ') + nm + ' · ' + x.n + ' hücre' + (on ? ' (seçili: yeniden basınca kalkar)' : ''), 'aria-label': (kind === 'fill' ? 'Hücre rengi ' : 'Yazı rengi ') + nm + ', ' + x.n + ' hücre',
+          onclick: () => { close(); o.onColor && o.onColor(kind, on ? undefined : (x.val || null)); } },
+          kind === 'fill' ? h('i', { class: 'af-chip', style: x.val ? { background: x.val } : null }) : h('i', { class: 'af-chip af-font', text: 'A', style: x.val ? { color: x.val } : null }),
+          h('small', { text: String(x.n) }));
+      })));
+    };
+    const rf = rowOf('fill', o.colors.fill, 'Hücre rengi'), rt = rowOf('font', o.colors.font, 'Yazı rengi');
+    if (rf || rt) colorsEl = h('div', { class: 'af-colors' }, h('div', { class: 'af-csub', text: 'Renge göre süz' }), rf, rt);
+  }
+  const qi = h('input', { class: 'af-q', type: 'search', placeholder: years.length ? 'Ara (ör. 2026, kasım, 28.11)' : 'Ara', 'aria-label': 'Değerlerde ara', autocomplete: 'off', spellcheck: 'false' });
   const search = h('label', { class: 'af-search' }, h('span', { html: icon('search') }), qi);
   const allCb = h('input', { type: 'checkbox' }); const allTx = h('span', { class: 'af-t' });
   const allRow = h('label', { class: 'af-row af-all' }, allCb, allTx);
   const addCb = h('input', { type: 'checkbox' });
   const addRow = h('label', { class: 'af-row af-add', title: 'İşaretlerseniz arama sonuçları var olan süzgece eklenir (önceki seçim korunur)' }, addCb, h('span', { class: 'af-t', text: 'Geçerli seçimi süzgece ekle' }));
-  const rowsEl = h('div', { class: 'af-rows' });
+  const rowsEl = h('div', { class: 'af-rows' + (years.length ? ' af-tree' : '') });
   const note = h('div', { class: 'af-note' });
-  const list = h('div', { class: 'af-list', role: 'group', 'aria-label': 'Değerler' }, allRow, addRow, rowsEl, note);
+  const list = h('div', { class: 'af-list', role: years.length ? 'tree' : 'group', 'aria-label': 'Değerler' }, allRow, addRow, rowsEl, note);
   const okB = h('button', { type: 'button', class: 'btn primary af-ok', text: 'Tamam', onclick: () => apply() });
   const foot = h('div', { class: 'af-foot' }, h('button', { type: 'button', class: 'btn af-cancel', text: 'Vazgeç', onclick: () => close() }), okB);
-  box.append(head, acts, search, list, foot);
+  box.append(head, acts, ...(colorsEl ? [colorsEl] : []), search, list, foot);
   const cur = () => q ? sres : base;
   const result = () => { if (!q) return base; if (!addSel) return sres; const u = new Set(base); sres.forEach(k => u.add(k)); return u; };
-  const sync = () => {
-    const c = cur(); let on = 0; for (const it of matches) if (c.has(it.k)) on++;
-    allCb.checked = matches.length > 0 && on === matches.length; allCb.indeterminate = on > 0 && on < matches.length;
-    allCb.disabled = !matches.length;
+  let shown = [];   // çizilen satırlar: { cb, ks } (ks: satırın kapsadığı değerler; düğümde altındakilerin hepsi)
+  const stOf = ks => { const c = cur(); let on = 0; for (const k of ks) if (c.has(k)) on++; return on; };
+  const refresh = () => {
+    for (const x of shown) { const on = stOf(x.ks); x.cb.checked = on > 0 && on === x.ks.length; x.cb.indeterminate = on > 0 && on < x.ks.length; }
+    const on = stOf(mkeys);
+    allCb.checked = mkeys.length > 0 && on === mkeys.length; allCb.indeterminate = on > 0 && on < mkeys.length;
+    allCb.disabled = !mkeys.length;
     okB.disabled = result().size === 0;
   };
-  const draw = () => {
-    matches = q ? items.filter(it => it.lt.includes(lcT(q))) : items;
+  // aramada ağaç: yıl eşleşirse yılın hepsi (kapalı), ay eşleşirse ayın hepsi (yıl açık), gün eşleşirse gün (yıl + ay açık)
+  const searchTree = ql => {
+    const auto = new Set(), hit = new Set();
+    for (const Y of years) {
+      Y.qk = []; for (const Mo of Y.kids) { Mo.qk = []; for (const D of Mo.kids) D.qk = []; }
+      if (Y.s.includes(ql)) { Y.qk = Y.keys; Y.kids.forEach(Mo => { Mo.qk = Mo.keys; Mo.kids.forEach(D => { D.qk = D.keys; }); }); }
+      else for (const Mo of Y.kids) {
+        if (Mo.s.includes(ql)) { Mo.qk = Mo.keys; Mo.kids.forEach(D => { D.qk = D.keys; }); auto.add(Y.id); }
+        else for (const D of Mo.kids) if (D.s.includes(ql)) { D.qk = D.keys; Mo.qk = Mo.qk.concat(D.keys); auto.add(Y.id); auto.add(Mo.id); }
+        if (Mo.qk.length) Y.qk = Y.qk.concat(Mo.qk);
+      }
+      Y.qk.forEach(k => hit.add(k));
+    }
+    return { auto, hit };
+  };
+  const draw = focusId => {
+    const ql = q ? lcT(q) : '';
+    const plainM = q ? plain.filter(it => it.lt.includes(ql)) : plain;
+    const tm = q && years.length ? searchTree(ql) : null;
+    mkeys = q ? [...(tm ? tm.hit : []), ...plainM.map(it => it.k)] : keys;
     allTx.textContent = q ? '(Arama sonuçlarının tümünü seç)' : '(Tümünü seç)';
     addRow.style.display = q ? '' : 'none';
-    const c = cur(); const frag = document.createDocumentFragment();
-    for (const it of matches.slice(0, AF_LIMIT)) {
-      const cb = h('input', { type: 'checkbox', checked: c.has(it.k) });
-      cb.addEventListener('change', () => { const s = cur(); if (cb.checked) s.add(it.k); else s.delete(it.k); sync(); });
-      frag.append(h('label', { class: 'af-row' + (it.k === '' ? ' af-blank' : ''), title: it.t }, cb, h('span', { class: 'af-t', text: it.t }), h('small', { class: 'af-n', text: String(it.n) })));
+    const out = [];
+    const walk = N => { const ks = q ? N.qk : N.keys; if (!ks || !ks.length) return; out.push({ N, ks }); if (N.kids && exp().has(N.id)) for (const K of N.kids) walk(K); };
+    years.forEach(walk);
+    plainM.forEach(it => out.push({ it, ks: [it.k] }));
+    const frag = document.createDocumentFragment(); shown = [];
+    for (const x of out.slice(0, AF_LIMIT)) {
+      const cb = h('input', { type: 'checkbox' });
+      const ks = x.ks;
+      cb.addEventListener('change', () => { const s = cur(); const add = cb.checked; for (const k of ks) { if (add) s.add(k); else s.delete(k); } refresh(); });
+      if (x.N) {
+        const N = x.N, open = exp().has(N.id), n = ks.length === N.keys.length ? N.n : null;
+        const tw = N.kids ? h('button', { type: 'button', class: 'af-tw' + (open ? ' open' : ''), tabindex: '-1', 'aria-label': (open ? 'Kapat: ' : 'Aç: ') + N.label, html: icon(open ? 'down' : 'right'), onclick: e => { e.preventDefault(); toggle(N.id); } }) : h('span', { class: 'af-tw sp' });
+        frag.append(h('div', { class: 'af-row af-node lv' + N.lv, 'data-id': N.id, role: 'treeitem', 'aria-level': N.lv + 1, 'aria-expanded': N.kids ? String(open) : null, style: { paddingLeft: (N.lv * 20) + 'px' } },
+          tw, h('label', { class: 'af-lab', title: N.lv === 2 ? N.first : N.label + (N.lv === 1 ? ' ' + N.y : '') }, cb, h('span', { class: 'af-t', text: N.label }), h('small', { class: 'af-n', text: n == null ? '' : String(n) }))));
+      } else {
+        const it = x.it;
+        frag.append(h('label', { class: 'af-row' + (it.k === '' ? ' af-blank' : '') + (years.length ? ' af-plain' : ''), title: it.t }, cb, h('span', { class: 'af-t', text: it.t }), h('small', { class: 'af-n', text: String(it.n) })));
+      }
+      shown.push({ cb, ks });
     }
     rowsEl.innerHTML = ''; rowsEl.append(frag);
-    const more = matches.length - AF_LIMIT;
-    note.textContent = !items.length ? 'Bu sütunda değer yok' : !matches.length ? 'Eşleşen değer yok' : more > 0 ? more + ' değer daha: aramayı daraltın' : '';
+    const more = out.length - AF_LIMIT;
+    note.textContent = !items.length ? 'Bu sütunda değer yok' : !out.length ? 'Eşleşen değer yok' : more > 0 ? more + ' değer daha: aramayı daraltın' : '';
     note.style.display = note.textContent ? '' : 'none';
-    sync();
+    refresh();
+    if (focusId) { const f = rowsEl.querySelector('[data-id="' + focusId + '"] input'); if (f) { f.focus(); f.closest('.af-row').scrollIntoView({ block: 'nearest' }); } }
   };
-  allCb.addEventListener('change', () => { const s = cur(); for (const it of matches) { if (allCb.checked) s.add(it.k); else s.delete(it.k); } draw(); });
-  addCb.addEventListener('change', () => { addSel = addCb.checked; sync(); });
-  qi.addEventListener('input', () => { q = qi.value.trim(); sres = new Set(); if (q) for (const it of items) if (it.lt.includes(lcT(q))) sres.add(it.k); list.scrollTop = 0; draw(); });
+  const toggle = (id, want) => { const E = exp(); const open = E.has(id); if (want === open) return false; if (open) E.delete(id); else E.add(id); draw(id); return true; };
+  allCb.addEventListener('change', () => { const s = cur(); for (const k of mkeys) { if (allCb.checked) s.add(k); else s.delete(k); } refresh(); });
+  addCb.addEventListener('change', () => { addSel = addCb.checked; refresh(); });
+  qi.addEventListener('input', () => {
+    q = qi.value.trim(); sres = new Set();
+    if (q) { const ql = lcT(q); if (years.length) { const tm = searchTree(ql); tm.hit.forEach(k => sres.add(k)); expQ = tm.auto; } for (const it of plain) if (it.lt.includes(ql)) sres.add(it.k); }
+    list.scrollTop = 0; draw();
+  });
+  // tarih seçiminin kısa adı (yonga için): bütün yıllar → "2025, 2026" · tek ay → "Kasım 2026" · birkaç tam ay → "3 ay" · tek gün → o tarih · "12 gün"
+  const dateLabel = r => {
+    if (!years.length || ![...r].every(k => datedKeys.has(k))) return null;
+    const full = N => N.keys.every(k => r.has(k)), any = N => N.keys.some(k => r.has(k));
+    const fy = years.filter(full);
+    if (fy.length && fy.length <= 3 && fy.reduce((a, Y) => a + Y.keys.length, 0) === r.size) return fy.map(Y => Y.label).sort().join(', ');
+    const months = []; years.forEach(Y => Y.kids.forEach(Mo => { if (any(Mo)) months.push(Mo); }));
+    if (months.every(full) && months.reduce((a, Mo) => a + Mo.keys.length, 0) === r.size) return months.length === 1 ? months[0].label + ' ' + months[0].y : months.length + ' ay';
+    const days = []; months.forEach(Mo => Mo.kids.forEach(D => { if (any(D)) days.push(D); }));
+    return days.length === 1 ? days[0].first : days.length + ' gün';
+  };
   function apply() {
     const r = result(); if (!r.size) return;
     const same = !q && r.size === base0.size && [...r].every(k => base0.has(k));
     close();
     if (same) return;   // değişiklik yok: var olan süzgece (koşullu olabilir) dokunma
-    o.onApply && o.onApply(r.size === keys.length ? null : keys.filter(k => r.has(k)));
+    const all = r.size === keys.length;
+    o.onApply && o.onApply(all ? null : keys.filter(k => r.has(k)), { label: all ? null : dateLabel(r) });
   }
   // --- tuşlar: kutunun içindeki her tuş burada kalır (tablo / sayfa kısayolları çalışmasın)
   box.addEventListener('keydown', e => {
@@ -306,6 +414,13 @@ function autoFilter(anchor, o) {
     const t = e.target;
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
     if (e.key === 'Enter') { if (t.tagName === 'BUTTON') return; e.preventDefault(); apply(); return; }
+    const row = t.closest && t.closest('.af-node'), N = row ? nodes.get(row.dataset.id) : null;
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && N && t.type === 'checkbox') {
+      e.preventDefault();
+      if (e.key === 'ArrowRight') { if (N.kids && !toggle(N.id, true)) { const f = row.nextElementSibling && row.nextElementSibling.querySelector('input'); f && f.focus(); } }
+      else if (!(N.kids && toggle(N.id, false)) && N.pid) { const f = rowsEl.querySelector('[data-id="' + N.pid + '"] input'); if (f) { f.focus(); f.closest('.af-row').scrollIntoView({ block: 'nearest' }); } }
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const cbs = [...list.querySelectorAll('input[type=checkbox]')].filter(x => x.offsetParent && !x.disabled);
       const i = cbs.indexOf(t);
@@ -313,7 +428,7 @@ function autoFilter(anchor, o) {
       if (i < 0) return;
       e.preventDefault();
       const n = e.key === 'ArrowDown' ? cbs[i + 1] : cbs[i - 1];
-      if (n) { n.focus(); n.closest('label').scrollIntoView({ block: 'nearest' }); } else if (e.key === 'ArrowUp') qi.focus();
+      if (n) { n.focus(); n.closest('.af-row').scrollIntoView({ block: 'nearest' }); } else if (e.key === 'ArrowUp') qi.focus();
     }
   });
   box.addEventListener('keyup', e => e.stopPropagation());
@@ -818,5 +933,5 @@ function fxInfo(wb, si, f) {
 const fxTipOn = () => { try { return localStorage.getItem('excello-fxtip') !== '0'; } catch (e) { return true; } };
 const fxTipSet = on => { try { localStorage.setItem('excello-fxtip', on ? '1' : '0'); } catch (e) { /* yok */ } };
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, afYMD, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
 })(window);

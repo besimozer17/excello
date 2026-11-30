@@ -155,6 +155,10 @@ class Modern {
     if (this.docId) { LS.set('booting', this.docId); clearTimeout(this._bootT); this._bootT = setTimeout(() => LS.set('booting', null), 1500); }
     this.wb = wb; this.savedViews = this.docId ? LS.get('m.views.' + this.docId, {}) : {}; wb.listeners = []; wb.on(() => this.onChange());
     wb.onCols = (si, fn) => this.remapCols(si, fn);
+    // "yeniden uygula" bekleyen satırlar: satır kayınca taşınır, geri al / yinele ile birlikte döner
+    this._realWb = wb; this._pins = {};
+    wb.onRows = (si, fn, at, n) => this.remapRows(si, fn, at, n);
+    wb.pinState = { get: () => JSON.parse(JSON.stringify(this._pins || {})), set: v => { this._pins = v || {}; } };
     wb.viewState = { get: () => JSON.parse(JSON.stringify(this.vs)), set: v => { this.vs = v || {}; U.closeAutoFilter(); } };
     U.closeAutoFilter();
     if (wb.active >= wb.sheets.length) wb.active = 0;
@@ -277,15 +281,55 @@ class Modern {
     // arama + filtre + sıralama sonrası görünen satırlar
     const wb = this.wb, vs = this.vs[T.si] || { q: '', filters: [], sort: null };
     let rows = []; for (let r = T.r0; r <= T.r2; r++) rows.push(r);
-    const q = lc(vs.q).trim();
-    if (q) rows = rows.filter(r => T.cols.some(c => lc(wb.display(T.si, r, c.c)).includes(q)));
-    for (const f of vs.filters) rows = rows.filter(r => this.test(T.si, r, f));
+    const q = lc(vs.q).trim(), fs = vs.filters || [];
+    const pass = r => (!q || T.cols.some(c => lc(wb.display(T.si, r, c.c)).includes(q))) && fs.every(f => this.test(T.si, r, f));
+    if (!q && !fs.length) { if (this._pins && wb === this._realWb) delete this._pins[T.si]; }
+    else if (wb !== this._realWb) rows = rows.filter(pass);   // ön izleme kopyası: durum tutulmaz
+    else {
+      // Excel "yeniden uygula" davranışı: süzgeç / arama / sıralama değişmeden önce görünen satır (düzenlendi, formül sonucu değişti) ya da yeni
+      // eklenen satır süzgece artık uymasa da görünür kalır; süzgeç / arama / sıralama değişince, sayfa değişince ya da "Yeniden uygula"yla kalkar
+      const sig = JSON.stringify([vs.q || '', fs, vs.sort || null]);
+      const pins = this._pins || (this._pins = {}); let P = pins[T.si];
+      if (!P || P.sig !== sig) P = pins[T.si] = { sig, vis: null, r2: T.r2, pin: [] };
+      const pinS = new Set(P.pin), visS = P.vis ? new Set(P.vis) : null, out = [];
+      for (const r of rows) {
+        if (pass(r)) { out.push(r); continue; }
+        if (pinS.has(r) || (visS && (visS.has(r) || r > P.r2))) { pinS.add(r); out.push(r); }
+      }
+      rows = out; P.pin = [...pinS].filter(r => r >= T.r0 && r <= T.r2).sort((a, b) => a - b); P.vis = rows.slice(); P.r2 = T.r2;
+    }
     if (vs.sort) { const { c, dir } = vs.sort; rows.sort((a, b) => { const x = wb.value(T.si, a, c), y = wb.value(T.si, b, c); if (x == null || x === '') return 1; if (y == null || y === '') return -1; return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'tr')) * dir; }); }
     return rows;
+  }
+  // süzgece uymadığı hâlde "yeniden uygula"ya kadar görünür tutulan satırlar
+  pendingRows(T) {
+    if (this.wb !== this._realWb) return [];
+    const vs = this.vs[T.si] || {}; if (!lc(vs.q).trim() && !(vs.filters || []).length) return [];
+    this.rowsOf(T);   // önce güncelle (bu çizimdeki düzenleme de sayılsın)
+    const P = this._pins && this._pins[T.si]; if (!P || !P.pin.length) return [];
+    return P.pin.filter(r => !this.rowPass(T, r));
+  }
+  rowPass(T, r) {
+    const vs = this.vs[T.si] || {}, q = lc(vs.q).trim(), fs = vs.filters || [];
+    return (!q || T.cols.some(c => lc(this.wb.display(T.si, r, c.c)).includes(q))) && fs.every(f => this.test(T.si, r, f));
+  }
+  reapplyFilters(si) {
+    if (this._pins) delete this._pins[si];
+    U.closeAutoFilter(); this.msel = null; this._shown = null; this.render(); U.toast('Süzgeç yeniden uygulandı');
+  }
+  // satır eklenince / silinince (model kancası) görünür tutulan satır numaraları kayar; eklenen satırlar görünür tutulur
+  remapRows(si, fn, at, n) {
+    const P = this._pins && this._pins[si]; if (!P) return;
+    const mv = a => (a || []).map(fn).filter(x => x != null);
+    P.pin = mv(P.pin); P.vis = P.vis ? mv(P.vis) : null;
+    if (n > 0) for (let i = 0; i < n; i++) P.pin.push(at + i);
+    if (P.r2 != null) { const r2 = fn(P.r2); P.r2 = r2 != null ? r2 : Math.max(-1, P.r2 + n); }
   }
   test(si, r, f) {
     // değer listesi süzgeci (▾ kutusu): hücrenin ekranda görünen metni seçilen değerlerden biri mi ('' = (Boş))
     if (f.op === 'in') return inSet(f).has(this.wb.display(si, r, f.c));
+    // renge göre süz: ekranda görünen dolgu / yazı rengi (renk kuralı + hücre biçimi; null = dolgu yok / otomatik)
+    if (f.op === 'color') return this.wb.shownColor(si, r, f.c, f.kind) === (f.val || null);
     const v = this.wb.value(si, r, f.c), d = this.wb.display(si, r, f.c);
     if (f.op === 'empty') return v == null || v === ''; if (f.op === 'filled') return !(v == null || v === '');
     const n = X.parseNumLoose(String(f.val)); const dt = X.parseDateLoose(String(f.val));
@@ -315,6 +359,7 @@ class Modern {
   }
   renderNow() {
     if (this._afSi != null && this.wb && this._afSi !== this.wb.active) { this._afSi = null; U.closeAutoFilter(); }   // sayfa değişti: açık süzgeç kutusu kapanır
+    if (this.wb && this._pinAct !== this.wb.active) { if (this._pinAct != null) this._pins = {}; this._pinAct = this.wb.active; }   // sayfa değişince süzgeç yeniden uygulanır
     const T = this.T = this.table();
     if (this.msel && (this.msel.si !== this.wb.active || this.view !== 'list')) this.msel = null;
     if (this._offer && (this._offer.si !== this.wb.active || this._offer.wb !== this.wb || this.view !== 'list')) this.closeOffer();
@@ -414,11 +459,16 @@ class Modern {
     const q = h('input', { class: 'm-search', placeholder: 'Ara…', value: vs.q, oninput: () => { vs.q = q.value; clearTimeout(this._qt); this._qt = setTimeout(() => { this.render(); setTimeout(() => { const el = $('.m-search'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 20); }, 250); } });
     const chips = h('div', { class: 'm-chips' });
     vs.filters.forEach((f, i) => {
-      const isIn = f.op === 'in', vt = isIn ? f.vals.slice(0, 12).map(v => v === '' ? '(Boş)' : v).join(', ') + (f.vals.length > 12 ? ' …' : '') : '';
-      chips.append(h('span', { class: 'm-chip' + (isIn ? ' m-chip-in' : ''), title: isIn ? vt : null },
-        h('span', { text: this.filterLabel(f, T), class: isIn ? 'm-chip-t' : null, role: isIn ? 'button' : null, onclick: isIn && this.view === 'list' ? () => this.openColFilterC(f.c) : null }),
+      const isIn = f.op === 'in', isCol = f.op === 'color', box = isIn || isCol;
+      const vt = isIn ? f.vals.slice(0, 12).map(v => v === '' ? '(Boş)' : v).join(', ') + (f.vals.length > 12 ? ' …' : '') : isCol ? (f.val || (f.kind === 'font' ? 'otomatik' : 'dolgu yok')) : '';
+      const sw = isCol ? (f.kind === 'font' ? h('i', { class: 'af-chip af-font', text: 'A', style: f.val ? { color: f.val } : null }) : h('i', { class: 'af-chip', style: f.val ? { background: f.val } : null })) : null;
+      chips.append(h('span', { class: 'm-chip' + (isIn ? ' m-chip-in' : '') + (isCol ? ' m-chip-color' : ''), title: box ? vt : null },
+        h('span', { class: box ? 'm-chip-t' : null, role: box ? 'button' : null, onclick: box && this.view === 'list' ? () => this.openColFilterC(f.c) : null }, sw, this.filterLabel(f, T)),
         h('button', { html: icon('x'), 'aria-label': 'Kaldır', onclick: () => { vs.filters.splice(i, 1); this.render(); } })));
     });
+    // süzgece artık uymayan ama "yeniden uygula"ya kadar görünür tutulan satırlar (düzenlenen / yeni eklenen)
+    const pend = this.pendingRows(T).length;
+    if (pend) chips.append(h('button', { type: 'button', class: 'm-reapply', title: 'Düzenlenen / eklenen ' + pend + ' satır süzgece uymuyor ama görünür tutuluyor: yeniden süz', onclick: () => this.reapplyFilters(T.si) }, h('span', { html: icon('undo') }), h('span', { text: 'Yeniden uygula (' + pend + ' satır)' })));
     if (vs.sort) { const col = T.cols.find(c => c.c === vs.sort.c); chips.append(h('span', { class: 'm-chip sort' }, h('span', { text: (col ? col.name : '?') + (vs.sort.dir > 0 ? ' ↑' : ' ↓') }), h('button', { html: icon('x'), onclick: () => { vs.sort = null; this.render(); } }))); }
     t.append(h('div', { class: 'm-searchbox' }, h('span', { html: icon('search') }), q),
       h('div', { class: 'm-actions' },
@@ -1743,8 +1793,10 @@ class Modern {
       if (isNew) { if (!await this.previewed('Yeni kayıt eklensin mi?', apply)) return false; }
       else this.runOn(this.wb, apply);
       // süzgeç / arama açıkken eklenen ya da değiştirilen kayıt ona uymuyorsa listede görünmez: söyle (kayıt kaybolmuş sanılmasın)
-      const vsx = this.vs[si], hidden = added != null && vsx && ((vsx.filters || []).length || (vsx.q || '').trim()) && !this.rowsOf(this.table(si)).includes(added);
-      U.toast((isNew ? '✓ Kayıt eklendi' : '✓ Kaydedildi') + (hidden ? ': süzgece / aramaya uymadığı için listede görünmüyor' : '')); return true;
+      // süzgeç / arama açıkken kayıt ona uymuyorsa "Yeniden uygula"ya kadar listede görünür tutulur (Excel gibi): söyle
+      const vsx = this.vs[si], Tn = this.table(si);
+      const off = added != null && vsx && ((vsx.filters || []).length || (vsx.q || '').trim()) && (this.rowsOf(Tn), !this.rowPass(Tn, added));
+      U.toast((isNew ? '✓ Kayıt eklendi' : '✓ Kaydedildi') + (off ? ': süzgece uymuyor, “Yeniden uygula”ya basana kadar listede görünür' : '')); return true;
     }, value: 1 });
     const d = U.dialog({ title: icon(isNew ? 'plus' : 'file') + (isNew ? ' Yeni kayıt' : ' Kayıt'), body, buttons: btns });
     // alanda Enter = Ekle / Kaydet (öneri listesi açıksa Enter'ı o alır)
@@ -2141,7 +2193,8 @@ class Modern {
   }
   filterLabel(f, T) {
     const col = T.cols.find(c => c.c === f.c), nm = col ? col.name : '?';
-    if (f.op === 'in') { const v = f.vals || []; return nm + ': ' + (v.length === 1 ? (v[0] === '' ? '(Boş)' : v[0]) : v.length + ' değer'); }
+    if (f.op === 'in') { const v = f.vals || []; return nm + ': ' + (f.lbl || (v.length === 1 ? (v[0] === '' ? '(Boş)' : v[0]) : v.length + ' değer')); }
+    if (f.op === 'color') return nm + ': ' + (f.kind === 'font' ? (f.val ? 'yazı rengi' : 'otomatik yazı rengi') : (f.val ? 'hücre rengi' : 'dolgu yok'));
     const o = OPS.find(x => x[0] === f.op);
     return nm + ' ' + (o ? o[1] : f.op) + (f.op === 'empty' || f.op === 'filled' ? '' : ' ' + f.val);
   }
@@ -2157,16 +2210,27 @@ class Modern {
     const wb = this.wb, si = T.si, vs = this.vs[si] || { q: '', filters: [] };
     const q = lc(vs.q).trim(), fs = vs.filters || [];
     const others = fs.filter(f => f.c !== col.c), own = fs.filter(f => f.c === col.c);
-    const map = new Map();
+    const map = new Map(), fill = new Map(), font = new Map(); let nb = 0, nd = 0;
     for (let r = T.r0; r <= T.r2; r++) {
       if (q && !T.cols.some(c => lc(wb.display(si, r, c.c)).includes(q))) continue;
       if (!others.every(f => this.test(si, r, f))) continue;
-      const k = wb.display(si, r, col.c);
-      let it = map.get(k); if (!it) map.set(k, it = { k, n: 0, v: wb.value(si, r, col.c), on: false });
+      const k = wb.display(si, r, col.c), v = wb.value(si, r, col.c);
+      // tarih: sayı + tarih biçimli hücre (seri no ağaçta yıl › ay › gün olur)
+      const d = typeof v === 'number' && X.isDateFormat(wb.numFmt(si, r, col.c) || '') ? v : undefined;
+      if (k !== '') { nb++; if (d != null && U.afYMD(d)) nd++; }
+      let it = map.get(k); if (!it) map.set(k, it = { k, n: 0, v, d, on: false });
       it.n++; if (!it.on && own.length && own.every(f => this.test(si, r, f))) it.on = true;
+      const cf = wb.shownColor(si, r, col.c, 'fill'), ct = wb.shownColor(si, r, col.c, 'font');
+      fill.set(cf, (fill.get(cf) || 0) + 1); font.set(ct, (font.get(ct) || 0) + 1);
     }
     const items = U.afSort([...map.values()]);
-    return { items, sel: own.length ? new Set(items.filter(it => it.on).map(it => it.k)) : null };
+    // renkler: çoktan aza, "dolgu yok" / "otomatik" en sonda
+    const clist = m => [...m].map(([val, n]) => ({ val, n })).sort((a, b) => (a.val == null) - (b.val == null) || b.n - a.n);
+    const oc = own.find(f => f.op === 'color');
+    return { items, sel: own.length ? new Set(items.filter(it => it.on).map(it => it.k)) : null,
+      // ağaç yalnız sütun gerçekten tarih sütunuysa: türü tarih ya da dolu hücrelerin en az yarısı tarih (tek tük tarihte düz liste)
+      dateTree: nd > 0 && (col.kind === 'date' ? nd * 2 >= nb : nd * 4 >= nb * 3),
+      colors: { fill: clist(fill), font: clist(font), cur: oc ? { kind: oc.kind, val: oc.val || null } : null } };
   }
   openColFilterC(c) {
     const T = this._vT; if (!T) return; const col = T.cols.find(x => x.c === c); if (col) this.openColFilter(T, col);
@@ -2179,18 +2243,25 @@ class Modern {
     const done = () => { this.msel = null; this.render(); };
     const th0 = thOf();
     U.autoFilter(() => thOf(), {
-      key: 'm' + si + ':' + col.c, title: col.name, items: fv.items, sel: fv.sel,
+      key: 'm' + si + ':' + col.c, title: col.name, items: fv.items, sel: fv.sel, dateTree: fv.dateTree, colors: fv.colors,
       toggleEl: th0 ? th0.querySelector('.m-fbtn') : null,
       actions: [
         { text: W[0], icon: 'sortA', on: !!(vs.sort && vs.sort.c === col.c && vs.sort.dir > 0), onClick: () => { vs.sort = { c: col.c, dir: 1 }; done(); } },
         { text: W[1], icon: 'sortD', on: !!(vs.sort && vs.sort.c === col.c && vs.sort.dir < 0), onClick: () => { vs.sort = { c: col.c, dir: -1 }; done(); } },
         { text: '“' + col.name + '” süzgecini kaldır', icon: 'eraser', disabled: !has, onClick: () => { vs.filters = vs.filters.filter(f => f.c !== col.c); done(); U.toast('“' + col.name + '” süzgeci kaldırıldı'); } },
-        { text: W[2], icon: 'filter', onClick: () => this.filterDialog(T, col) }
+        { text: W[2], icon: 'filter', onClick: () => this.filterDialog(T, col) },
+        ...(this.pendingRows(T).length ? [{ text: 'Yeniden uygula (' + this.pendingRows(T).length + ' satır bekliyor)', icon: 'undo', onClick: () => this.reapplyFilters(si) }] : [])
       ],
-      onApply: vals => {
-        // sütun başına tek süzgeç (Excel): bu sütunun eski süzgeçleri (koşullular dahil) değer listesiyle değişir; hepsi seçiliyse kalkar
+      onApply: (vals, info) => {
+        // sütun başına tek süzgeç (Excel): bu sütunun eski süzgeçleri (koşullu / renk dahil) değer listesiyle değişir; hepsi seçiliyse kalkar
         vs.filters = vs.filters.filter(f => f.c !== col.c);
-        if (vals) vs.filters.push({ c: col.c, op: 'in', vals });
+        if (vals) vs.filters.push(info && info.label ? { c: col.c, op: 'in', vals, lbl: info.label } : { c: col.c, op: 'in', vals });
+        vs.fmode = true; this._shown = null; done();
+      },
+      onColor: (kind, val) => {
+        // renk süzgeci de sütun başına tek: değer listesinin yerine geçer; seçili renge yeniden basmak (val undefined) kaldırır
+        vs.filters = vs.filters.filter(f => f.c !== col.c);
+        if (val !== undefined) vs.filters.push({ c: col.c, op: 'color', kind, val: val || null });
         vs.fmode = true; this._shown = null; done();
       }
     });
@@ -2328,7 +2399,10 @@ class Modern {
       if (col && col.kind !== 'text' && n != null) return String(n);
       return quote(text);
     };
+    // renge göre süz formülle ifade edilemez (FILTER renk görmez): atlanır ve AÇIKÇA söylenir (sessizce fazla satır gelmesin)
+    const colorSkip = (vs.filters || []).filter(f => f.op === 'color').map(f => (T.cols.find(c => c.c === f.c) || {}).name || X.colName(f.c));
     (vs.filters || []).forEach(f => {
+      if (f.op === 'color') return;
       if (f.op === 'in') {
         // değer listesi: seçilen görünen değerlerin ham değerleri (sayı → sayı, metin → "metin", boş → "", hata → EHATALIYSA)
         // (tek terimde ">0" kullanılmaz: DOĞRU/YANLIŞ > 0 her zaman DOĞRU; sütunda hata varsa karşılaştırma EĞERHATA ile korunur)
@@ -2365,7 +2439,7 @@ class Modern {
     while (wb.sheetIndex(name) >= 0) {
       const tail = ' (' + suffix++ + ')'; name = baseName.slice(0, 31 - tail.length) + tail;
     }
-    this.previewed('Sonuç sayfası: “' + name + '”', () => {
+    this.previewed('Sonuç sayfası: “' + name + '”' + (colorSkip.length ? ' · renk süzgeci (' + colorSkip.join(', ') + ') formüle alınamaz, sonuçta yok' : ''), () => {
     const wb = this.wb;
     wb.begin();
     const sh = wb.addSheet(name), si = wb.sheets.indexOf(sh);
@@ -2385,7 +2459,8 @@ class Modern {
     }).then(ok => {
       if (!ok) return;
       this.view = 'list'; this.render();
-      U.toast('✓ “' + name + '” oluşturuldu; kaynak veriler değiştikçe güncellenir');
+      if (colorSkip.length) U.toast('“' + name + '” oluşturuldu, ama renk süzgeci (' + colorSkip.join(', ') + ') formüle alınamadığı için uygulanmadı: sonuçta o renkte olmayan satırlar da var', 'warn', { ms: 7000 });
+      else U.toast('✓ “' + name + '” oluşturuldu; kaynak veriler değiştikçe güncellenir');
     });
   }
 
