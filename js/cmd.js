@@ -572,6 +572,9 @@ const BUILTINS = {
   zfill: { a: [2, 2], fn: a => zfillS(text(a[0]), num(a[1])) },
   isnumber: { a: [1, 1], fn: a => typeof a[0] === 'number' },
   isblank: { a: [1, 1], fn: a => a[0] == null || a[0] === '' },
+  // tek / çift: yalnız tam sayı (eksi de: -3 tek); ondalık (2.5), metin, boş hücre ne tek ne çift (if odd · tek ise · % 2 == 1)
+  isodd: { a: [1, 1], fn: a => typeof a[0] === 'number' && Number.isInteger(a[0]) && Math.abs(a[0] % 2) === 1 },
+  iseven: { a: [1, 1], fn: a => typeof a[0] === 'number' && Number.isInteger(a[0]) && a[0] % 2 === 0 },
   // tarih / saat: weekday (Pazartesi = 0, Python) · isoweekday (Pazartesi = 1) · weeknum (ISO hafta) · now() · hour / minute / second · days(bitiş, başlangıç) · edate / eomonth
   weekday: { a: [1, 1], fn: a => (Math.floor(dateNum(a[0])) + 5) % 7 },
   isoweekday: { a: [1, 1], fn: a => (Math.floor(dateNum(a[0])) + 5) % 7 + 1 },
@@ -587,7 +590,7 @@ const BUILTINS = {
 BUILTINS.average = BUILTINS.mean = BUILTINS.ortalama = BUILTINS.avg;
 BUILTINS.rand = BUILTINS.random; BUILTINS.randbetween = BUILTINS.randint; BUILTINS.proper = BUILTINS.title;
 // hata iletisi ve sözlük için işlev adları (gruplu)
-const FN_NAMES = 'sayı: round abs min max sum avg (average) count median product int float str len · metin: upper lower title (proper) capitalize swapcase strip lstrip rstrip replace left right mid contains startswith endswith zfill isnumber isblank · tarih: year month day today date datestr weekday isoweekday weeknum now hour minute second days edate eomonth · rastgele: random randint uniform randrange choice (rand randbetween) · matematik: sqrt pow floor ceil trunc fabs exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau()';
+const FN_NAMES = 'sayı: round abs min max sum avg (average) count median product int float str len · metin: upper lower title (proper) capitalize swapcase strip lstrip rstrip replace left right mid contains startswith endswith zfill isnumber isblank · tek / çift: isodd iseven · tarih: year month day today date datestr weekday isoweekday weeknum now hour minute second days edate eomonth · rastgele: random randint uniform randrange choice (rand randbetween) · matematik: sqrt pow floor ceil trunc fabs exp log log10 log2 sin cos tan asin acos atan atan2 degrees radians hypot factorial gcd lcm isqrt cbrt sinh cosh tanh asinh acosh atanh exp2 expm1 log1p fmod copysign sign comb perm prod fsum dist pi() e() tau()';
 // rastgele kaynağı: testte tohumlu üreteçle değiştirilebilir (XCMD.setRandom(fn) · setRandom(null) = Math.random)
 let RND = Math.random;
 function rnd() { const v = RND(); return v >= 1 ? 0.9999999999 : v < 0 ? 0 : v; }
@@ -1081,7 +1084,10 @@ function trExpr(env, n, sc) {
         case 'now': return litT('NOW()', 'date');
         case 'capitalize': { const x = tr(A[0]); return TT([...fnT('UPPER', [fnT('LEFT', [x, litT('1', 'num')])]).p, '&', ...fnT('LOWER', [fnT('MID', [x, litT('2', 'num'), fnT('LEN', [x])])]).p], 'text', false); }
         case 'proper': return fnT('PROPER', [tr(A[0])], 'text');
-        case 'lstrip': case 'rstrip': case 'swapcase': case 'isnumber': case 'isblank': U(); break;
+        case 'lstrip': case 'rstrip': case 'swapcase': case 'isblank': U(); break;
+        case 'isnumber': return fnT('ISNUMBER', [tr(A[0])], 'bool');
+        // tek / çift: metin / boş FALSE (MOD metinde hata verirdi), ondalıkta MOD 0 / 1 çıkmaz
+        case 'isodd': case 'iseven': { const x = tr(A[0]); return fnT('IF', [fnT('ISNUMBER', [x], 'bool'), binT(fnT('MOD', [x, litT('2', 'num')], 'num'), '=', litT(b === 'isodd' ? '1' : '0', 'num'), 'bool'), litT('FALSE', 'bool')], 'bool'); }
         case 'left': case 'right': return fnT(b.toUpperCase(), A.map(tr), 'text');
         case 'mid': return fnT('MID', A.map(tr), 'text');
         case 'replace': return fnT('SUBSTITUTE', A.map(tr), 'text');
@@ -2036,8 +2042,10 @@ function isCommand(text, ctx) {
 }
 function isCommandCore(text, ctx) {
   if (typeof text !== 'string') return false;
-  const t = cleanText(text).trim();
+  let t = cleanText(text).trim();
   if (!t || t[0] === '=' || t[0] === "'" || /^def\s/i.test(t) || /^[+\-]?[\d.,\s%₺$€:/-]+$/.test(t)) return false;
+  // çıplak tablo adı / tek-çift / sıralı: çalıştırmadaki ön yazımın aynısı (del Tablo1 gibi açık hata da komuttur: hücreye metin yazılmaz, hata görünür)
+  if (ctx && ctx.sheets) { let pr = null; try { pr = preLine(t, ctx, ctx.active); } catch (e) { pr = null; } if (pr && pr.err) return true; if (pr) t = cleanText(pr.line).trim(); }
   const defs = codeDefsOf(ctx); const dIdx = defs ? new Set(Object.keys(defs).map(norm)) : null;
   const wb = ctx && ctx.sheets ? ctx : null; let T = null;
   if (wb) { try { T = table(wb, wb.active); } catch (e) { T = null; } }
@@ -3946,8 +3954,25 @@ function parseTblFilter(s) {
   if ((m = re('^' + NM + '\\s+' + TW + '\\s+' + FW + '(?:\\s+(?:koy|ekle|a[çc]))?$').exec(s))) return out('on', 'filter', m[1]);
   return null;
 }
+// sırala anahtarları: Puan desc, Ad · Puan büyükten küçüğe · `Birim Fiyat` azalan
+const TBL_DIR = /\s+(asc|ascending|artan|a-z|desc|descending|azalan|z-a|ters|b[üu]y[üu]kten\s+k[üu][çc][üu][ğg]e|k[üu][çc][üu]kten\s+b[üu]y[üu][ğg]e)$/iu;
+function tblSortR(word, name, txt) {
+  const keys = [], errs = [];
+  for (let part of String(txt || '').split(/\s*,\s*|\s+(?:and|ve)\s+/iu)) {
+    part = part.trim(); if (!part) continue; let desc = false; const d = TBL_DIR.exec(part);
+    if (d) { desc = /^(desc|descending|azalan|z-a|ters|b[üu]y)/iu.test(d[1]); part = part.slice(0, d.index).trim(); }
+    part = part.replace(/^(?:by|göre|gore)\s+/iu, '').replace(/^[`"'](.*)[`"']$/u, '$1').trim();
+    if (part) keys.push({ col: part, desc });
+  }
+  if (!keys.length) errs.push({ msg: `\`${word}\`: hangi sütuna göre? (ör. table ${name} sort Puan desc · sırala tablo ${name} Puan azalan)` });
+  return { R: { kind: 'table', op: 'sort', word, name, keys }, errs };
+}
 function parseTable(src) {
-  const t = cleanText(src), s = t.trim();
+  const t = cleanText(src); let s = t.trim();
+  // Türkçe sıra: buraya 3x5 tablo yap · Satış adında 3x5 tablo yap → tablo yap … (buraya sona)
+  { let tm = /^(?:(here|buraya|burada)\s+)?(?!(?:make|create|build|olu[sş]tur|yap|kur|table|tablo)\s)(.+?)\s+(?:bir\s+)?(?:table|tablo)\s+(yap|olu[sş]tur|kur)$/iu.exec(s);
+    if (tm && !/(^|\s)(to|from|in|if|then)\s/i.test(tm[2] + ' ')) s = 'tablo yap ' + tm[2].replace(/^("[^"]+"|\S+)\s+(?:ad[ıi]nda|adl[ıi]|isimli)(?=\s|$)/iu, 'name $1') + (tm[1] ? ' ' + tm[1] : '');
+    else if ((tm = /^(here|buraya|burada)\s+(?:bir\s+)?(?:table|tablo)\s+(yap|olu[sş]tur|kur)(?:\s+(.*))?$/iu.exec(s))) s = 'tablo yap ' + (tm[3] || '') + ' ' + tm[1]; }
   // tek başına başlık / satır ataması: column1=AD · col2=Soyad, col3=Yaş · row1=Kalem → son kurulan / düzenlenen adlı tablo (yoksa ana tablo)
   if (/^(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k|row|sat[ıi]r)\s*\d+\s*[=:]/iu.test(s)) return tblBody({ kind: 'table', op: 'edit', word: s.split(/[\s\d=:]/)[0], name: null, last: true }, s);
   const TF = parseTblFilter(s); if (TF) return TF;
@@ -3962,6 +3987,11 @@ function parseTable(src) {
   }
   // boyut / renk: resize table X 4x5 · size table X 3x6 · color table X red · renk tablo X mavi
   if ((m = new RegExp('^(resize|size|boyutland[ıi]r|boyut)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s))) return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[2]) }, 'size ' + m[3]);
+  // tabloya göreli / koşullu boyama: table X paint A3 green · table X paint green if > 4 (çıplak ad: Tablo1 A3 green)
+  if ((m = new RegExp('^' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(paint|boya)\\s+(.+)$', 'iu').exec(s))) return { R: { kind: 'table', op: 'paint', word: m[2], name: unq(m[1]), txt: m[3] }, errs: [] };
+  // yerinde sırala (yalnız tablonun satırları, yalnız tablonun sütunları): sort table X by Puan desc · table X sort Puan · sırala tablo X Puan azalan
+  if ((m = new RegExp('^(sort|s[ıi]rala|order)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '(?:\\s+(.*))?$', 'iu').exec(s))) return tblSortR(m[1], unq(m[2]), m[3]);
+  if ((m = new RegExp('^' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(sort|s[ıi]rala|order)(?![\\p{L}\\p{N}_])(?:\\s+(.*))?$', 'iu').exec(s))) return tblSortR(m[2], unq(m[1]), m[3]);
   if ((m = new RegExp('^(colou?r|renk|boya|paint)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s))) return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[2]) }, (new RegExp('^' + TBL_C + '\\s*$', 'iu').test(m[3].trim()) ? 'color ' : '') + m[3]);
   let rest = null, word = null;
   if ((m = new RegExp('^(make|create|build|olu[sş]tur|yap|kur)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:new\\s+|yeni\\s+)?' + TBL_WORD + '(?![\\p{L}\\p{N}_])\\s*(.*)$', 'iu').exec(s))) { word = m[1]; rest = m[2]; }
@@ -3973,12 +4003,13 @@ function parseTable(src) {
   const R = { kind: 'table', op: 'make', word, name: null };
   // ad: make table X · make table name X · make table "Satış 2026" (yazılmazsa Tablo1, Tablo2…)
   rest = rest.trim();
+  { const hm = /^(?:(?:to|at|in|into)\s+)?(here|buraya|burada|bura)(?![\p{L}\p{N}_])\s*/iu.exec(rest); if (hm) { R.here = hm[1]; rest = rest.slice(hm[0].length); } }
   m = new RegExp('^(?:(?:name|named|ad[ıi]?|isim|called)\\s+)?' + TBL_NAME + '(?=\\s|,|$)', 'iu').exec(rest);
   if (m && !TBL_KWS.test(rest) && !/^[^\s=]+\s*=/.test(rest) && !/^(?:name|ad[ıi]?|isim)\s+(?:colou?r|renk|rengi)\s/iu.test(rest)) { R.name = unq(m[1]); rest = rest.slice(m[0].length); }
   return tblBody(R, rest);
 }
 // make table'dan sonra ad sanılmayacak sözcükler
-const TBL_KWS = /^(add|ekle|at|to|konum|yer|columns?|cols?|with|without|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]k(?:lar)?|size|boyut|boyutu|colou?r|renk|rengi|renkli|body|g[öo]vde|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl[ıi]k|kenarl[ıi]|kenarl[ıi]ks[ıi]z|filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zge[çc]li|s[üu]zge[çc]siz|autofilter|no|row\s*\d|sat[ıi]r\s*\d)(?![\p{L}\p{N}_])/iu;
+const TBL_KWS = /^(add|ekle|at|to|konum|yer|here|buraya|burada|bura|columns?|cols?|with|without|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]k(?:lar)?|size|boyut|boyutu|colou?r|renk|rengi|renkli|body|g[öo]vde|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl[ıi]k|kenarl[ıi]|kenarl[ıi]ks[ıi]z|filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zge[çc]li|s[üu]zge[çc]siz|autofilter|no|row\s*\d|sat[ıi]r\s*\d)(?![\p{L}\p{N}_])/iu;
 // table X … : ardından düzenleme gelirse
 const TBL_EDIT_RE = /^(add|ekle|set|columns?|cols?|col[a-zçğıöşü]*\s*\d|kolon|s[uü]tun|header|ba[sş]l[ıi]k|[A-Za-z]{1,3}\d+\s*=|[A-Za-z]\s*=|row\s*\d+\s*[=:]|sat[ıi]r\s*\d+\s*[=:]|size|boyut|resize|\d+\s*[x×*]\s*\d+|\d+\s*(?:s[üu]tun|columns?|cols?|sat[ıi]r|rows?)(?![\p{L}])|colou?r|renk|rengi|body|g[öo]vde|rows\s|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl|no\s|without\s)/iu;
 // tablonun gövdesi: name X · at E1 / to K · 3x4 · color blue · zebra · border · filter · columns Ad, Soyad · column1=AD · row1=Kalem;5 ·
@@ -3988,7 +4019,7 @@ function tblBody(R, body) {
   let s = body, mode = R.op === 'make' ? 'cols' : 'add', cur = null, i = 0;
   const STOP = '\\s+(?:add|ekle|columns?|cols?)\\s|\\s+(?:to|at)\\s+\\$?[A-Za-z]{1,3}\\$?\\d*(?![\\p{L}\\p{N}_])|\\s+(?:size|boyut|boyutu|resize)\\s|\\s+\\d+\\s*[x×*]\\s*\\d+(?![\\p{L}\\p{N}_])|\\s+\\d+\\s*(?:s[üu]tun|columns?|cols?|sat[ıi]r|rows?)(?![\\p{L}])' +
     '|\\s+(?:colou?r|renk|rengi|renkli|headers?|ba[sş]l[ıi]k|body|g[öo]vde|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl[ıi]k|kenarl[ıi]|kenarl[ıi]ks[ıi]z|filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zge[çc]li|s[üu]zge[çc]siz|autofilter|no|without)(?![\\p{L}\\p{N}_])' +
-    '|\\s+(?:row|sat[ıi]r)\\s*\\d+\\s*[=:]';
+    '|\\s+(?:row|sat[ıi]r)\\s*\\d+\\s*[=:]|\\s+(?:(?:to|at|in|into)\\s+)?(?:here|buraya|burada|bura)(?![\\p{L}\\p{N}_])';
   // değer: virgüle, sonraki anahtar sözcüğe ya da sonraki atamaya (… A2=öztürk colom1=AD) kadar
   const VAL = new RegExp('^("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'|[^,]*?)(?=\\s*,|' + STOP + '|\\s+(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\\s*(?:\\d+|[A-Za-z])\\s*[=:]|\\s+[A-Za-z]{1,3}[1-9]\\d{0,6}\\s*[=:]|\\s*$)', 'iu');
   const val = x => {
@@ -4012,7 +4043,11 @@ function tblBody(R, body) {
       s = s.slice(m[0].length); continue;
     }
     if ((m = /^(?:size|boyut|boyutu|resize)(?![\p{L}\p{N}_])/iu.exec(s))) { errs.push({ msg: '`' + m[0] + '` sonrasında boyut gerekli: 3x4 (3 sütun, 4 satır)' }); break; }
-    // yer: at E1 · to K (yalnız sütun: sayfadaki içeriğin üst satırı) · to K sütunu
+    // yer: here / buraya / to here = tıklanan hücre (ad hücresi; at E1 gibi) · at E1 · to K (K sütununda tablonun sığdığı ilk boş yer) · to K sütunu
+    if ((m = /^(?:(?:to|at|in|into)\s+)?(here|buraya|burada|bura)(?![\p{L}\p{N}_])/iu.exec(s))) {
+      if (R.op !== 'make') { errs.push({ msg: `\`${m[0]}\` yalnız tablo kurarken yazılır (make table X 3x5 here); var olan tabloyu taşımak için önce silin` }); break; }
+      R.here = m[1]; s = s.slice(m[0].length); continue;
+    }
     if ((m = /^(?:at|konum|yer|to|in)\s+\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})(?![\p{L}\p{N}_])/iu.exec(s))) { R.at = { r: +m[2] - 1, c: X.colIndex(m[1].toUpperCase()) }; s = s.slice(m[0].length); continue; }
     if ((m = /^(?:at|to)\s+\$?([A-Za-z]{1,3})(?:\s+(?:column|col|s[üu]tun[a-zçğıöşü]*))?(?=$|[\s,])/iu.exec(s)) && R.op === 'make') { R.at = { r: null, c: X.colIndex(m[1].toUpperCase()) }; s = s.slice(m[0].length); continue; }
     // renk / görünüm: color blue · renk mavi · header color red · başlık rengi mavi · body color … · rows color … · title color … · zebra [renk] · border · no border
@@ -4135,6 +4170,26 @@ async function doTable(ctx, R) {
     }
     wb.ver++; return done();
   }
+  if (R.op === 'sort') return tblSortDo(ctx, R, put, done);
+  if (R.op === 'paint') {
+    const x = mustTbl(wb, R.name, si), pr = preTblPaint(wb, si, x, R.txt);
+    if (!pr) fail(`«${x.t.name}»: «${R.txt}» anlaşılmadı. Örnek: ${x.t.name} A3 green · ${x.t.name} Puan green · ${x.t.name} row 2 yellow · ${x.t.name} green if > 4 · ${x.t.name} green if Puan > 4 · ${x.t.name} Puan green if odd`);
+    if (pr.err) fail(pr.err);
+    const P2 = parse(pr.line); if (P2.errors.length) fail(P2.errors[0].msg);
+    const n0 = res.messages.length;
+    for (const st2 of P2.steps) await execStepMain(ctx, st2);
+    if (pr.notes.length && res.messages.length > n0) res.messages[n0] = pr.notes.join(', ') + ': ' + res.messages[n0].replace(/^(?:[^\s!]+!)?[A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?(?:, (?:[^\s!]+!)?[A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?)*: /, '');
+    return;
+  }
+  // var olan tabloya make table X color green (yer yazılmadan): düzenleme (eskiden «zaten var» hatası)
+  if (R.op === 'make' && R.name && !R.at && !R.here && findTbl(wb, R.name, si) && (R.style || R.size || R.filter != null || R.sets.length || R.cols.length || R.rows.length)) R = Object.assign({}, R, { op: 'edit' });
+  // here / buraya: tablonun sol üst köşesi (ad hücresi) tıklanan hücre
+  if (R.op === 'make' && R.here) {
+    const a = ctx.home != null ? ctx.homeActive : ctx.opts.active;
+    if (R.at) fail('`' + R.here + '` ile `at` / `to` birlikte yazılmaz; biri yeter (here = tıkladığınız hücre)');
+    if (!a || a.r == null) fail('`' + R.here + '`: önce tablonun kurulacağı hücreye tıklayın ya da yeri yazın (ör. make table ' + (R.name || 'Satış') + (R.size ? ' ' + R.size.w + 'x' + R.size.h : '') + ' at K5)');
+    R = Object.assign({}, R, { at: { r: a.r, c: a.c } });
+  }
   // make / edit
   let k = si, t, prevPaint = null;
   const need = () => Math.max(R.cols.length, ...R.sets.map(q => q.kind === 'row' ? q.vals.length : q.i + 1), ...R.rows.map(r => r.length), 0);
@@ -4150,7 +4205,16 @@ async function doTable(ctx, R) {
     let tr, tc;   // ad hücresi
     let minR = Infinity, maxC = -1; for (const [kk, cl] of sh.cells) if (filled(cl)) { maxC = Math.max(maxC, kc(kk)); minR = Math.min(minR, kr(kk)); }
     if (R.at && R.at.r != null) { tr = R.at.r; tc = R.at.c; }
-    else if (R.at) { tc = R.at.c; tr = minR === Infinity ? 0 : minR; }   // to K: sütun verildi, satır sayfadaki içeriğin üst satırı (boşsa 1)
+    else if (R.at) {
+      // to K: K sütununda tablonun sığdığı İLK boş yer (sayfa içeriğinin üst satırından aşağı; üstünde bir boş satır bırakılır)
+      tc = R.at.c; const r0 = minR === Infinity ? 0 : minR;
+      const fits = r => { if (r > r0 && r > 0) for (let c = tc; c < tc + w; c++) if (filled(wb.cell(si, r - 1, c))) return false;
+        for (let rr = r; rr <= r + 1 + dataN; rr++) for (let c = tc; c < tc + w; c++) if (filled(wb.cell(si, rr, c))) return false;
+        for (const q of sh.tables) { const g = tblSpan(sh, q); if (!(tc + w - 1 < g.c1 || tc > g.c2 || r + 1 + dataN < g.r1 || r > g.r2 + 1)) return false; }
+        return true; };
+      const lim = Math.max(r0, wb.dims(si).rows) + 2; tr = r0; while (tr <= lim && !fits(tr)) tr++;
+      if (tr > r0) R.placed = X.colName(tc) + ' sütununda ilk boş yer: ' + X.addr(tr, tc);
+    }
     else {
       // var olan her şeyin sağına, bir boş sütun bırakarak (aynı sayfada ayrı tablo); sayfa boşsa A1
       for (const q of sh.tables) maxC = Math.max(maxC, q.c + q.w - 1);
@@ -4233,11 +4297,47 @@ async function doTable(ctx, R) {
   const T3 = table(wb, k, t), g3 = tblSpan(wsh, t), span = X.addr(t.r - 1, t.c) + ':' + X.addr(Math.max(g3.r2, t.r), t.c + t.w - 1), heads = T3.cols.map(c => c.header).join(', ');
   const extra = (t.h > 0 ? ` ${tblSizeTxt(t)}.` : '') + (R.filter === true ? ' ▾ süzgeç başlıklarda.' : R.filter === false ? ' Süzgeç kaldırıldı.' : '') + (R.style ? ' Biçim: ' + tblStyleTxt(t.style) + '.' : '');
   let msg = R.op === 'make'
-    ? `«${t.name}» tablosu kuruldu (${span}): ${heads}.` + extra + (T3.rows.length ? ` ${T3.rows.length} dolu satır.` : '') + ` Eklemek için: table ${t.name} add A1=…, B1=… · add … to table ${t.name}`
+    ? `«${t.name}» tablosu kuruldu (${span}${R.placed ? '; ' + R.placed : ''}): ${heads}.` + extra + (T3.rows.length ? ` ${T3.rows.length} dolu satır.` : '') + ` Eklemek için: table ${t.name} add A1=…, B1=… · add … to table ${t.name}`
     : `«${t.name}» tablosu güncellendi (${span})` + (added ? `: ${added} satır eklendi` : '') + '.' + (R.size ? ` Boyut: ${tblSizeTxt(t)}.` : '') + extra.replace(/^ \d+ sütun × \d+ satır\./, '');
   if (k !== si) msg += ` (sayfa: ${wsh.name})`;
   wsh.lastTbl = t.name;   // tek başına column1=AD bu tabloya
   res.messages.push(msg); done();
+}
+// adlı tabloyu yerinde sırala: yalnız tablonun veri satırları, yalnız tablonun sütunları (yan tablo / sayfanın başka hücreleri kıpırdamaz);
+// boş anahtar sona, tamamen boş satırlar en sona; formüller satırla kayar; biçim (renk / zebra / kenarlık) yeniden boyanır; süzgeç yeniden uygulanır
+function tblSortDo(ctx, R, put, done) {
+  const wb = ctx.wb, x = mustTbl(wb, R.name, ctx.si), k = x.si, sh = wb.sheets[k];
+  const t = sh.tables.find(q => fold(q.name) === fold(x.t.name)), g = tblSpan(sh, t), r0 = t.r + 1, r2 = g.r2;
+  const heads = []; for (let j = 0; j < t.w; j++) { const v = wb.value(k, t.r, t.c + j); heads.push(v == null ? '' : String(v).trim()); }
+  const keys = (R.keys || []).map(q => {
+    let j = heads.findIndex(h => h && norm(h) === norm(q.col));
+    if (j < 0 && /^[A-Za-z]{1,3}$/.test(q.col)) { const a = X.colIndex(q.col.toUpperCase()); j = a < t.w ? a : (a >= t.c && a < t.c + t.w ? a - t.c : -1); }   // A = tablonun 1. sütunu (sayfa harfi de olur)
+    if (j < 0) fail(`«${t.name}» tablosunda \`${q.col}\` sütunu yok` + (hint(q.col, heads.filter(Boolean)) || ` (sütunlar: ${heads.filter(Boolean).join(', ')})`));
+    return { j, desc: !!q.desc };
+  });
+  if (!keys.length) fail(`\`${R.word}\`: hangi sütuna göre? (ör. table ${t.name} sort Puan desc)`);
+  const rows = [];
+  for (let r = r0; r <= r2; r++) { const cells = []; let any = false; for (let j = 0; j < t.w; j++) { const o = wb.cell(k, r, t.c + j); cells.push(o ? Object.assign({}, o) : null); if (filled(o)) any = true; } rows.push({ r, cells, any, keys: keys.map(q => wb.value(k, r, t.c + q.j)) }); }
+  const n = rows.filter(q => q.any).length;
+  if (n < 2) { ctx.res.messages.push(`«${t.name}» tablosunda sıralanacak ${n ? 'tek satır var' : 'satır yok'}.`); return done(); }
+  const bl = v => v == null || v === '';
+  const sorted = rows.slice().sort((a, b) => {
+    if (a.any !== b.any) return a.any ? -1 : 1;
+    for (let i = 0; i < keys.length; i++) { const va = a.keys[i], vb = b.keys[i]; let d = cmpSort(va, vb); if (keys[i].desc && !bl(va) && !bl(vb)) d = -d; if (d) return d; }
+    return a.r - b.r;
+  });
+  if (sorted.every((q, i) => q.r === rows[i].r)) { ctx.res.messages.push(`«${t.name}» zaten sıralı (${keys.map(q => heads[q.j] || X.colName(q.j)).join(', ')}).`); return done(); }
+  wb.snapSheet(k); const pf = XM.tblPaintFlags(t); let fx = false;
+  sorted.forEach((row, i) => {
+    const r = r0 + i; if (row.r === r) return;
+    row.cells.forEach((o, j) => { if (o && o.f != null) { o.f = X.shiftFormula(o.f, r - row.r, 0); fx = true; } put(k, r, t.c + j, o); });
+  });
+  if (fx) wb.recalc();
+  XM.tblPaint(wb, k, t, pf); if (t.filter) wb.applyTblFilter(k, t);
+  wb.ver++; sh.lastTbl = t.name;
+  const dirT = q => q.desc ? 'büyükten küçüğe' : 'küçükten büyüğe';
+  ctx.res.messages.push(`«${t.name}» sıralandı: ${keys.map(q => (heads[q.j] || X.colName(q.j)) + ' ' + dirT(q)).join(', ')} · ${n} satır (${X.addr(r0, t.c)}:${X.addr(r2, t.c + t.w - 1)}${k !== ctx.si ? ', sayfa: ' + sh.name : ''}); yalnız tablonun sütunları taşındı. Geri almak için Ctrl+Z.`);
+  done();
 }
 function tblStyleTxt(st) {
   if (!st) return 'varsayılan';
@@ -4295,10 +4395,286 @@ async function tblTo(ctx, st) {
 }
 async function tblFrom(ctx, st) {
   const wb = ctx.wb, x = mustTbl(wb, st.fromTbl.name, ctx.si), prev = TBL_OV;
+  // sort Puan from table X (başka iş yok): tablonun satırları yerinde sıralanır (eskiden yalnız «4 satır uydu» deyip hiçbir şey yapmıyordu)
+  if (st.sort && st.sort.length && !(st.src && st.src.length) && !st.list && st.to == null && !st.new && !st.toTbl && !st.color && !st.colorRules && !st.del && !st.move && !st.agg.length && !st.fns.length && !st.values && !st.unique && !st.top && !st.random && !st.rows && !(st.extras && st.extras.length)) {
+    if (st.conds.length) fail(`\`sort\` tablonun bütün satırlarını yerinde sıralar; koşulla sıralı liste için: list … if … sort ${st.sort[0].v} from table ${x.t.name} to P`);
+    return doTable(ctx, { kind: 'table', op: 'sort', word: 'sort', name: x.t.name, keys: st.sort.map(q => ({ col: q.v, desc: q.desc })) });
+  }
   const st2 = Object.assign({}, st, { fromTbl: null });
   if (x.si !== ctx.si && !st2.from) st2.from = { sheet: wb.sheets[x.si].name };
   TBL_OV = { si: x.si, sheet: wb.sheets[x.si], t: x.t };
   try { return await execStepMain(ctx, st2); } finally { TBL_OV = prev; }
+}
+// ================= Ön yazım (çalışma kitabı bilinirken, ayrıştırmadan önce) =================
+// 1) çıplak tablo adı özne: make Tablo1 color green · Tablo1 make A3 green · Tablo1 green if > 4 · list Ad from Tablo1 · Tablo1'i yeşil yap
+// 2) tek / çift: if odd · if Puan is even · tek ise · çiftse · Puan tek ise · if % 2 == 1 · mod 2 → isodd() / iseven()
+// 3) sıralı getir: sorted by Puan · order by · sıralı · sırala (sütunsuz: koşulun / kaynağın sütunu) · büyükten küçüğe → desc
+// Öncelik: sayfa adı > etkin sayfanın sütun başlığı > def adı > tablo adı (çakışmada sözcük olduğu gibi kalır, eski davranış).
+const PRE_TBLW = /^\s+(?:table|tablo|tablosu|tablosunu|tablosuna|tablosunda|tablosundan|tablosunun|tabloyu|tablonun|tablosuyla)(?![\p{L}\p{N}_])/iu;
+const PRE_TBLW_BEFORE = /(?:^|\s)(?:table|tablo|tabloyu|tablosu|tablosuna|tablosunun|tablonun|tables|tablolar|name|named|called|ad[ıi]|ad[ıi]nda|adl[ıi]|isim|isimli)\s*$/iu;
+const PRE_REF = /(?:^|\s)(?:to|into|onto|from|in|of|on|for|inside|i[çc]inden|and|ve)\s*$|,\s*$/iu;
+const PRE_LISTV = /^(?:list|get|getir|copy|kopyala|sum|topla|avg|average|ortalama|count|say|min|max|show|g[öo]ster|listele|rename)$/iu;
+const PRE_SUBJV = /^(?:make|yap|do|set|colou?r|paint|boya|renk|renklendir|highlight|mark|shade|fill|sort|s[ıi]rala|order|filter|filtre|s[üu]zge[çc])$/iu;
+const PRE_DELV = /^(?:del|delete|sil|remove|kald[ıi]r|erase|clear|temizle|drop|bo[sş]alt)$/iu;
+const PRE_COND = /(^|\s)(if|when|where|whose|e[ğg]er|olunca)(?=\s|$)/iu;
+const PRE_CMP = /^(?:==|!=|<>|>=|<=|=|<|>)/;
+function preMaskQ(x) { return x.replace(/"(?:\\.|[^"\\])*"|`[^`]*`/g, m => '_'.repeat(m.length)); }
+function preColTxt(h) { return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(h) ? h : '`' + h.replace(/`/g, '') + '`'; }
+// bu sözcük çıplak tablo adı olarak kullanılabilir mi? (yoksa null)
+function preTblOk(wb, si, name, T, defs, virt) {
+  if (!name || /^[A-Za-z]{1,3}\d*$/.test(name)) return null;
+  const f = fold(name);
+  if (Object.prototype.hasOwnProperty.call(KW, f) || NAMEW.has(f) || ALIASW.includes(f) || LOGIC.has(name) || Object.prototype.hasOwnProperty.call(COLORS, f)) return null;
+  const x = findTbl(wb, name, si) || (virt && virt.has(f) ? { si, t: null, virt: true } : null); if (!x) return null;
+  if (wb.sheetIndex(name) >= 0) return null;   // sayfa adı önce
+  if (T && T.byKey.has(norm(name))) return null;   // etkin sayfanın sütun başlığı önce
+  for (const q of wb.sheets[si].tables || []) for (let j = 0; j < q.w; j++) { const h = wb.value(si, q.r, q.c + j); if (h != null && norm(String(h)) === norm(name)) return null; }
+  if (defs && Object.keys(defs).some(k => norm(k) === norm(name))) return null;   // def adı önce
+  return x;
+}
+// tablonun sütunu: başlık adı (önce) ya da tabloya göreli harf (A = tablonun 1. sütunu); yoksa -1
+function preTblCol(wb, x, w) {
+  const t = x.t; w = String(w).replace(/^`|`$/g, '').trim();
+  for (let j = 0; j < t.w; j++) { const h = wb.value(x.si, t.r, t.c + j); if (h != null && String(h).trim() && norm(String(h)) === norm(w)) return j; }
+  if (/^[A-Za-z]{1,3}$/.test(w)) { const j = X.colIndex(w.toUpperCase()); if (j < t.w) return j; }
+  return -1;
+}
+function preTblHead(wb, x, j) { const h = wb.value(x.si, x.t.r, x.t.c + j); return h != null && String(h).trim() ? preColTxt(String(h).trim()) : X.colName(x.t.c + j); }
+// tek / çift sözcükleri koşula: if odd · if Puan is not even · Puan tek ise · tekse · çift olanlar · if % 2 == 1 · Puan mod 2 = 0
+function preOddEven(s, subj) {
+  const OE = '(odd|even|tek|[çc]ift)';
+  const COL = '(?!(?:is|are|not|an?|de[ğg]il|if|when)\\s)(`[^`]+`|[\\p{L}_][\\p{L}\\p{N}_]*)';
+  const fn = w => /^(odd|tek)/iu.test(w) ? 'isodd' : 'iseven';
+  let out = s;
+  // canlı kural: rule Fiyat odd color green · rule Fiyat is even … · kural Fiyat tek ise …
+  out = out.replace(new RegExp('^(\\s*(?:rule|kural)\\s+)(?:if\\s+)?(?:' + COL + '\\s+)?(?:(?:is|are)\\s+)?(?:(not|de[ğg]il)\\s+)?' + OE + '(?:se|\\s+ise|\\s+olanlar[ıi]?|\\s+olan|\\s+numbers?)?(?![\\p{L}\\p{N}_])', 'iu'),
+    (m, pre, col, n, w) => pre + (n ? 'not ' : '') + fn(w) + '(' + (col || subj()) + ')');
+  out = out.replace(new RegExp('(^|\\s)(if|when|where|whose|e[ğg]er|olunca)\\s+(?:(not|de[ğg]il)\\s+)?(?:' + COL + '\\s+)?(?:(?:is|are)\\s+)?(?:(not)\\s+)?(?:an?\\s+)?' + OE + '(?:se|ler|leri)?(?:\\s+(?:numbers?|number|say[ıi]lar[ıi]?|say[ıi]|ise|olanlar[ıi]?|olan))?(?![\\p{L}\\p{N}_])', 'giu'),
+    (m, pre, kw, n1, col, n2, w) => { const c = col && !Object.prototype.hasOwnProperty.call(KW, fold(col)) ? col : subj(); return pre + kw + ' ' + (n1 || n2 ? 'not ' : '') + fn(w) + '(' + c + ')'; });
+  // Türkçe sonda: [Sütun] tek ise · tekse · çift olanlar(ı) · tekler · çift sayılar (sütun yalnız adımın başında özne sayılır)
+  out = out.replace(new RegExp('(^\\s*' + COL + '\\s+|(?:^|\\s))(tek|[çc]ift)(se|ler|leri|lerini|\\s+ise|\\s+olanlar[ıi]?|\\s+olanlar[ıi]n[ıi]|\\s+olan|\\s+say[ıi]lar[ıi]?|\\s+say[ıi]lar[ıi]n[ıi])(?![\\p{L}\\p{N}_])', 'giu'),
+    (m, lead, col, w) => { if (col && Object.prototype.hasOwnProperty.call(KW, fold(col))) return lead + 'if ' + fn(w) + '(' + subj() + ')'; return (col ? '' : lead) + (col || /\s$/.test(lead) || !lead ? '' : ' ') + 'if ' + fn(w) + '(' + (col || subj()) + ')'; });
+  // mod: Puan mod 2 == 1 → Puan % 2 == 1 · öznesiz if % 2 == 1 / %2=0 → isodd(özne)
+  out = out.replace(/(\S)\s+mod\s+(?=\d)/giu, '$1 % ');
+  out = out.replace(/(^|\s)(if|when|where|e[ğg]er|olunca)\s+(?:mod|%)\s*2\s*(==|=|!=|<>)\s*([01])(?![\d.])/giu, (m, pre, kw, op, d) => pre + kw + ' ' + (op === '!=' || op === '<>' ? 'not ' : '') + (d === '1' ? 'isodd' : 'iseven') + '(' + subj() + ')');
+  return out;
+}
+// adımın tablosu (from table X / list table X; yoksa etkin sayfanın ana tablosu) ve kaynak sütunları
+function preStepInfo(s, wb, si) {
+  let T = null; const m = /(?:^|\s)(?:from|in|of|i[çc]inden)\s+(?:table|tablo)\s+("[^"]+"|[\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(s) || /^\s*(?:list|get|getir|listele|show|g[öo]ster)\s+(?:table|tablo)\s+("[^"]+"|[\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(s);
+  try { if (m) { const x = findTbl(wb, unq(m[1]), si); if (x) T = table(wb, x.si, x.t); } if (!T) T = table(wb, si); } catch (e) { T = null; }
+  const src = [];
+  const v = /^\s*(?:list|get|getir|listele|copy|kopyala|show|g[öo]ster|colou?r|paint|boya|make|sum|topla|avg|average|count|min|max)\s+(.*)$/iu.exec(s);
+  if (v && T) {
+    const head = v[1].split(/(?:^|\s)(?:if|when|where|whose|e[ğg]er|olunca|to|from|in|sort|s[ıi]rala|then|name|rows|new|desc|asc)(?=\s|$)/iu)[0];
+    for (let w of head.split(/\s*,\s*|\s+(?:and|ve)\s+|\s+/u)) { w = w.trim().replace(/^`|`$/g, ''); if (!w || /^(all|hepsi|t[üu]m[üu])$/iu.test(w) || tblColor(w) !== undefined) continue; const c = resolveIn(wb, T, w); if (c >= 0) src.push({ w, c }); }
+  }
+  return { T, src };
+}
+// sayı sütunu mu (dolu hücrelerin en az yarısı sayı; tarih biçimli değil)
+function preNumCol(wb, T, c) { const ty = colType(wb, T, c); if (ty === 'num') return true; if (ty !== 'any') return false; let n = 0, k = 0; for (const r of T.rows) { if (k >= 200) break; const v = wb.value(T.si, r, c); if (v == null || v === '') continue; k++; if (typeof v === 'number') n++; } return k > 0 && n * 2 >= k; }
+// öznesiz tek / çift: tek kaynak ya da ilk kaynak sayıysa value; değilse ilk sayı sütunu (list Ad, Puan if odd → Puan)
+function preSubj(s, wb, si) {
+  if (!wb) return 'value';
+  const { T, src } = preStepInfo(s, wb, si); if (!T || !T.cols.length) return 'value';
+  const num = c => preNumCol(wb, T, c);
+  const name = c => { const x = T.cols.find(o => o.index === c); return x && x.header ? preColTxt(x.header) : X.colName(c); };
+  if (src.length) { if (num(src[0].c)) return 'value'; const n = src.find(q => num(q.c)); if (n) return name(n.c); }   // kaynakta sayı yoksa tablonun ilk sayı sütunu
+  if (num(T.cols[0].index)) return 'value';
+  const n = T.cols.find(o => num(o.index)); return n ? name(n.index) : 'value';
+}
+// sıralı getir: sorted by / order by / sıralı → sort · sütunsuz sort → koşulun sütunu ya da ilk sayı kaynağı · büyükten küçüğe → desc
+function preSort(s, wb, si) {
+  let out = s.replace(/(^|\s)(?:sorted|ordered|order|sort)\s+by(?=\s)/giu, '$1sort').replace(/(^|\s)(?:sorted|s[ıi]ral[ıi])(?![\p{L}\p{N}_])/giu, '$1sort')
+    .replace(/(^|\s)b[üu]y[üu]kten\s+k[üu][çc][üu][ğg]e(?![\p{L}\p{N}_])/giu, '$1desc').replace(/(^|\s)k[üu][çc][üu]kten\s+b[üu]y[üu][ğg]e(?![\p{L}\p{N}_])/giu, '$1asc');
+  // büyükten küçüğe sıralı (yön sort'un önünde): sort Sütun desc
+  { const dm = /(^|\s)(desc|asc|azalan|artan)\s+(sort|s[ıi]rala)(?![\p{L}\p{N}_])(\s+(?!(?:to|from|in|into|then|here|buraya)(?![\p{L}\p{N}_]))(?:`[^`]+`|[\p{L}_][\p{L}\p{N}_]*))?/iu.exec(out);
+    if (dm) out = out.slice(0, dm.index) + dm[1] + dm[3] + (dm[4] || '') + ' ' + dm[2] + out.slice(dm.index + dm[0].length); }
+  const bare = /(^|\s)(sort|s[ıi]rala)(?=\s*$|\s+(?:to|from|in|into|then|asc|desc|artan|azalan|ascending|descending|here|buraya)(?![\p{L}\p{N}_]))/iu;
+  if (bare.test(out) && /^\s*(?:list|get|getir|listele|copy|kopyala|show|g[öo]ster)\s/iu.test(out)) {
+    let col = null; const oe = /\bis(?:odd|even)\((`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)\)/u.exec(out);
+    if (oe && !ALIASW.includes(fold(oe[1]))) col = oe[1];
+    else if (wb) { const { T, src } = preStepInfo(out, wb, si); if (T && src.length) { const n = src.find(q => preNumCol(wb, T, q.c)) || src[0]; const x = T.cols.find(o => o.index === n.c); col = x && x.header ? preColTxt(x.header) : X.colName(n.c); } }
+    if (!col) { const c1 = /(?:^|\s)(?:if|when)\s+(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)\s*(?:==|!=|<>|>=|<=|=|<|>)/iu.exec(out); if (c1 && !ALIASW.includes(fold(c1[1]))) col = c1[1]; }
+    if (col) out = out.replace(bare, (m, a, w) => a + w + ' ' + col);
+  }
+  return out;
+}
+// çıplak tablo adı (bir adım): değişen metin / { err } / null
+function preTbl(s, wb, si, notes, virt) {
+  const T = (() => { try { return table(wb, si); } catch (e) { return null; } })(), defs = codeDefsOf(wb);
+  const masked = preMaskQ(s), edits = [];
+  const re = /(^|[^\p{L}\p{N}_.\-'`!])([\p{L}_][\p{L}\p{N}_]*(?:[.\-][\p{L}\p{N}_]+)*)(?![\p{L}\p{N}_(=!])/gu;
+  let m, subjDone = false, out = null;
+  while ((m = re.exec(masked))) {
+    const a = m.index + m[1].length, b = a + m[2].length, name = s.slice(a, b);
+    const x = preTblOk(wb, si, name, T, defs, virt); if (!x) continue;
+    const pre = s.slice(0, a);
+    if (PRE_TBLW_BEFORE.test(pre)) continue;   // table Tablo1 / name Tablo1: zaten açık
+    let e = b; const tw = PRE_TBLW.exec(s.slice(b)); if (tw) e = b + tw[0].length;
+    const nm = x.t ? x.t.name : name, N = /^[\p{L}_][\p{L}\p{N}_.\-]*$/u.test(nm) ? nm : '"' + nm + '"';
+    const preT = pre.trim();
+    if (edits.length && /^\s*rename\s/iu.test(s)) continue;   // rename Tablo1 to Tablo2: yeni ad tablo sözcüğü almaz
+    if (PRE_REF.test(pre) || PRE_LISTV.test(preT)) { edits.push({ a, e, txt: 'table ' + N }); continue; }   // to / from / list Tablo1 → table Tablo1
+    if (subjDone || !(preT === '' || PRE_SUBJV.test(preT) || PRE_DELV.test(preT))) continue;
+    subjDone = true;
+    const r = preTblSubj(wb, si, x, N, fold(preT), s.slice(e).trim(), notes, name);
+    if (r && r.err) return r;
+    if (r != null) { out = r; break; }
+  }
+  if (out != null) return out;
+  if (!edits.length) return null;
+  let o = s; for (const q of edits.sort((p, q) => q.a - p.a)) o = o.slice(0, q.a) + q.txt + o.slice(q.e);
+  return o;
+}
+// özne olarak tablo: Tablo1 <iş> · make/color Tablo1 <iş>
+function preTblSubj(wb, si, x, N, verb, P, notes, typed) {
+  const t = { name: x.t ? x.t.name : typed };
+  // Türkçe sondaki fiil: yeşil yap · boya · renklendir · olsun · sırala · getir / listele
+  let m = /(?:^|\s+)(yap[ıi]?n?|yapal[ıi]m|boya|renklendir|olsun)$/iu.exec(P); if (m) { P = P.slice(0, m.index).trim(); if (!verb) verb = 'make'; }
+  if ((m = /(?:^|\s+)(getir|listele|g[öo]ster)$/iu.exec(P))) { P = 'list ' + P.slice(0, m.index).trim(); }
+  if ((m = /^(?:(.*?)\s+)?(s[ıi]rala)$/iu.exec(P)) && !/^(list|get)\s/i.test(P)) { P = 'sort ' + (m[1] || ''); }
+  if (PRE_DELV.test(verb) || PRE_DELV.test(P) || (/^(del|delete|sil)\s*$/iu.test(P))) return { err: `«${t.name}» bir tablo adı; tabloyu silmek için açık yazın: del table ${t.name} (yanlışlıkla silinmesin diye «table» sözcüğü gerekir)` };
+  if (!verb) { const v = /^(make|yap|do|set|colou?r|paint|boya|renklendir|renk|rengi)(?![\p{L}\p{N}_])\s*/iu.exec(P); if (v && !/^set\s/i.test(P)) { verb = fold(v[1]); P = P.slice(v[0].length); } }
+  else if (/^(make|yap|do)$/.test(verb)) { const v = /^(colou?r|renk|rengi|boya|paint)(?![\p{L}\p{N}_])\s*/iu.exec(P); if (v && !PRE_COND.test(P)) P = P.slice(v[0].length); }
+  P = P.trim();
+  if (/^(sort|s[ıi]rala|order)$/.test(verb)) return 'table ' + N + ' sort ' + P;
+  if (/^(filter|filtre|s[üu]zge[çc])$/.test(verb) && !P) return 'table ' + N + ' filter';
+  if (!P) return null;
+  if (/^(?:sort|s[ıi]rala|order)(?![\p{L}\p{N}_])/iu.test(P)) return 'table ' + N + ' ' + P.replace(/^(?:order)\s+by/iu, 'sort');
+  if (/^(?:list|get|getir|show|g[öo]ster|listele|sum|topla|avg|average|ortalama|count|say|min|max|copy|kopyala)(?![\p{L}\p{N}_])/iu.test(P)) return P + ' from table ' + N;
+  if (/^(?:(?:no|without)\s+)?(?:filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zgeci|s[üu]zge[çc]siz|autofilter)(?![\p{L}\p{N}_])/iu.test(P)) return 'table ' + N + ' ' + P;
+  if (/^(?:add|ekle)(?![\p{L}\p{N}_])/iu.test(P)) return 'table ' + N + ' ' + P;
+  const one = P.split(/\s+/);
+  if (one.length === 1 && typeof tblColor(P) === 'string') return 'table ' + N + ' color ' + P;   // Tablo1 yeşil · make Tablo1 green = başlık rengi
+  // koşullu boyama (Tablo1 green if > 4) · tabloya göreli hücre / sütun / satır (Tablo1 A3 green · Puan · row 3): çalışırken çözülür
+  // (then zincirinde önceki adım tabloyu kurmuş / büyütmüş olabilir) → table Tablo1 paint …
+  const hasCol = (P.match(/#[0-9A-Fa-f]{3,6}|[\p{L}]+/gu) || []).some(w => typeof tblColor(w) === 'string');
+  if (hasCol && (PRE_COND.test(P) || /(^|\s)(?:tek|[çc]ift)(?:se|ler|leri|\s+ise|\s+olan)/iu.test(P))) return 'table ' + N + ' paint ' + P;
+  if ((/^\d+\s*[x×*]\s*\d+/u.test(P) || TBL_EDIT_RE.test(P)) && !(hasCol && /^\d+\s*\.?\s*(?:sat[ıi]r[ıi]?|rows?)\s+\S+$/iu.test(P))) return 'table ' + N + ' ' + P;
+  if (hasCol) return 'table ' + N + ' paint ' + P;
+  return null;
+}
+// table Tablo1 paint … (çalışırken): koşullu ya da göreli hedefli boyama komutuna çevrilir; { line, notes } ya da { err }
+function preTblPaint(wb, si, x, P) {
+  const notes = [];
+  if (PRE_COND.test(P) || /(^|\s)(?:tek|[çc]ift)(?:se|ler|leri|\s+ise|\s+olan)/iu.test(P)) {
+    const r = preTblCond(wb, si, x, /^[\p{L}_][\p{L}\p{N}_.\-]*$/u.test(x.t.name) ? x.t.name : '"' + x.t.name + '"', P);
+    return r == null ? null : r.err ? r : { line: r, notes };
+  }
+  const q = P.replace(/^(?:make|yap|do)\s+/iu, '');
+  const tg = preTblTarget(wb, x, q);
+  if (!tg.items.length) { const w = /^(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)/u.exec(q); return w && tblColor(w[1]) === undefined ? { err: `«${x.t.name}» tablosunda \`${w[1].replace(/`/g, '')}\` sütunu yok` + (hint(w[1], (() => { const o = []; for (let j = 0; j < x.t.w; j++) { const h = wb.value(x.si, x.t.r, x.t.c + j); if (h != null && String(h).trim()) o.push(String(h).trim()); } return o; })()) || '') + ` (hücre: ${x.t.name} A3 green · sütun: ${x.t.name} A green · satır: ${x.t.name} row 3 green)` } : null; }
+  const c = preColorOf(tg.rest); if (!c || c.rest) return null;
+  const abs = preTblAbs(wb, si, x, tg.items); if (abs.err) return abs;
+  notes.push(`${x.t.name} ${tg.items.map(z => z.txt).join(', ')} (${abs.txt.join(', ')})`);
+  return { line: 'color ' + abs.txt.join(', ') + ' ' + c.color, notes };
+}
+// renk sözcüğü (önünde color / renk olabilir; sonda yap / boya): { color, rest } | null
+function preColorOf(q) {
+  q = q.trim(); let m = /^(?:(?:colou?r|renk|rengi|renkli|boya|paint|make|yap)\s+)?(#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{3}|[\p{L}]+)(?![\p{L}\p{N}_])\s*/u.exec(q);
+  if (!m || typeof tblColor(m[1]) !== 'string') return null;
+  return { color: m[1], rest: q.slice(m[0].length).replace(/^(?:yap|boya|olsun|renklendir)\s*$/iu, '').trim() };
+}
+// tabloya göreli hedefler (baştan): A3 · A3:B4 · A:B · A · Puan · row 3 · rows 2:3 · 3. satır · satır 3 (virgülle birden çok)
+function preTblTarget(wb, x, P) {
+  const items = []; let q = P.trim(), m;
+  for (let k = 0; k < 20 && q; k++) {
+    let it = null;
+    if ((m = /^(?:rows?|sat[ıi]r(?:lar[ıi]?)?)\s*(\d+)(?:\s*(?::|-|to|ile)\s*(\d+))?(?![\p{L}\p{N}_])/iu.exec(q))) it = { kind: 'rows', a: +m[1], b: +(m[2] || m[1]) };
+    else if ((m = /^(\d+)\s*\.?\s*(?:rows?|sat[ıi]r[ıi]?)(?![\p{L}\p{N}_])/iu.exec(q))) it = { kind: 'rows', a: +m[1], b: +m[1] };
+    else if ((m = /^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})(?:\s*:\s*\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6}))?(?![\p{L}\p{N}_])/u.exec(q))) it = { kind: 'cell', c1: X.colIndex(m[1].toUpperCase()), r1: +m[2], c2: X.colIndex((m[3] || m[1]).toUpperCase()), r2: +(m[4] || m[2]) };
+    else if ((m = /^([A-Za-z]{1,3})\s*:\s*([A-Za-z]{1,3})(?![\p{L}\p{N}_])/u.exec(q))) it = { kind: 'cols', c1: X.colIndex(m[1].toUpperCase()), c2: X.colIndex(m[2].toUpperCase()) };
+    else if ((m = /^(`[^`]+`|[\p{L}_][\p{L}\p{N}_]*)(?![\p{L}\p{N}_])/u.exec(q)) && tblColor(m[1]) === undefined && !Object.prototype.hasOwnProperty.call(KW, fold(m[1])) && !/^(rows?|sat[ıi]r)$/iu.test(m[1])) {
+      const j = preTblCol(wb, x, m[1]); if (j < 0) break; it = { kind: 'cols', c1: j, c2: j };
+    }
+    if (!it) break;
+    it.txt = it.kind === 'cell' ? m[0].trim().toUpperCase().replace(/\s+/g, '') : m[0].trim(); items.push(it); q = q.slice(m[0].length).trim();
+    const sep = /^(?:,|and\s|ve\s)\s*/iu.exec(q); if (sep && preTblTarget(wb, x, q.slice(sep[0].length)).items.length) q = q.slice(sep[0].length); else break;
+  }
+  return { items, rest: q };
+}
+// göreli hedef → sayfa adresleri (tablo dışı hata). A3 = 3. VERİ satırı (başlığın altından), A = tablonun 1. sütunu
+function preTblAbs(wb, si, x, items, typed) {
+  const t = x.t, sh = wb.sheets[x.si], g = tblSpan(sh, t), r0 = t.r + 1;
+  let r2 = g.r2; if (!(t.h > 0)) { const T = table(wb, x.si, t); r2 = Math.max(T.last, t.r); }
+  const nData = Math.max(0, r2 - t.r), pre = x.si !== si ? (/^[\p{L}_][\p{L}\p{N}_]*$/u.test(sh.name) ? sh.name : "'" + sh.name + "'") + '!' : '';
+  const lastC = X.colName(t.w - 1), out = [];
+  const colOk = j => { if (j < 0 || j >= t.w) return { err: `«${t.name}» tablosunda ${X.colName(Math.max(j, 0))} sütunu yok: tablo ${t.w} sütunlu (A–${lastC}; sayfada ${X.colName(t.c)}–${X.colName(t.c + t.w - 1)})` }; return null; };
+  const rowOk = n => { if (n < 1 || n > nData) return { err: nData ? `«${t.name}» tablosunda ${n}. veri satırı yok: ${nData} satır var (1–${nData}; sayfada ${r0 + 1}–${r2 + 1}). A1 = başlığın altındaki ilk satır` : `«${t.name}» tablosunda veri satırı yok; önce ekleyin: table ${t.name} add …` }; return null; };
+  for (const it of items) {
+    let c1, c2, ra, rb;
+    if (it.kind === 'rows') { c1 = 0; c2 = t.w - 1; ra = Math.min(it.a, it.b); rb = Math.max(it.a, it.b); }
+    else if (it.kind === 'cols') { c1 = Math.min(it.c1, it.c2); c2 = Math.max(it.c1, it.c2); ra = 1; rb = nData; if (!nData) return rowOk(1); }
+    else { c1 = Math.min(it.c1, it.c2); c2 = Math.max(it.c1, it.c2); ra = Math.min(it.r1, it.r2); rb = Math.max(it.r1, it.r2); }
+    const e = colOk(c1) || colOk(c2) || rowOk(ra) || rowOk(rb); if (e) return e;
+    const A = X.addr(t.r + ra, t.c + c1), B = X.addr(t.r + rb, t.c + c2);
+    out.push(pre + (A === B ? A : A + ':' + B));
+  }
+  return { txt: out };
+}
+// koşullu boyama: Tablo1 green if > 4 (veri hücreleri tek tek; metin girmez) · Tablo1 Puan green if > 4 (o sütun) · Tablo1 green if Puan > 4 (satırlar, yalnız tablo sütunları)
+function preTblCond(wb, si, x, N, P) {
+  P = preOddEven(P, () => 'value');
+  const cm = PRE_COND.exec(P); if (!cm) return null;
+  const kwAt = cm.index + cm[1].length, kw = cm[2];
+  let head = P.slice(0, kwAt).trim(), cond = P.slice(kwAt + kw.length).trim(), color = null;
+  head = head.replace(/^(?:make|yap|do)\s+/iu, '');
+  // renk: başta (green if …) ya da koşulun sonunda (if > 4 green · tek ise yeşil yap)
+  const tg = preTblTarget(wb, x, head); let rest = tg.rest;
+  const c = preColorOf(rest); if (c && !c.rest) { color = c.color; rest = ''; }
+  if (!color) { const e = /\s+(?:(?:colou?r|renk|boya|paint|make)\s+)?(#[0-9A-Fa-f]{3,6}|[\p{L}]+)(?:\s+(?:yap|boya|olsun|renklendir))?$/u.exec(' ' + cond); if (e && typeof tblColor(e[1]) === 'string') { color = e[1]; cond = (' ' + cond).slice(0, e.index).trim(); } }
+  if (!color || rest.trim()) return null;
+  if (!cond) return null;
+  if (tg.items.length) {
+    if (tg.items.some(q => q.kind !== 'cols')) return null;
+    const cols = []; for (const q of tg.items) for (let j = q.c1; j <= q.c2; j++) if (j < x.t.w && !cols.includes(j)) cols.push(j);
+    if (!cols.length) return { err: `«${x.t.name}» tablosunda ${tg.items[0].txt} sütunu yok` };
+    return 'color ' + cols.map(j => preTblHead(wb, x, j)).join(', ') + ' ' + color + ' ' + kw + ' ' + cond + ' from table ' + N;
+  }
+  // koşulda tablonun sütunu geçiyorsa: o satırlar (yalnız tablo sütunları)
+  const words = (preMaskQ(cond).match(/[\p{L}_][\p{L}\p{N}_]*/gu) || []).filter(w => !ALIASW.includes(fold(w)) && !LOGIC.has(w) && !/^(isodd|iseven|isnumber|and|or|not)$/i.test(w));
+  if (words.some(w => preTblCol(wb, x, w) >= 0 && !/^[A-Za-z]{1,3}$/.test(w))) return 'color ' + color + ' ' + kw + ' ' + cond + ' from table ' + N;
+  // öznesiz: her veri hücresi kendi değeriyle; karşılaştırmada yalnız sayı hücreleri
+  const all = []; for (let j = 0; j < x.t.w; j++) all.push(preTblHead(wb, x, j));
+  const c2 = PRE_CMP.test(cond) ? 'isnumber(value) and (' + cond + ')' : cond;
+  return 'color ' + all.join(', ') + ' ' + color + ' when ' + c2 + ' from table ' + N;
+}
+function preStep(s, wb, si, notes, virt) {
+  let out = s;
+  if (virt.size || wb.sheets.some(q => q.tables && q.tables.length)) { const r = preTbl(out, wb, si, notes, virt); if (r && r.err) return r; if (r != null) out = r; }
+  if (/^\s*(?:table|tablo)\s/iu.test(out) || parseTblFilter(out.trim())) return out;   // tablo işi (table X paint … tek / çift'i çalışırken kendisi çözer)
+  if (/(?:^|\s)(?:odd|even|tek|[çc]ift|tekse|[çc]iftse|tekler|[çc]iftler|tekleri|[çc]iftleri|mod)(?![\p{L}\p{N}_])|%\s*2\s*(?:==|!=|<>|=)/iu.test(preMaskQ(out))) { const o2 = out; out = preOddEven(out, () => preSubj(o2, wb, si)); if (/^\s*if\s+(?:not\s+)?is(?:odd|even)\([^)]*\)\s*$/u.test(out)) out = o2; }   // tek başına «çiftler» hücre metnidir, komut değil
+  if (/(?:^|\s)(?:sort|s[ıi]rala|sorted|ordered|order|s[ıi]ral[ıi]|b[üu]y[üu]kten|k[üu][çc][üu]kten)(?![\p{L}\p{N}_])/iu.test(preMaskQ(out))) out = preSort(out, wb, si);
+  return out;
+}
+// bütün satır (then / sonra adımları ayrı ayrı); değişmediyse null
+function preLine(line, wb, si) {
+  if (!wb || !wb.sheets || typeof line !== 'string') return null;
+  let t = cleanText(line); const tt = t.trim(); if (!tt || tt[0] === '=' || tt[0] === "'" || /^def\s/i.test(tt)) return null;
+  if (si == null || !wb.sheets[si]) si = wb.active;
+  // Türkçe ek: Tablo1'i · Tablo1'e · Puan'a göre (tablo adı / sütun başlığından sonra; tırnak sanılmasın)
+  if (t.includes("'")) {
+    const names = new Set(); wb.sheets.forEach((sh, k) => (sh.tables || []).forEach(q => { names.add(fold(q.name)); for (let j = 0; j < q.w; j++) { const h = wb.value(k, q.r, q.c + j); if (h != null) names.add(fold(String(h))); } }));
+    try { const T = table(wb, si); T.cols.forEach(o => o.header && names.add(fold(o.header))); } catch (e) { }
+    t = t.replace(/(^|[^\p{L}\p{N}_'])([\p{L}_][\p{L}\p{N}_.\-]*)'([\p{L}]{1,6})(?![\p{L}\p{N}_'])/gu, (m, a, w, sfx) => names.has(fold(w)) ? a + w : m);
+  }
+  const parts = splitSteps(t), notes = []; let out = t, changed = out !== cleanText(line);
+  // aynı satırda önceki adımda kurulan / adı değişen tablo (make table Satış 3x4 then Satış A1 green)
+  const virt = parts.map(() => new Set()); let acc = new Set();
+  parts.forEach((p, i) => {
+    virt[i] = new Set(acc);
+    const mk = /^\s*(?:make|create|build|olu[sş]tur|kur)\s+(?:(?:a|an|the)\s+)?(?:(?:new|yeni)\s+)?(?:table|tablo)\s+(?:(?:name|named|called|ad[ıi]?|isim)\s+)?("[^"]+"|[\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(p.src)
+      || /^\s*rename\s+(?:table|tablo)\s+\S+\s+(?:to|as)\s+("[^"]+"|[\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(p.src);
+    if (mk && !TBL_KWS.test(mk[1]) && !/^[A-Za-z]{1,3}\d*$/.test(mk[1])) acc.add(fold(unq(mk[1])));
+  });
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; let r;
+    try { r = preStep(p.src, wb, si, notes, virt[i]); } catch (e) { if (e && e.cmd) return { err: e.message }; throw e; }
+    if (r && r.err) return { err: r.err };
+    if (r != null && r !== p.src) { r = /^\s*/.exec(p.src)[0] + r.trim() + /\s*$/.exec(p.src)[0]; out = out.slice(0, p.s) + r + out.slice(p.s + p.src.length); changed = true; }
+  }
+  return changed ? { line: out, notes: notes.reverse() } : null;
 }
 function parseRule(src) {
   let tk; try { tk = lex(src, true); } catch (e) { return null; }
@@ -6754,7 +7130,8 @@ function speak(line, wb, si) {
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\s+(?:column|col)\b/gi, (m, w) => { const n = SPEAK_ORD[w.toLowerCase()] || parseInt(w, 10); return nthCol(n) || m; });
   t = t.replace(/\b(?:from\s+)?(?:the\s+)?(?:column|col)\s+(\d+)\b/gi, (m, d) => nthCol(+d) || m);
   // üs ve yüzde: d^2 → d**2 · %18 / 18% → (18/100)
-  t = t.replace(/\^/g, '**').replace(/%\s*(\d+(?:[.,]\d+)?)/g, (m, n) => '(' + n.replace(',', '.') + '/100)').replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
+  // mod (Puan % 2 == 1 · %2==1 · if % 2 == 0): işlenenden sonra ya da ardından karşılaştırma gelen % yüzde değildir
+  t = t.replace(/\^/g, '**').replace(/(?<![\p{L}\p{N}_)\]]\s*)%\s*(\d+(?:[.,]\d+)?)(?![\d.,]|\s*(?:==|!=|<>|=))/gu, (m, n) => '(' + n.replace(',', '.') + '/100)').replace(/(\d+(?:\.\d+)?)\s*%(?!\s*\d)/g, '($1/100)');
   // grafik emir gibi: make graph to H2 x A y C · create a pie chart … · draw line graph … → add [tür] graph … ; graph of Tutar by Müşteri → graph x Müşteri y Tutar
   {
     const GT = Object.keys(GTYPES).join('|'), GW = '(?:graph|chart|plot|grafik|grafiği|grafigi)';
@@ -6833,6 +7210,9 @@ async function runCore(wb, line, opts) {
   const res = { ok: true, messages: [], steps: [] };
   const bad = (msg, extra) => Object.assign({ ok: false, error: msg, messages: [], steps: [] }, extra || {});
   if (!wb || !wb.sheets) return bad('Çalışma kitabı yok');
+  // çıplak tablo adı (Tablo1 make A3 green) · tek / çift · sıralı getir: ayrıştırmadan önce yeniden yazılır
+  let preN = null;
+  { let pr = null; try { pr = preLine(line, wb, opts.si != null ? opts.si : wb.active); } catch (e) { pr = null; } if (pr && pr.err) return bad(pr.err); if (pr) { line = pr.line; preN = pr.notes; } }
   let P; try { P = parse(line); } catch (e) { return bad('Komut okunamadı: ' + (e && e.message || e)); }
   const D = parseDefs(opts.code != null ? opts.code : (wb.code || ''));
   if (P.errors.length) {
@@ -6875,6 +7255,7 @@ async function runCore(wb, line, opts) {
     return bad((P.steps.length > 1 ? `${ctx.stepNo + 1}. adım: ` : '') + msg, Object.assign({ cancelled: !!(e && e.cancelled), needConfirm: !!(e && e.needConfirm) }, errors.length ? { errors } : {}));
   }
   if (D.errors.length && P.steps.some(s => s.fns.length)) res.warnings = D.errors.map(e => `Fonksiyonlar, satır ${e.line}: ${e.msg}`);
+  if (preN && preN.length && res.messages.length) res.messages[0] = preN.join(', ') + ': ' + res.messages[0].replace(/^(?:[^\s!]+!)?[A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?(?:, (?:[^\s!]+!)?[A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?)*: /, '');   // Tablo1 A3 (K5): 1 hücre boyandı
   return res;
 }
 function runDef(wb, name, opts) {
@@ -7114,6 +7495,7 @@ function buildCards() {
   K('s-choose-if', AR, 'choose all if', 'Arama sonucunu bir koşulla daha süzer; koşul bir fonksiyon olabilir.', 'list choose all if UygunMu()');
   const KO = 'Koşul ve işlem';
   K('k-if', KO, 'if', 'Satırları süzer. Metin ve tarih tırnaklı, sayı tırnaksız; and / or / not kullanılabilir.', 'list if Adet > 5 and Tarih == "2026-11-28"');
+  K('k-odd', KO, 'if odd / even (tek / çift)', 'Tek ya da çift sayılar: if odd · if Adet is even · tek ise · çiftse · tek olanlar · Adet % 2 == 1 (mod). Sütun yazılmazsa kaynak sütun; kaynak metinse ilk sayı sütunu. Yalnız tam sayılar tek / çifttir (-3 tek); ondalık, metin, boş hücre ikisi de değildir. Her komutta: list, color, del, rule, adlı tablo.', 'list Ürün, Adet if odd sort Adet to K', 'command', [['list Ürün, Adet if odd to K', 'Adet tek olanlar'], ['list Ürün, Adet if Adet is even sort Adet desc to K', 'çift olanlar, büyükten küçüğe'], ['list Ürün, Adet tek ise sıralı to K', 'Türkçe: tek olanlar, Adet sırasıyla'], ['list Adet if % 2 == 0 to K', 'mod: çift'], ['color green if Adet odd', 'tek Adet satırları yeşil'], ['list Ürün if isodd(Adet) to K', 'işlev biçimi: isodd(x) / iseven(x)'], ['list Ürün if iseven(Adet) to K', 'çift']]);
   K('k-color', KO, 'color', 'Uyan satırları boyar. Fonksiyonla yazılırsa yalnız o sütunun hücresi boyanır. `color none` rengi kaldırır.', 'color green if Durum == "Ödendi"');
   K('k-paint', KO, 'F color yellow · F2 color yellow', 'Yalnız yazılan sütunu (veri hücreleri) ya da hücreleri boyar: F · Tarih · F2 · F4, F2 · F2:F5 · B2:D4 · B:D. `make` / `paint` da olur, renk önce ya da sonra yazılır. if ile yalnız uyan satırlar.', 'make yellow F4, F2');
   K('k-erase', KO, 'del K and L · del F2 · clear K', '`del K and L` sütunları kaldırır (sağdakiler sola kayar, Ctrl+Z geri alır). `del F2` / `del F2:F5` hücreyi boşaltır. `clear K` (temizle) içeriği siler, sütun kalır. `del K if …` yalnız uyan satırlarda K boşalır. Başka sayfada: del K from Sayfa2 · del Sayfa2!F2:F5.', 'del Tarih if Adet == 0');
@@ -7199,7 +7581,7 @@ function buildCards() {
   W('graph-type', SG, 'Grafik türü · size', 'sütun çubuk çizgi pasta alan dağılım', 'Tür: column bar line pie area scatter doughnut stacked. Boyut: size 8x15 (hücre) ya da size 480x300 (piksel).', 'add pie graph to K1 x Ürün y Tutar size 6x14');
   W('pic', SG, 'pic', 'picture, image, resim, görsel', 'Hücreye görsel ekler; dosya penceresi açılır. size 300x200, size 4x6 (hücre), fit (sığdır), from clipboard (panodan).', 'add pic to K2', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
   W('pic-edit', SG, 'Görseli düzenleme', 'sürükle, boyutla', 'Görseli sürükleyip taşıyın; seçip sağ alt tutamaçtan boyutlayın (Shift: serbest oran); Delete siler. Sağ tık: Kes · Kopyala · Öne getir · Arkaya gönder · Hücreye sığdır · Özgün boyut · Değiştir… · Sil. Ctrl+V ya da dosyayı sayfaya bırakmak da ekler; modern görünümde "Görsel" düğmesi ve "Görseller" şeridi vardır. Asistan sekmesi açıkken yapıştırılan görsel asistana, değilken tabloya gider.', 'add pic to K2 size 300x200', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
-  W('table', SL, 'make table', 'tablo yap, create table, make tablo 3x4, size, resize, color, renk, zebra, border, kenarlık, filter, süzgeç, make filter to table X, del filter table X, row1=, column1=, table X add, add … to table X, from table X, del table, rename table, tables', 'AYNI sayfada adlı, ayrı bir tablo kurar (yeni sayfa için new). X = tablonun adı (yazılmazsa Tablo1, Tablo2…). Boyut: 3x4 = 3 sütun × 4 VERİ satırı (başlık ayrıca; 3 sütun 4 satır, 3*4, size 3x4 de olur): tablo sonsuz uzamaz, bütün hücreleri ince kenarlıklıdır, add satırı ilk BOŞ satıra yazar, dolunca table X size 3x6 ile büyütülür (resize table X 4x5; küçültürken atılacak hücre doluysa hata). Yer: to K (K sütunu, sayfanın üst satırı) · at E1 · yazılmazsa var olanın sağına bir boş sütunla. Başlık: columns Ad, Soyad ya da column1=Ad (metin kalır: column1=1). Satır: row1=Kalem (1. veri satırının ilk hücresi) · row1=Kalem;5;10 (soldan sağa). Hücre: add A1=Kerem (tablonun 1. sütunu, 1. veri satırı). Renk: color blue / renk mavi = başlık zemini; header color · body color · title color · zebra (şeritli) · border (kenarlık) · no border; stil tabloda saklanır, yeni satırlar da aynı biçimi alır (table X color green · color table X red). Süzgeç: filter (make içinde) ya da make filter to table X · table X filter · süzgeç koy tablo X → her başlıkta ▾; her tablonun KENDİ süzgeci vardır (Excel tablosu gibi), seçim o tablonun satırlarını gizler. Kaldır: del filter table X · filtreyi kaldır tablo X; ▾ kalsın hepsi görünsün: clear filter table X. Satır: add Ali, 25 to table X. Okuma: list Ad from table X to K · list table X to K. Excel kaydında gerçek Excel tablosu (süzgeç düğmeleriyle) olur.', 'make tablo name Tablo1 3x4 to P color blue filter column1=1, row1=Kalem', { ex2: 'make tablo name Tablo1 3x4 to K colomn1=1, row1=Kalem · make table X 3x4 to K · make tablo 3 sütun 4 satır renk mavi süzgeçli · make filter to tablo Tablo1 · table X size 3x6 · table X color green zebra · del filter table X · make table X columns Ad, Soyad, Yaş · table X add Ali, Veli, 30 · add A5, B5, C3 to H and table X · list Ad from table X to K · rename table X to Y · del table X · tables',
+  W('table', SL, 'make table', 'tablo yap, create table, make tablo 3x4, size, resize, color, renk, zebra, border, kenarlık, filter, süzgeç, make filter to table X, del filter table X, row1=, column1=, table X add, add … to table X, from table X, del table, rename table, tables', 'AYNI sayfada adlı, ayrı bir tablo kurar (yeni sayfa için new). X = tablonun adı (yazılmazsa Tablo1, Tablo2…). Boyut: 3x4 = 3 sütun × 4 VERİ satırı (başlık ayrıca; 3 sütun 4 satır, 3*4, size 3x4 de olur): tablo sonsuz uzamaz, bütün hücreleri ince kenarlıklıdır, add satırı ilk BOŞ satıra yazar, dolunca table X size 3x6 ile büyütülür (resize table X 4x5; küçültürken atılacak hücre doluysa hata). Yer: to K (K sütunu, sayfanın üst satırı) · at E1 · yazılmazsa var olanın sağına bir boş sütunla. Başlık: columns Ad, Soyad ya da column1=Ad (metin kalır: column1=1). Satır: row1=Kalem (1. veri satırının ilk hücresi) · row1=Kalem;5;10 (soldan sağa). Hücre: add A1=Kerem (tablonun 1. sütunu, 1. veri satırı). Renk: color blue / renk mavi = başlık zemini; header color · body color · title color · zebra (şeritli) · border (kenarlık) · no border; stil tabloda saklanır, yeni satırlar da aynı biçimi alır (table X color green · color table X red). Süzgeç: filter (make içinde) ya da make filter to table X · table X filter · süzgeç koy tablo X → her başlıkta ▾; her tablonun KENDİ süzgeci vardır (Excel tablosu gibi), seçim o tablonun satırlarını gizler. Kaldır: del filter table X · filtreyi kaldır tablo X; ▾ kalsın hepsi görünsün: clear filter table X. Satır: add Ali, 25 to table X. Okuma: list Ad from table X to K · list table X to K. Yer: here / buraya = tıkladığınız hücre tablonun sol üst köşesi (make tablo Satış 3x5 here · buraya 3x5 tablo yap); to K = K sütununda tablonun sığdığı ilk boş yer. Çıplak ad («table» yazmadan, sayfa / sütun / def adıyla çakışmıyorsa): Tablo1 color green · make Tablo1 green · Tablo1 yeşil yap · Tablo1 A3 green (A = tablonun 1. sütunu, 3 = 3. VERİ satırı) · Tablo1 Puan green · Tablo1 row 2 green · Tablo1 green if > 4 (sayı hücreleri tek tek) · Tablo1 Puan green if odd · Tablo1 green if Puan > 4 (satırlar) · Tablo1 sort Puan desc (yalnız tablonun satırları) · Tablo1 tek olanları sıralı getir · list Ad from Tablo1 to P · make filter to Tablo1. Silmek için her zaman: del table X. Excel kaydında gerçek Excel tablosu (süzgeç düğmeleriyle) olur.', 'make tablo name Tablo1 3x4 to P color blue filter column1=1, row1=Kalem', { ex2: 'make tablo Satış 3x5 here · make tablo1 color green · tablo1 make A3 green · tablo1 make green if > 4 · Tablo1 sort Puan desc · sort table X by Puan · make tablo name Tablo1 3x4 to K colomn1=1, row1=Kalem · make table X 3x4 to K · make tablo 3 sütun 4 satır renk mavi süzgeçli · make filter to tablo Tablo1 · table X size 3x6 · table X color green zebra · del filter table X · make table X columns Ad, Soyad, Yaş · table X add Ali, Veli, 30 · add A5, B5, C3 to H and table X · list Ad from table X to K · rename table X to Y · del table X · tables',
     uses: [['make table Liste 3x4 at P1', 'sabit boyut: 3 sütun × 4 veri satırı, kenarlıklı (sonsuz uzamaz)'], ['make tablo name Tablo1 3x4 at P1 color blue filter column1=1, row1=Kalem', 'başlık mavi + ▾ süzgeç + 1. başlık + 1. satır'], ['make table Liste at P1 columns Ad, Yaş zebra border', 'şeritli ve kenarlıklı'], ['make table Liste 2x3 at P1 header color green body color yellow title color blue', 'başlık / satır / ad rengi'], ['make tablo Liste 3 sütun 4 satır at P1 renk mavi süzgeçli row1=Kalem;5;10', 'Türkçe; satır soldan sağa'], ['make table Liste 3x2 at P1 then make filter to table Liste', 'sonra süzgeç (then)']] });
   W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada (in yazılmazsa aynı sayfada) aranır, istediğiniz sütunlar yanına canlı formülle gelir. Hücre yerine sütun yazarsanız her satır için arar (DÜŞEYARA gibi).', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup B19 get Müşteri and Fiyat to C19 and D19 (her sütun kendi hücresine; by yazılmazsa B19\'un altındaki / değerin bulunduğu sütunda arar) · lookup P1 in Sayfa2 get all' });
   W('lookup-col', SL, 'lookup Sütun … to Sütun', 'bul', 'Sütun boyu arama: etkin tablonun her satırındaki değer kaynakta aranır, getirilen sütun hedef sütunun aynı satırına canlı formülle (EĞERHATA(İNDİS(…;KAÇINCI(…)))) yazılır. Çok sütun yan yana; name başlık; dolu hedefte onay sorulur. in yazılmazsa aynı sayfada aranır.', 'lookup Ürün in Sayfa2 get Kategori to K', { ex2: 'bul Ürün in Sayfa2 getir Fiyat, Kategori to K name Birim, Tür · lookup Ürün get Fiyat to G (aynı sayfada)' });
@@ -7723,7 +8105,7 @@ function slotText(slot, v) {
 }
 function slotShow(slot, t) { t = String(t == null ? '' : t); return slot && !slot.fx && ['col', 'cols', 'text', 'target', 'cond'].includes(slot.type) && /^("[^"]*"|`[^`]*`)$/.test(t.trim()) ? t.trim().slice(1, -1) : t; }
 
-G.XCMD = { _deleteRows: deleteRows, cmdSlots, slotSet, slotAdd, slotDel, slotText, slotShow, SLOT_CMDS, cmdSteps, typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
+G.XCMD = { _deleteRows: deleteRows, preLine, cmdSlots, slotSet, slotAdd, slotDel, slotText, slotShow, SLOT_CMDS, cmdSteps, typoLine, GTYPES, GCOLORS, parseLookup, wordInfo, liveSync, liveFormula, allLives, liveState,
   parseDefs, parse, isCommand, run, runDef, defToFormula, columns, resolveColumn, fromSelection, options, CARDS, sample, formulaTo, applyFormulaTo, fillChoose, pickText,
   // hedef türü (blok şeridi için): { kind: 'col'|'cell'|'sheet'|'new', letter?, addr?, sheet? } ya da null
   targetOf(wb, line, step) { try { const P = parse(line); const st = P.steps[step || 0]; if (!st) return null; const A = st.append ? appendAsTarget(wb, wb.active, st) : null; const vs = st.values && st.valSheet != null ? wb.sheetIndex(st.valSheet) : -1; const ctx = { wb, si: vs >= 0 ? vs : wb.active, res: { messages: [] } }; const fake = Object.assign({}, A && A.st ? A.st : st); if (st.toRef && wb.sheetIndex(String(st.to).trim()) < 0) return { kind: 'cell', sheet: st.to, ref: st.toRef }; const t = resolveTarget(ctx, fake); if (!t) return null; return Object.assign({}, t, t.c != null ? { letter: X.colName(t.c) } : {}, t.r != null ? { addr: X.addr(t.r, t.c) } : {}); } catch (e) { return null; } },

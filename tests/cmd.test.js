@@ -1840,6 +1840,119 @@ test('tablo boyutu + renk + kendi süzgeci (02.12 kullanıcı: make tablo name T
   wb = urun(); await mustOk(wb, 'make table L 3x2 at K1 then make filter to table L'); ok(tb(wb, 'L').filter);
   wb = urun(); await mustOk(wb, 'create a new table called Satis with 3 columns and 4 rows at K1'); eq([tb(wb, 'Satis').w, tb(wb, 'Satis').h], [3, 4]);
 });
+test('çıplak tablo adı özne + here / to K + tek / çift + yerinde sırala (02.12 kullanıcı: make tablo1 color green · tablo1 make A3 green · tablo1 make green if > 4 · tek ise %1 çift ise %0 sıralasın getirsin)', async () => {
+  const tb = (wb, n) => (wb.sheets[0].tables || []).find(t => t.name === n);
+  const GR = '#c6efce';
+  // Tablo1: K1 ad · K2:L2 Ad, Puan · Ali 5 / Veli 8 / Can 3 / Ece 12 (ana tablo A1:C6 Ürün, Fiyat, Adet)
+  const T1 = async () => { const wb = urun(); await mustOk(wb, 'make table Tablo1 2x4 at K1 columns Ad, Puan row1=Ali;5 row2=Veli;8 row3=Can;3 row4=Ece;12'); return wb; };
+  const mainBg = wb => ['A1', 'A2', 'B2', 'C3', 'A6', 'C6'].map(a => bg(wb, a));
+  const NONE = [null, null, null, null, null, null];
+  const col = (wb, c, r1, r2) => { const o = []; for (let r = r1; r <= r2; r++) o.push(val(wb, c + r)); return o; };
+  // 1) kullanıcının cümleleri BİREBİR
+  let wb = await T1();
+  ok(XCMD.isCommand('make tablo1 color green', wb), 'hücreye yazılınca komut');
+  let r = await mustOk(wb, 'make tablo1 color green');
+  eq([tb(wb, 'Tablo1').style, bg(wb, 'K2'), bg(wb, 'L2'), mainBg(wb)], [{ hdr: GR }, GR, GR, NONE], 'tablonun rengi (eskiden ana tablonun 2 hücresi boyanıyordu)');
+  for (const f of ['make Tablo1 color green', 'Tablo1 color green', 'make table Tablo1 color green', 'color Tablo1 green', 'Tablo1 green', 'make Tablo1 green', 'Tablo1 make green', 'Tablo1 yeşil', 'Tablo1 yeşil yap', "Tablo1'i yeşil yap", 'Tablo1 renk yeşil', 'Tablo1 tablosunu yeşil yap']) {
+    wb = await T1(); await mustOk(wb, f); eq([tb(wb, 'Tablo1').style, mainBg(wb)], [{ hdr: GR }, NONE], f); ok(XCMD.isCommand(f, wb), 'komut: ' + f);
+  }
+  wb = await T1(); r = await run(wb, 'make table Tablo1 at P1 color green'); ok(!r.ok); has(r.error, 'zaten var', 'yer yazılırsa yeni tablo isteği: zaten var');
+  // tabloya göreli hücre: A = tablonun 1. sütunu, 3 = 3. VERİ satırı → K5 (Can)
+  for (const f of ['tablo1 make A3 green', 'make tablo1 A3 green', 'Tablo1 A3 green', 'color Tablo1 A3 green', 'Tablo1 A3 color green', 'tablo1 a3 yeşil yap']) {
+    wb = await T1(); r = await mustOk(wb, f);
+    eq([bg(wb, 'K5'), bg(wb, 'K3'), bg(wb, 'L5'), bg(wb, 'A3'), mainBg(wb)], [GR, null, null, null, NONE], f); has(r.messages[0], 'Tablo1 A3 (K5)', f);
+  }
+  wb = await T1(); await mustOk(wb, 'Tablo1 A3:B4 green'); eq([bg(wb, 'K5'), bg(wb, 'L6'), bg(wb, 'K4'), bg(wb, 'K7')], [GR, GR, null, null], 'aralık');
+  wb = await T1(); await mustOk(wb, 'Tablo1 A green'); eq([bg(wb, 'K2'), bg(wb, 'K3'), bg(wb, 'K6'), bg(wb, 'L3'), bg(wb, 'K7')], ['#dbe9f7', GR, GR, null, null], 'sütun harfi = tablonun o sütunu (başlık hariç)');
+  wb = await T1(); await mustOk(wb, 'Tablo1 Puan green'); eq([bg(wb, 'L2'), bg(wb, 'L3'), bg(wb, 'L6'), bg(wb, 'K3')], ['#dbe9f7', GR, GR, null], 'başlık adı');
+  for (const f of ['Tablo1 row 3 green', 'Tablo1 3. satır yeşil', 'Tablo1 satır 3 yeşil']) { wb = await T1(); await mustOk(wb, f); eq([bg(wb, 'K5'), bg(wb, 'L5'), bg(wb, 'K4'), bg(wb, 'M5')], [GR, GR, null, null], f); }
+  // tablo dışı: hata, hiçbir şey boyanmaz
+  for (const [f, part] of [['Tablo1 A9 green', '9. veri satırı yok'], ['Tablo1 C1 green', 'C sütunu yok'], ['tablo1 make A0 green', '`A0` sütunu yok'], ['Tablo1 Soyad green', '`Soyad` sütunu yok'], ['Tablo1 Yok green', 'anlaşılmadı'], ['Tablo1 row 7 green', '7. veri satırı yok']]) {
+    wb = await T1(); r = await run(wb, f); ok(!r.ok, f); has(r.error, part, f); eq(mainBg(wb), NONE);
+  }
+  // koşullu: ana tabloya / tablo dışına ASLA dokunmaz (eskiden A1:A2 sessizce boyanıyordu)
+  for (const f of ['tablo1 make green if > 4', 'tablo1 make green when > 4', 'Tablo1 green if > 4', 'Tablo1 Puan green if > 4', 'color Tablo1 green if > 4']) {
+    wb = await T1(); await mustOk(wb, f);
+    eq([bg(wb, 'L3'), bg(wb, 'L4'), bg(wb, 'L5'), bg(wb, 'L6'), bg(wb, 'K3'), bg(wb, 'K5'), mainBg(wb)], [GR, GR, null, GR, null, null, NONE], f + ' (metin hücresi sayı karşılaştırmasına girmez)');
+  }
+  wb = await T1(); await mustOk(wb, 'Tablo1 green if Puan > 4'); eq([bg(wb, 'K3'), bg(wb, 'L3'), bg(wb, 'K5'), bg(wb, 'M3'), mainBg(wb)], [GR, GR, null, null, NONE], 'koşulda sütun: satırlar (yalnız tablo sütunları)');
+  wb = await T1(); await mustOk(wb, 'Tablo1 green if odd'); eq([bg(wb, 'L3'), bg(wb, 'L4'), bg(wb, 'L5'), bg(wb, 'K3')], [GR, null, GR, null], 'tek hücreler');
+  // 2) here / buraya / to here: tablonun sol üst köşesi tıklanan hücre
+  wb = urun(); r = await mustOk(wb, 'make tablo Satış 3x5 to here', { active: addr('H10') });
+  eq([tb(wb, 'Satış'), val(wb, 'H10'), val(wb, 'H11'), val(wb, 'J11')], [{ name: 'Satış', r: 10, c: 7, w: 3, h: 5 }, 'Satış', 'Sütun1', 'Sütun3'], '"to here" başlık metni olmaz');
+  ok(XCMD.isCommand('make tablo Satış 3x5 to here', urun()));
+  for (const f of ['make tablo Satış 3x5 here', 'make tablo Satış 3x5 buraya', 'make tablo here Satış 3x5', 'make table Satış at here 3x5', 'buraya 3x5 tablo yap', 'buraya tablo yap 3x5']) {
+    wb = urun(); await mustOk(wb, f, { active: addr('H10') }); const t = wb.sheets[0].tables[0]; eq([t.r, t.c, t.w, t.h], [10, 7, 3, 5], f); ok(!/here|buraya/i.test(String(val(wb, 'H11')) + val(wb, 'H10')), f);
+  }
+  r = await run(urun(), 'make tablo Satış 3x5 to here'); ok(!r.ok); has(r.error, 'tıklayın');
+  r = await run(urun(), 'make tablo Satış 3x5 here at K1', { active: addr('H10') }); ok(!r.ok); has(r.error, 'birlikte');
+  r = await run(urun(), 'make tablo S3 3x5 here', { active: addr('H10') }); ok(!r.ok); has(r.error, 'hücre adresine benziyor');
+  // to K: K sütununda tablonun sığdığı ilk boş yer (eskiden üst satır doluysa hata)
+  wb = await T1(); r = await mustOk(wb, 'make tablo Satış 3x5 to K'); eq([tb(wb, 'Satış').r, tb(wb, 'Satış').c], [8, 10], 'Tablo1 altında bir boş satır bırakıp K8'); has(r.messages.join(' '), 'ilk boş yer: K8');
+  wb = urun(); await mustOk(wb, 'make tablo Satış 3x5 to K'); eq([tb(wb, 'Satış').r, tb(wb, 'Satış').c], [1, 10], 'boşsa üst satır (eski)');
+  wb = urun(); await mustOk(wb, 'make tablo Satış 3x5 at K4'); eq(tb(wb, 'Satış').r, 4, 'to K5 / at K4 hücre: aynen');
+  // 3) bağlı komutlar çıplak adla
+  wb = await T1(); await mustOk(wb, 'make filter to Tablo1'); ok(tb(wb, 'Tablo1').filter); await mustOk(wb, 'Tablo1 no filter'); ok(!tb(wb, 'Tablo1').filter); await mustOk(wb, 'Tablo1 filter'); ok(tb(wb, 'Tablo1').filter);
+  wb = await T1(); await mustOk(wb, 'list Tablo1 to P'); eq(col(wb, 'P', 2, 6), ['Ad', 'Ali', 'Veli', 'Can', 'Ece']);
+  wb = await T1(); await mustOk(wb, 'list Ad from Tablo1 to P'); eq(col(wb, 'P', 3, 4), ['Ali', 'Veli']);
+  wb = await T1(); await mustOk(wb, 'sum Puan from Tablo1 to R1'); eq(val(wb, 'R1'), 28);
+  wb = await T1(); await mustOk(wb, 'Tablo1 size 2x6'); eq(tb(wb, 'Tablo1').h, 6); await mustOk(wb, 'add Zeki, 7 to Tablo1'); await mustOk(wb, 'Tablo1 add Ayla, 9'); eq([val(wb, 'K7'), val(wb, 'K8')], ['Zeki', 'Ayla']);
+  wb = await T1(); await mustOk(wb, 'rename Tablo1 to Satış'); ok(tb(wb, 'Satış') && val(wb, 'K1') === 'Satış');
+  wb = await T1(); r = await run(wb, 'del Tablo1'); ok(!r.ok); has(r.error, 'del table Tablo1'); ok(tb(wb, 'Tablo1'), 'çıplak adla silinmez');
+  r = await run(wb, "Tablo1'i sil"); ok(!r.ok); has(r.error, 'del table Tablo1');
+  // then zinciri: önceki adımda kurulan / büyütülen tablo
+  wb = await T1(); await mustOk(wb, 'Tablo1 size 2x6 then Tablo1 add Ali, 5 then Tablo1 A5 green'); eq([val(wb, 'K7'), bg(wb, 'K7')], ['Ali', GR]);
+  wb = urun(); await mustOk(wb, 'make table Satış 2x3 at P1 then Satış A1 green then Satış yeşil'); eq([bg(wb, 'P3'), tb(wb, 'Satış').style], [GR, { hdr: GR }]);
+  // öncelik: etkin sayfanın sütun başlığı Tablo1 ise eski davranış (sütun)
+  wb = mk({ Sayfa1: [['Ad', 'Tablo1'], ['x', 5], ['y', 1]] }); await mustOk(wb, 'make table Tablo1 2x2 at K1');
+  await mustOk(wb, 'color Tablo1 green if > 4'); eq([bg(wb, 'B2'), bg(wb, 'B3'), wb.sheets[0].tables[0].style], [GR, null, undefined], 'sütun önce: Tablo1 sütunu boyandı, tablo değil');
+  wb = mk({ Sayfa1: [['Ad', 'N'], ['x', 5]], Tablo1: [['a']] }); await mustOk(wb, 'make table Tablo1 2x2 at K1'); eq(XCMD.preLine('Tablo1 green', wb, 0), null, 'sayfa adı önce');
+  // boş tablo
+  wb = urun(); await mustOk(wb, 'make table Boslar 2x3 at K1 columns Ad, Puan');
+  r = await run(wb, 'Boslar A1 green'); ok(r.ok, 'sabit tabloda boş satır da tablonun içi'); eq(bg(wb, 'K3'), GR);
+  r = await mustOk(wb, 'Boslar sort Puan'); has(r.messages.join(' '), 'sıralanacak satır yok');
+  wb = urun(); await mustOk(wb, 'make table Boslar at K1 columns Ad, Puan'); r = await run(wb, 'Boslar A1 green'); ok(!r.ok); has(r.error, 'veri satırı yok');
+  // tek harfli / adres benzeri ad çıplak yazılmaz (sütun harfi sayılır): table T … yazılır
+  wb = urun(); await mustOk(wb, 'make table T 2x2 at K1'); eq(XCMD.preLine('T green', wb, 0), null);
+  // 4) tek / çift: her yazım, her komut; -3 tek, 2.5 / metin / boş ikisi de değil
+  const nums = () => mk({ Sayfa1: [['Ad', 'N'], ['a', -3], ['b', 2.5], ['c', 'x'], ['d', null], ['e', 4], ['f', -4], ['g', 7]] });
+  const H = wb => col(wb, 'H', 2, 4);
+  for (const f of ['list Ad if odd to H', 'list Ad if N odd to H', 'list Ad if N is odd to H', 'list Ad when odd to H', 'list Ad, N if odd to H', 'list Ad tek ise to H', 'list Ad if N tek ise to H', 'list Ad tekse to H', 'list Ad tek olanlar to H', 'list Ad if N % 2 == 1 to H', 'list Ad if N %2==1 to H', 'list Ad if N mod 2 == 1 to H', 'list Ad if % 2 == 1 to H', 'list Ad if %2=1 to H', 'list Ad if isodd(N) to H']) {
+    const w = nums(); await mustOk(w, f); eq(H(w), ['a', 'g', null], f); ok(XCMD.isCommand(f, nums()), 'komut: ' + f);
+  }
+  for (const f of ['list Ad if even to H', 'list Ad if N is even to H', 'list Ad çift ise to H', 'list Ad çiftse to H', 'list Ad çift olanlar to H', 'list Ad if % 2 == 0 to H', 'list Ad if iseven(N) to H']) { const w = nums(); await mustOk(w, f); eq(H(w), ['e', 'f', null], f); }
+  { const w = nums(); await mustOk(w, 'list Ad if N is not odd to H'); eq(col(w, 'H', 2, 7), ['b', 'c', 'd', 'e', 'f', null], 'not odd'); }
+  { const w = nums(); await mustOk(w, 'color green if odd'); eq(['A2', 'A3', 'A8', 'A6'].map(a => bg(w, a)), [GR, null, GR, null], 'color'); }
+  { const w = nums(); await mustOk(w, 'del if even'); eq(col(w, 'A', 2, 7), ['a', 'b', 'c', 'd', 'g', null], 'del'); }
+  { const w = nums(); r = await mustOk(w, 'rule N odd color green'); has(r.messages.join(' '), 'MOD'); ok(w.sheets[0].cf.length === 1, 'canlı kural'); }
+  // speak yüzde sanmasın: if %18 eski anlam (yüzde) korunur, % 2 == 1 mod
+  has(XCMD.speak('d*%10 send them to J'), '(10/100)'); ok(!/\/100/.test(XCMD.speak('list Ad if N %2==1 send them to H') || ''), 'mod yüzde sanılmaz');
+  // 5) sırala + getir: tek olanları sıralı getir, çift olanları sıralı getir
+  wb = await T1(); await mustOk(wb, 'list Ad, Puan if odd from table Tablo1 sorted by Puan to P'); eq([col(wb, 'P', 2, 5), col(wb, 'Q', 3, 5)], [['Ad', 'Can', 'Ali', null], [3, 5, null]], 'tek, sıralı');
+  wb = await T1(); await mustOk(wb, 'list Ad, Puan if even from Tablo1 sorted by Puan desc to P'); eq(col(wb, 'P', 3, 5), ['Ece', 'Veli', null], 'çift, büyükten küçüğe');
+  wb = await T1(); await mustOk(wb, 'Tablo1 list Puan if çift sırala to P'); eq(col(wb, 'P', 3, 5), [8, 12, null]);
+  wb = await T1(); await mustOk(wb, 'Tablo1 tek olanları sıralı buraya getir', { active: addr('P3') }); eq([col(wb, 'P', 3, 5), col(wb, 'Q', 3, 4)], [['Can', 'Ali', null], [3, 5]]);
+  wb = await T1(); await mustOk(wb, 'Tablo1 çift olanları büyükten küçüğe sıralı buraya getir', { active: addr('P3') }); eq(col(wb, 'P', 3, 5), ['Ece', 'Veli', null]);
+  wb = await T1(); await mustOk(wb, 'list Ad, Puan tek ise from Tablo1 order by Puan to P'); eq(col(wb, 'P', 3, 4), ['Can', 'Ali']);
+  // yerinde sırala: yalnız tablonun satırları, yalnız tablonun sütunları
+  for (const [f, want] of [['sort Puan from table Tablo1', ['Can', 'Ali', 'Veli', 'Ece']], ['sort Puan desc from table Tablo1', ['Ece', 'Veli', 'Ali', 'Can']], ['sort table Tablo1 by Puan desc', ['Ece', 'Veli', 'Ali', 'Can']], ['sort table Tablo1 by Puan büyükten küçüğe', ['Ece', 'Veli', 'Ali', 'Can']], ['table Tablo1 sort Ad', ['Ali', 'Can', 'Ece', 'Veli']], ['Tablo1 sort Puan', ['Can', 'Ali', 'Veli', 'Ece']], ['Tablo1 sırala Puan azalan', ['Ece', 'Veli', 'Ali', 'Can']], ['Tablo1 sort B desc', ['Ece', 'Veli', 'Ali', 'Can']], ["Tablo1'i Puan sırala", ['Can', 'Ali', 'Veli', 'Ece']]]) {
+    wb = await T1(); const before = J(wb.toJSON()); await mustOk(wb, f);
+    eq(col(wb, 'K', 3, 6), want, f); eq([val(wb, 'K2'), val(wb, 'A2'), val(wb, 'A6'), val(wb, 'K7')], ['Ad', 'Kalem', 'Saat', null], f + ': başka hücre kıpırdamaz');
+    ok(wb.undo(), 'geri al'); eq(J(wb.toJSON()), before, f + ': Ctrl+Z');
+  }
+  r = await run(await T1(), 'Tablo1 sort Yok'); ok(!r.ok); has(r.error, '`Yok` sütunu yok');
+  // iki tablo yan yana: sıralama ötekini karıştırmaz; biçim + süzgeç doğru kalır
+  wb = await T1(); await mustOk(wb, 'make table Yan 2x4 at M1 columns X, Y row1=a;1 row2=b;2 row3=c;3 row4=d;4 zebra');
+  await mustOk(wb, 'table Tablo1 zebra'); await mustOk(wb, 'make filter to Tablo1');
+  const T = tb(wb, 'Tablo1'); T.filter.crit = { 0: ['Veli', 'Ece'] }; wb.applyTblFilter(0, T); eq(T.fr, [2, 4], 'Ali, Can gizli');
+  await mustOk(wb, 'Tablo1 sort Puan desc');
+  eq([col(wb, 'K', 3, 6), col(wb, 'M', 3, 6), col(wb, 'N', 3, 6)], [['Ece', 'Veli', 'Ali', 'Can'], ['a', 'b', 'c', 'd'], [1, 2, 3, 4]], 'yan tablo kıpırdamadı');
+  eq(tb(wb, 'Tablo1').fr, [4, 5], 'süzgeç yeniden uygulandı: gizli satırlar Ali, Can ile birlikte');
+  ok(!!bg(wb, 'K3') && !bg(wb, 'K4') && !!bg(wb, 'K5'), 'zebra yeniden boyandı');
+  // formül satırla kayar
+  wb = await T1(); await mustOk(wb, 'make table F 2x3 at P1 columns A, B row1=3 row2=1 row3=2'); for (let r2 = 2; r2 <= 4; r2++) wb.setCell(0, r2, 16, { f: XF.toStore('P' + (r2 + 1) + '*10') }); wb.recalc();
+  await mustOk(wb, 'table F sort A'); eq([col(wb, 'P', 3, 5), col(wb, 'Q', 3, 5), fml(wb, 'Q5')], [[1, 2, 3], [10, 20, 30], XF.toStore('P5*10')], 'formül satırıyla kayar');
+});
 test('here / buraya: sonuç tıklanan hücreye (02.12 kullanıcı: list D when >7 color green here)', async () => {
   const sc = () => mk({ Sayfa1: [['Ürün', 'Fiyat', 'Adet', 'Puan'], ['Kalem', 15, 3, 9], ['Çanta', 2500, 1, 5], ['Defter', 40, 5, 8], ['Laptop', 3500, 2, 10], ['Saat', 2100, 1, 3]] });
   const H8 = { active: { r: 7, c: 7 } }, col = wb => [8, 9, 10, 11].map(r => val(wb, 'H' + r));
