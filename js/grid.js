@@ -556,7 +556,7 @@ class Grid {
       if (e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y);
       if (h.t === 'pic' || h.t === 'picH') return;
-      if (h.t === 'colB') { this.app.autoFit([h.c]); return; }
+      if (h.t === 'colB' || h.t === 'rowB') { this.app.fitBorder(h); return; }
       if (h.t === 'handle' && !this.editing) { this.app.fillHandleDouble(); return; }
       if (h.t === 'cell') this.startEdit(null, 'edit');
     });
@@ -701,6 +701,11 @@ class Grid {
       if (t.mode === 'drag' && t.d && t.d.t === 'fill' && (!t.d.dst || (t.d.dst.r1 === t.d.src.r1 && t.d.dst.r2 === t.d.src.r2 && t.d.dst.c1 === t.d.src.c1 && t.d.dst.c2 === t.d.src.c2))) {   // tutamaca çift dokunma = çift tık doldurma
         e.preventDefault(); const now = Date.now();
         if (this._handleTap && now - this._handleTap < 450) { this._handleTap = 0; this.app.fillHandleDouble(); } else this._handleTap = now;
+        return;
+      }
+      if (t.mode === 'drag' && t.d && (t.d.t === 'colB' || t.d.t === 'rowB') && !t.d.changed) {   // kenara çift dokunma = çift tık (sığdır)
+        e.preventDefault(); const now = Date.now(), L = this._bTap;
+        if (L && L.t === t.d.t && L.i === t.d.i && now - L.at < 450) { this._bTap = null; this.app.fitBorder(t.h); } else this._bTap = { t: t.d.t, i: t.d.i, at: now };
         return;
       }
       if (t.mode === 'drag') { e.preventDefault(); if (t.d) this.dragEnd(t.d); return; }

@@ -13,6 +13,7 @@ class Sheet {
     this.name = name;
     this.cells = new Map();
     this.colW = {}; this.rowH = {};
+    this.mW = {};          // modern görünümün elle / sığdırılarak verilmiş sütun genişlikleri (px); yoksa içerik kadar (en çok 280)
     this.hiddenR = new Set(); this.hiddenC = new Set(); this.filterR = new Set();
     this.merges = [];      // {r1,c1,r2,c2}
     this.cf = [];          // koşullu biçim kuralları
@@ -31,7 +32,7 @@ class Sheet {
 function cloneSheet(s) {
   const n = new Sheet(s.name);
   for (const [k, c] of s.cells) n.cells.set(k, { v: c.v, f: c.f, s: c.s });
-  n.colW = { ...s.colW }; n.rowH = { ...s.rowH };
+  n.colW = { ...s.colW }; n.rowH = { ...s.rowH }; n.mW = { ...(s.mW || {}) };
   n.hiddenR = new Set(s.hiddenR); n.hiddenC = new Set(s.hiddenC); n.filterR = new Set(s.filterR);
   n.merges = s.merges.map(m => ({ ...m }));
   n.cf = JSON.parse(JSON.stringify(s.cf)); n.dv = JSON.parse(JSON.stringify(s.dv)); n.charts = JSON.parse(JSON.stringify(s.charts));
@@ -380,7 +381,7 @@ class Workbook {
     for (const [k, cell] of sh.cells) cells.set(key(kr(k), mapCol(kc(k))), cell);
     sh.cells = cells;
     const mappedObject = o => { const out = {}; for (const k in o) out[mapCol(+k)] = o[k]; return out; };
-    sh.colW = mappedObject(sh.colW);
+    sh.colW = mappedObject(sh.colW); sh.mW = mappedObject(sh.mW || {});
     sh.hiddenC = new Set([...sh.hiddenC].map(mapCol));
     sh.images = (sh.images || []).map(image => Object.assign({}, image, { col: mapCol(image.col) }));
     const remapRanges = list => list.flatMap(item => {
@@ -442,7 +443,7 @@ class Workbook {
     const mvObj = o => { const out = {}; for (const k in o) { let p = +k; if (n < 0 && p >= at && p < at - n) continue; if (p >= at) p += n; out[p] = o[k]; } return out; };
     const mvSet = s => new Set([...s].filter(p => !(n < 0 && p >= at && p < at - n)).map(p => p >= at ? p + n : p));
     if (axis === 'r') { sh.rowH = mvObj(sh.rowH); sh.hiddenR = mvSet(sh.hiddenR); sh.filterR = mvSet(sh.filterR); }
-    else { sh.colW = mvObj(sh.colW); sh.hiddenC = mvSet(sh.hiddenC); }
+    else { sh.colW = mvObj(sh.colW); sh.mW = mvObj(sh.mW || {}); sh.hiddenC = mvSet(sh.hiddenC); }
     const adjR = (o, a1, a2) => {
       let lo = o[a1], hi = o[a2];
       if (n > 0) { if (lo >= at) lo += n; if (hi >= at) hi += n; }
@@ -724,7 +725,7 @@ class Workbook {
       name: this.name, active: this.active, code: this.code || '',
       sheets: this.sheets.map(s => ({
         name: s.name, cells: Array.from(s.cells, ([k, c]) => [k, c.v, c.f, c.s]),
-        colW: dcopy(s.colW), rowH: dcopy(s.rowH), hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
+        colW: dcopy(s.colW), mW: s.mW && Object.keys(s.mW).length ? dcopy(s.mW) : undefined, rowH: dcopy(s.rowH), hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
         merges: dcopy(s.merges), cf: dcopy(s.cf), dv: dcopy(s.dv), charts: dcopy(s.charts), images: dcopy(s.images), lives: s.lives && s.lives.length ? dcopy(s.lives) : undefined, tables: s.tables && s.tables.length ? dcopy(s.tables) : undefined, filter: dcopy(s.filter), freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
       }))
     };
@@ -734,7 +735,7 @@ class Workbook {
     for (const so of o.sheets) {
       const s = new Sheet(so.name);
       for (const [k, v, f, st] of so.cells) s.cells.set(k, { v: v == null ? null : v, f: f == null ? null : f, s: st || null });
-      Object.assign(s, { colW: dcopy(so.colW) || {}, rowH: dcopy(so.rowH) || {}, merges: dcopy(so.merges) || [], cf: dcopy(so.cf) || [], dv: dcopy(so.dv) || [], charts: dcopy(so.charts) || [], images: dcopy(so.images) || [], lives: Array.isArray(so.lives) ? dcopy(so.lives) : [], filter: dcopy(so.filter) || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
+      Object.assign(s, { colW: dcopy(so.colW) || {}, mW: dcopy(so.mW) || {}, rowH: dcopy(so.rowH) || {}, merges: dcopy(so.merges) || [], cf: dcopy(so.cf) || [], dv: dcopy(so.dv) || [], charts: dcopy(so.charts) || [], images: dcopy(so.images) || [], lives: Array.isArray(so.lives) ? dcopy(so.lives) : [], filter: dcopy(so.filter) || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
       s.hiddenR = new Set(so.hiddenR || []); s.hiddenC = new Set(so.hiddenC || []); s.filterR = new Set(so.filterR || []);
       s.tables = Array.isArray(so.tables) ? dcopy(so.tables) : [];
       wb.sheets.push(s);

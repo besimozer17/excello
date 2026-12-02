@@ -1,4 +1,4 @@
-// Excello dosya işlemleri: xlsx/xlsm/xltx (ExcelJS), xls/ods/csv/numbers (SheetJS), PDF (yazdır)
+// Excello dosya işlemleri: xlsx/xlsm/xltx (ExcelJS), xls/ods/csv/numbers (SheetJS), PDF (js/pdf.js: indir / aç; ayrıca yazdır)
 (function (G) {
 'use strict';
 const X = G.XF, M = G.XM;
@@ -19,8 +19,9 @@ const FORMATS = {
   ods: { ext: 'ods', name: 'OpenDocument (.ods)', mime: 'application/vnd.oasis.opendocument.spreadsheet' },
   csv: { ext: 'csv', name: 'CSV (noktalı virgül)', mime: 'text/csv' },
   json: { ext: 'json', name: 'JSON (.json)', mime: 'application/json' },
+  pdf: { ext: 'pdf', name: 'PDF (.pdf)', mime: 'application/pdf' },
 };
-const OPEN_ACCEPT = '.xlsx,.xlsm,.xltx,.xltm,.xls,.xlt,.xlsb,.ods,.fods,.csv,.tsv,.txt,.numbers,.excello,.json';
+const OPEN_ACCEPT = '.xlsx,.xlsm,.xltx,.xltm,.xls,.xlt,.xlsb,.ods,.fods,.csv,.tsv,.txt,.numbers,.excello,.json,.pdf';
 
 // ---------- Tema renkleri ----------
 const THEME = ['FFFFFF', '000000', 'E7E6E6', '44546A', '4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47'];
@@ -137,11 +138,12 @@ async function open(file) {
   const buf = await file.arrayBuffer();
   let wb;
   if (ext === 'excello' || ext === 'json') wb = readJSON(buf, ext);
+  else if (ext === 'pdf') wb = await G.XPDF.read(buf);   // js/pdf.js: Excello PDF'i birebir, başka PDF'in tablosu
   else if (['xlsx', 'xlsm', 'xltx', 'xltm'].includes(ext)) {
     try { wb = await readExcelJS(buf); } catch (e) { console.warn('ExcelJS okuyamadı, SheetJS deneniyor', e); wb = await readSheetJS(buf, ext); }
   } else wb = await readSheetJS(buf, ext);
   wb.name = name.replace(/\.[^.]+$/, '');
-  wb.format = ['xlsx', 'xlsm', 'xltx', 'xls', 'xlt', 'ods', 'csv'].includes(ext) ? ext : (ext === 'xltm' ? 'xlsm' : 'xlsx');
+  wb.format = ext === 'pdf' ? 'xlsx' : ['xlsx', 'xlsm', 'xltx', 'xls', 'xlt', 'ods', 'csv'].includes(ext) ? ext : (ext === 'xltm' ? 'xlsm' : 'xlsx');
   wb.trimEmpty(); wb.recalc(); wb.undoS = []; wb.redoS = []; wb.dirty = false;
   return wb;
 }
@@ -775,10 +777,11 @@ function writeCSV(wb) {
   return new TextEncoder().encode('﻿' + lines.join('\r\n'));
 }
 
-async function save(wb, fmt) {
+async function save(wb, fmt, opts) {
   fmt = fmt || 'xlsx';
   let data;
-  if (fmt === 'xlsx' || fmt === 'xltx' || fmt === 'xlsm') data = await writeExcelJS(wb, fmt === 'xlsm' ? 'xlsx' : fmt);
+  if (fmt === 'pdf') data = await G.XPDF.write(wb, opts);   // js/pdf.js (opts: sheets 'active' | 'all', rows)
+  else if (fmt === 'xlsx' || fmt === 'xltx' || fmt === 'xlsm') data = await writeExcelJS(wb, fmt === 'xlsm' ? 'xlsx' : fmt);
   else if (fmt === 'csv') data = writeCSV(wb);
   else if (fmt === 'excello') data = new TextEncoder().encode(JSON.stringify(wb.toJSON()));
   else if (fmt === 'json') data = new TextEncoder().encode(JSON.stringify(wb.toJSON(), null, 1));   // açık biçim: tam çalışma kitabı
@@ -825,5 +828,5 @@ function print(wb, sel) {
   setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { const w = open(); } setTimeout(() => fr.remove(), 60000); }, 300);
 }
 
-G.XIO = { open, save, print, parseInput, FORMATS, OPEN_ACCEPT, needExcelJS, needSheetJS, rangeRef, refToRange, readJSON, readText };
+G.XIO = { open, save, print, parseInput, FORMATS, OPEN_ACCEPT, needExcelJS, needSheetJS, rangeRef, refToRange, readJSON, readText, loadScript, imageBox, sniffDecimal, textCellValue };
 })(window);

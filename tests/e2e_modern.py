@@ -447,6 +447,7 @@ def t04_onizleme_akislari(B, base):
         P.cancel(); eq('Hazır hesap: Vazgeç → kitap aynı', P.book(), before)
         # 9) Örnek tabloyu aç (ayrı belge, ön izlemeli)
         doc = P.js('app.docId')
+        P.pg.click('.m-burger'); P.pg.wait_for_timeout(250)   # sol panel çekmece (☰ ile açılır)
         P.pg.locator('.m-side .m-act', has_text='Örnek tabloyu aç').click()
         ok('Örnek tabloyu aç: ön izleme', P.has_preview() and P.preview_is_classic())
         P.cancel(); eq('Örnek tabloyu aç: Vazgeç → belge değişmedi', P.js('app.docId'), doc)
@@ -1308,6 +1309,7 @@ def _col_dialog(P, name, kind=None, submit='click'):
 
 
 def _new_doc(P):
+    P.pg.click('.m-burger'); P.pg.wait_for_timeout(250)   # sol panel çekmece (☰ ile açılır)
     P.pg.locator('.m-act', has_text='Yeni çalışma').first.click()
 
 
@@ -1405,6 +1407,7 @@ def t_kesif_yapistir_sil(B, base):
             eq(f'{sel} menüsü Esc ile kapanır', (n0, P.js("document.querySelectorAll('body > .pop').length")), (1, 0))
         # açık çalışmayı sil: yerine açılan boş çalışma listede aynı adla hemen yeniden görünmez
         def recent():
+            pg.click('.m-burger'); pg.wait_for_timeout(250)
             pg.locator('.m-act', has_text='Son çalışmalar').first.click(); pg.wait_for_selector('.m-recent', timeout=5000); pg.wait_for_timeout(200)
             return P.js("[...document.querySelectorAll('.m-recrow b')].map(x => x.textContent)")
         _new_doc(P); pg.wait_for_selector('.dlg-back.show .dlg-title:has-text("Sütun ekle")')

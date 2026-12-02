@@ -7,6 +7,18 @@ body.modern { background: var(--bg); }
 
 /* kenar çubuğu */
 .m-side { width: 264px; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 16px 12px calc(12px + var(--safe-b)); background: var(--side); border-right: 1px solid var(--line); overflow-y: auto; }
+/* kenar çubuğu açılır-kapanır çekmece (☰): seçim yapınca / dışarı dokununca / Esc ile kapanır; 📌 ile sabitlenirse (geniş ekranda) hep açık */
+.m-side { position: fixed; z-index: 120; inset: 0 auto 0 0; transform: translateX(-102%); visibility: hidden; transition: transform .2s, visibility 0s .2s; box-shadow: var(--shadow-lg); padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
+.m-app.side-open .m-side { transform: none; visibility: visible; transition: transform .2s; }
+.m-app.side-open .m-scrim { display: block; position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,.3); }
+.m-pin { margin-left: auto; opacity: .6; }
+.m-pin:hover, .m-pin.on { opacity: 1; }
+.m-pin.on { color: var(--accent); }
+@media (min-width: 861px) {
+  .m-app.side-pin .m-side { position: static; transform: none; visibility: visible; transition: none; box-shadow: none; padding-top: 16px; }
+  .m-app.side-pin .m-scrim { display: none !important; }
+}
+@media (max-width: 860px) { .m-pin { display: none; } }
 .m-brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 10px; }
 .m-brand b { display: block; font-size: 16px; letter-spacing: -.01em; }
 .m-brand small { color: var(--muted); font-size: 12px; }
@@ -40,7 +52,7 @@ html.dark .m-tab.on { color: #bbf7d0; }
 /* ana alan */
 .m-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .m-head { display: flex; align-items: center; gap: 6px; padding: 14px 22px 6px; }
-.m-burger { display: none; }
+.m-burger { display: grid; }
 .m-titlebox { display: flex; flex-direction: column; min-width: 0; }
 .m-title { border: 0; background: transparent; font-size: 24px; font-weight: 750; letter-spacing: -.02em; padding: 2px 6px; margin-left: -6px; border-radius: 8px; outline: none; width: min(48vw, 420px); }
 .m-title:focus { background: var(--surface); }
@@ -189,10 +201,6 @@ html.dark .m-rcard dd.m-fx { color: #f9a8d4; }
 
 /* telefon / dar iPad */
 @media (max-width: 860px) {
-  .m-side { position: fixed; z-index: 120; inset: 0 auto 0 0; transform: translateX(-102%); transition: transform .2s; box-shadow: var(--shadow-lg); padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
-  .m-app.side-open .m-side { transform: none; }
-  .m-app.side-open .m-scrim { display: block; position: fixed; inset: 0; z-index: 110; background: rgba(0,0,0,.3); }
-  .m-burger { display: grid; }
   .m-head { padding: 10px 12px 4px; }
   .m-title { font-size: 20px; width: 52vw; }
   .m-save span { display: none; }
@@ -435,3 +443,11 @@ html.dark .m-fbtn.on { color: #04210f; }
 html.dark .m-reapply { color: #bbf7d0; }
 .m-reapply .i { width: 14px; height: 14px; }
 .m-chip-color .m-chip-t { display: inline-flex; align-items: center; gap: 4px; }
+
+/* sütun genişliği: başlığın sağ kenarı (sürükle = genişlik, çift tık / çift dokunma = içeriğe sığdır) */
+.m-colrsz { position: absolute; top: 0; bottom: 0; right: 0; width: 9px; cursor: col-resize; z-index: 2; touch-action: none; }
+.m-colrsz::after { content: ''; position: absolute; top: 12px; bottom: 12px; right: 3px; width: 2px; border-radius: 2px; background: transparent; }
+.m-t thead th:hover .m-colrsz::after { background: var(--line); }
+.m-colrsz:hover::after, .m-t.m-resizing .m-colrsz::after { background: var(--accent) !important; }
+.m-t.m-resizing, .m-t.m-resizing * { cursor: col-resize !important; user-select: none; }
+@media (pointer: coarse) { .m-colrsz { width: 18px; } .m-colrsz::after { right: 6px; background: var(--line); } }

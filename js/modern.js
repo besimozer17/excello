@@ -180,6 +180,9 @@ class Modern {
     this.dock = h('div', { class: 'm-dock' });
     this.scrim = h('div', { class: 'm-scrim', onclick: () => root.classList.remove('side-open') });
     root.append(this.side, this.scrim, this.main, this.dock);
+    if (LS.get('m.sidePin', false) === true) root.classList.add('side-pin');
+    // Esc: açık çekmeceyi kapatır (pencere / açılır menü yokken)
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && root.classList.contains('side-open') && !U.topDialog() && !document.querySelector('body > .pop')) { e.preventDefault(); root.classList.remove('side-open'); } });
     this.body.addEventListener('scroll', () => this._more && this._more(), { passive: true });
     addEventListener('keydown', e => {
       if (e.target.closest && e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
@@ -390,7 +393,9 @@ class Modern {
   }
   renderSide() {
     const wb = this.wb, s = this.side; s.innerHTML = '';
-    s.append(h('div', { class: 'm-brand' }, h('span', { class: 'logo' , text: 'E' }), h('div', null, h('b', { text: 'Excello' }), h('small', { text: 'Tablolarım' }))));
+    const pin = $('#m').classList.contains('side-pin');
+    s.append(h('div', { class: 'm-brand' }, h('span', { class: 'logo' , text: 'E' }), h('div', null, h('b', { text: 'Excello' }), h('small', { text: 'Tablolarım' })),
+      h('button', { class: 'ic m-pin' + (pin ? ' on' : ''), html: icon(pin ? 'x' : 'pin'), title: pin ? 'Paneli kapat (☰ ile yeniden açılır)' : 'Paneli sabitle (hep açık kalsın)', 'aria-label': pin ? 'Paneli kapat' : 'Paneli sabitle', onclick: () => this.pinSide(!pin) })));
     s.append(h('input', { class: 'm-docname', value: wb.name || 'Yeni Çalışma', title: 'Çalışmanın adı', onchange: e => { wb.name = e.target.value.trim() || 'Çalışma'; this.scheduleSave(); } }));
     const tl = h('nav', { class: 'm-tables' }, h('div', { class: 'm-sec', text: 'Tablolar' }));
     wb.sheets.forEach((sh, i) => {
@@ -404,7 +409,7 @@ class Modern {
     const act = (ic, t, fn) => h('button', { class: 'm-act', onclick: () => { $('#m').classList.remove('side-open'); fn(); } }, h('span', { html: icon(ic) }), h('span', { text: t }));
     s.append(h('div', { class: 'm-sec', text: 'Dosya' }),
       act('file', 'Yeni çalışma', () => this.newDoc()),
-      act('folder', 'Dosya aç (Excel, CSV…)', () => this.openFile()),
+      act('folder', 'Dosya aç (Excel, PDF, CSV…)', () => this.openFile()),
       act('save', 'Excel olarak kaydet', () => this.saveAs('xlsx')),
       act('table', 'Bölümlü Excel şablonu', async () => { await this.saveLocal(); LS.set('ui', 'klasik'); location.href = 'klasik.html?template=1'; }),
       act('share', 'Başka biçimde kaydet', () => this.saveMenu()),
@@ -418,11 +423,14 @@ class Modern {
         h('button', { class: 'm-act', onclick: () => this.goKlasik() }, h('span', { html: icon('grid') }), h('span', { text: 'Klasik (Excel) görünüm' }))));
   }
   async goKlasik() { await this.saveLocal(); LS.set('ui', 'klasik'); location.href = 'klasik.html'; }
+  // sol panel: geniş ekranda sabitliyse ☰ kapatır (sabitlemeyi kaldırır), değilse çekmece olarak açar / kapatır
+  toggleSide() { const m = $('#m'); if (m.classList.contains('side-pin') && matchMedia('(min-width: 861px)').matches) { this.pinSide(false); return; } m.classList.toggle('side-open'); }
+  pinSide(on) { const m = $('#m'); m.classList.toggle('side-pin', on); m.classList.remove('side-open'); LS.set('m.sidePin', !!on); this.renderSide(); }
   toggleTheme() { this.applyTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark'); }
   renderHead(T) {
     const wb = this.wb, sh = wb.sheet; const hd = this.head; hd.innerHTML = '';
     const n = Math.max(0, T.r2 - T.r0 + 1);
-    hd.append(h('button', { class: 'ic m-burger', html: icon('menu'), 'aria-label': 'Menü', onclick: () => $('#m').classList.toggle('side-open') }),
+    hd.append(h('button', { class: 'ic m-burger', html: icon('menu'), 'aria-label': 'Menü', title: 'Dosya ve tablolar paneli (aç / kapat)', onclick: () => this.toggleSide() }),
       h('div', { class: 'm-titlebox' },
         h('input', { class: 'm-title', value: sh.name, 'aria-label': 'Tablo adı', onchange: e => { const v = e.target.value.trim(); if (v && v !== sh.name) { if (wb.sheetIndex(v) >= 0) { U.toast('Bu adda bir tablo var'); e.target.value = sh.name; return; } wb.renameSheet(wb.active, v); } } }),
         h('small', { class: 'm-sub', text: n + ' kayıt · ' + T.cols.length + ' sütun' + (this._saved ? ' · ' + this._saved : '') })),
@@ -438,8 +446,8 @@ class Modern {
       h('div', { class: 'm-panelgrp' },
         h('button', { class: 'btn m-panelbtn' + (this.panelOpen() ? ' on' : ''), html: icon('rules') + '<span>Panel</span>', title: 'Sağ paneli aç / kapat (fonksiyonlar, formül ve komut kartları)', onclick: () => this.togglePanel() }),
         h('button', { class: 'ic m-panelmore', html: icon('down'), title: 'Panel kısayolları', 'aria-label': 'Panel kısayolları', onclick: e => this.panelMenu(e.currentTarget) })),
-      h('button', { class: 'btn m-import', html: icon('folder') + '<span>İçe aktar</span>', title: 'Excel (.xlsx), JSON ya da CSV dosyası aç', onclick: () => this.openFile() }),
-      h('button', { class: 'btn m-export', html: icon('share') + '<span>Dışa aktar</span>', title: 'Excel (.xlsx), JSON ya da CSV olarak indir', onclick: e => this.exportMenu(e.currentTarget) }),
+      h('button', { class: 'btn m-import', html: icon('folder') + '<span>İçe aktar</span>', title: 'Excel (.xlsx), PDF, JSON ya da CSV dosyası aç', onclick: () => this.openFile() }),
+      h('button', { class: 'btn m-export', html: icon('share') + '<span>Dışa aktar</span>', title: 'Excel (.xlsx), PDF, JSON ya da CSV olarak indir', onclick: e => this.exportMenu(e.currentTarget) }),
       h('button', { class: 'btn primary m-save', html: icon('save') + '<span>Excel olarak kaydet</span>', title: 'Excel olarak kaydet (Ctrl+S)', 'aria-label': 'Excel olarak kaydet', onclick: () => this.saveAs('xlsx') }));
   }
   exportMenu(anchor) {
@@ -451,7 +459,8 @@ class Modern {
       { text: 'CSV (.csv): etkin sayfa', icon: 'file', onClick: () => this.saveAs('csv') },
       { sep: 1 },
       ...['xltx', 'xls', 'ods'].filter(k => F[k]).map(k => ({ text: F[k].name, icon: 'file', onClick: () => this.saveAs(k) })),
-      { text: 'PDF / Yazdır', icon: 'print', onClick: () => IO.print(this.wb, this.wb.active) }
+      { sep: 1 },
+      ...this.pdfItems()
     ]);
   }
   renderTools(T) {
@@ -503,11 +512,12 @@ class Modern {
     const tbl = h('table', { class: 'm-t' + (fon ? ' m-fmode' : '') });
     // sol üst köşe: tüm sayfayı seç (Ctrl+A); başlık satırının sayfa numarası küçük etiketle
     const hr = h('tr', null, h('th', { class: 'm-rn m-corner', title: 'Tüm sayfayı seç (Ctrl+A)', 'aria-label': 'Tüm sayfayı seç', onclick: e => { e.stopPropagation(); this.selectAll(); } }, h('span', { class: 'm-corner-ic' }), T.hr >= 0 ? h('small', { class: 'm-rno', text: String(T.hr + 1) }) : null));
-    T.cols.forEach((col, ci) => hr.append(h('th', { class: 'k-' + col.kind + (col.computed ? ' m-fx' : ''), 'data-col': col.c, 'data-ci': ci, title: 'Sürükleyerek sütunu taşıyın · harfe dokunun: sütunu seç · Ctrl+tık: seçime ekle',
+    const mw = this.mwStyle(si);
+    T.cols.forEach((col, ci) => hr.append(h('th', { class: 'k-' + col.kind + (col.computed ? ' m-fx' : ''), 'data-col': col.c, 'data-ci': ci, style: mw(col.c), title: 'Sürükleyerek sütunu taşıyın · harfe dokunun: sütunu seç · Ctrl+tık: seçime ekle',
       onclick: e => { if (Date.now() < (this._suppressColMenuUntil || 0)) return; if (e.ctrlKey || e.metaKey || this.multiMode) { this.selectColumn(ci, true); return; } this.selectColumn(ci, false); this.colMenu(e.currentTarget, T, col); },
       onpointerdown: e => this.startColumnDrag(e, T, col),
       oncontextmenu: e => { e.preventDefault(); if (!this.colInSel(ci)) this.selectColumn(ci, false); this.colMenu(e.currentTarget, T, col); } },
-      h('div', { class: 'm-th' }, h('span', { class: 'm-colL', text: X.colName(col.c), title: 'Sütun ' + X.colName(col.c) + ': seçmek için dokunun (Ctrl ile seçime ekler)', onclick: e => { e.stopPropagation(); this.selectColumn(ci, e.ctrlKey || e.metaKey || this.multiMode); } }), this.badge(col), h('span', { class: 'm-th-t', text: col.name }), vs.sort && vs.sort.c === col.c ? h('span', { class: 'm-sortm', text: vs.sort.dir > 0 ? '↑' : '↓' }) : null, fon ? this.filterBtn(T, col, vs) : h('span', { class: 'm-th-dd', html: icon('down') })))));
+      h('div', { class: 'm-th' }, h('span', { class: 'm-colL', text: X.colName(col.c), title: 'Sütun ' + X.colName(col.c) + ': seçmek için dokunun (Ctrl ile seçime ekler)', onclick: e => { e.stopPropagation(); this.selectColumn(ci, e.ctrlKey || e.metaKey || this.multiMode); } }), this.badge(col), h('span', { class: 'm-th-t', text: col.name }), vs.sort && vs.sort.c === col.c ? h('span', { class: 'm-sortm', text: vs.sort.dir > 0 ? '↑' : '↓' }) : null, fon ? this.filterBtn(T, col, vs) : h('span', { class: 'm-th-dd', html: icon('down') })), this.colResizer(T, col, ci))));
     const tb = h('tbody');
     this._vr = rows; this._vc = T.cols; this._vT = T;
     // adlı tablonun başlık hücreleri: süzgeci varsa ▾ (her tablonun kendi süzgeci; ui.js tblFilter, klasikle ortak)
@@ -525,7 +535,7 @@ class Modern {
           const merge = wb.mergeAt(si, r, col.c);
           if (merge && (r !== merge.r1 || col.c !== merge.c1)) continue;
           const v = wb.value(si, r, col.c); const st = wb.cfStyle ? wb.cfStyle(si, r, col.c) : null;
-          const td = h('td', { class: 'k-' + col.kind + (col.computed ? ' m-fx' : '') + (X.isErr(v) ? ' err' : '') + (typeof v === 'number' ? ' num' : ''), text: wb.display(si, r, col.c), 'data-r': r, 'data-c': col.c, 'data-ri': i, 'data-ci': ci });
+          const td = h('td', { class: 'k-' + col.kind + (col.computed ? ' m-fx' : '') + (X.isErr(v) ? ' err' : '') + (typeof v === 'number' ? ' num' : ''), text: wb.display(si, r, col.c), 'data-r': r, 'data-c': col.c, 'data-ri': i, 'data-ci': ci, style: merge ? null : mw(col.c) });
           if (merge) {
             let cSpan = 1;
             for (let j = ci + 1; j < T.cols.length; j++) {
@@ -560,7 +570,7 @@ class Modern {
       const kind = vs.agg[col.c] || (col.kind === 'text' ? 'count' : col.kind === 'date' ? 'count' : col.kind === 'pct' ? 'avg' : 'sum');
       const v = this.agg(T, col, rows, kind); const nm = AGGS.find(a => a[0] === kind)[1];
       const txt = v == null ? '—' : kind === 'count' || kind === 'distinct' ? String(v) : X.formatValue(v, col.nf || null);
-      tf.append(h('td', { class: 'm-agg', title: 'Dokunarak hesap türünü değiştirin', onclick: e => U.menu(e.currentTarget, AGGS.map(([k, t]) => ({ text: t, on: k === kind, onClick: () => { vs.agg[col.c] = k; this.render(); } }))) }, h('small', { text: nm }), h('b', { text: txt })));
+      tf.append(h('td', { class: 'm-agg', style: mw(col.c), title: 'Dokunarak hesap türünü değiştirin', onclick: e => U.menu(e.currentTarget, AGGS.map(([k, t]) => ({ text: t, on: k === kind, onClick: () => { vs.agg[col.c] = k; this.render(); } }))) }, h('small', { text: nm }), h('b', { text: txt })));
     }
     tbl.append(h('thead', null, hr), tb, h('tfoot', null, tf));
     const wrap = h('div', { class: 'm-card m-listwrap' }, h('div', { class: 'm-scrollx' }, tbl));
@@ -571,6 +581,75 @@ class Modern {
   }
   // yeniden çizimde, kullanıcının o ana kadar açtığı kadar satırı koru
   shownFor(si, total, base = 60) { const k = this._shown; const n = k && k.si === si ? Math.max(base, k.n) : base; return Math.min(total, n); }
+  // ---------- sütun genişliği (Excel gibi: başlık kenarını sürükle = genişlik, çift tık / çift dokunma = içeriğe sığdır) ----------
+  // sh.mW: modern görünümün sütun genişlikleri (px). Verilmemiş sütun içerik kadar genişler (en çok 280, sonrası …).
+  mwStyle(si) { const m = this.wb.sheets[si].mW || {}; return c => { const w = m[c]; return w > 0 ? `width:${w}px;min-width:${w}px;max-width:${w}px` : null; }; }
+  colResizer(T, col, ci) {
+    const el = h('span', { class: 'm-colrsz', title: 'Sürükle: sütun genişliği · çift tık: içeriğe sığdır', 'aria-hidden': 'true', onclick: e => e.stopPropagation(), ondblclick: e => e.stopPropagation() });
+    el.addEventListener('pointerdown', e => {
+      if (e.button != null && e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const th = el.closest('th'), tbl = th.closest('.m-t'), x0 = e.clientX, w0 = th.getBoundingClientRect().width, id = e.pointerId;
+      let moved = false, w = w0, list = null;
+      const move = ev => {
+        if (ev.pointerId !== id) return;
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+        if (!moved) { moved = true; tbl.classList.add('m-resizing'); list = [th, ...tbl.querySelectorAll(`tbody td[data-ci="${ci}"]:not([colspan]), tfoot td:nth-child(${ci + 2})`)]; }
+        ev.preventDefault(); w = Math.round(Math.max(48, Math.min(1600, w0 + ev.clientX - x0)));
+        for (const c of list) c.style.width = c.style.minWidth = c.style.maxWidth = w + 'px';
+      };
+      const end = ev => {
+        if (ev.pointerId !== id) return;
+        removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+        tbl.classList.remove('m-resizing'); this._suppressColMenuUntil = Date.now() + 400;
+        if (ev.type === 'pointercancel') { if (moved) this.render(); return; }
+        if (moved) { this._rszTap = null; this.setColWidth(T.si, [col.c], () => w); return; }
+        // tıklama (sürüklemeden): kısa aralıkla ikinci kez = çift tık (fare) / çift dokunma (iPad'de dblclick gelmeyebilir)
+        const now = Date.now(), L = this._rszTap;
+        if (L && L.c === col.c && now - L.t < 450) { this._rszTap = null; this.fitColumns(T, this.colInSel(ci) ? this.selColCis() : [ci]); }
+        else this._rszTap = { c: col.c, t: now };
+      };
+      addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    });
+    return el;
+  }
+  // başlıktan seçilmiş bütün sütunlar: Excel'de birkaç sütun seçiliyken birinin kenarına çift tık hepsini sığdırır
+  selColCis() { const out = new Set(); for (const g of this.selRects()) if (g.col || g.all) for (let j = g.c1; j <= g.c2; j++) out.add(j); return [...out].sort((a, b) => a - b); }
+  // genişliği yaz (geri alınabilir); klasik görünüm ve Excel'e kaydedilen dosya da aynı genişliği alır (colW). fn(c) <= 0: otomatiğe dön
+  setColWidth(si, cs, fn, label) {
+    const wb = this.wb, sh = wb.sheets[si]; wb.begin(); wb.snapSheet(si);
+    if (!sh.mW) sh.mW = {};
+    for (const c of cs) { const w = fn(c); if (w > 0) { sh.mW[c] = w; sh.colW[c] = Math.round(Math.max(40, Math.min(480, w))); } else delete sh.mW[c]; }
+    wb.end(); if (label) U.toast(label);
+  }
+  // içeriğe sığdır: başlık + bütün kayıtlar (henüz çizilmemiş olanlar da, ilk 5000) + alt toplam; çok satırlı metinde en uzun satır
+  fitColumns(T, cis) {
+    const tbl = this.body.querySelector('.m-t'); if (!tbl || !cis.length) return;
+    const wb = this.wb, si = T.si, rows = this.rowsOf(T), cv = this._fitCv || (this._fitCv = document.createElement('canvas')), ctx = cv.getContext('2d');
+    const ws = {};
+    for (const ci of cis) {
+      const col = T.cols[ci]; if (!col) continue;
+      const th = tbl.querySelector(`thead th[data-ci="${ci}"]`), nm = th && th.querySelector('.m-th-t');
+      let w = 0;
+      if (th && nm) { const cs = getComputedStyle(nm); ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; w = th.getBoundingClientRect().width - nm.getBoundingClientRect().width + ctx.measureText(nm.textContent || '').width + 4; }
+      const td = tbl.querySelector(`tbody td[data-ci="${ci}"]`) || th; if (!td) continue;
+      const tcs = getComputedStyle(td), fam = tcs.fontFamily, fs0 = parseFloat(tcs.fontSize) || 14, pad = (parseFloat(tcs.paddingLeft) || 0) + (parseFloat(tcs.paddingRight) || 0) + 2;
+      const lim = Math.min(rows.length, 5000);
+      for (let i = 0; i < lim; i++) {
+        const r = rows[i], m = wb.mergeAt(si, r, col.c); if (m && m.c1 !== m.c2) continue;
+        const t = wb.display(si, r, col.c); if (!t) continue;
+        const cell = wb.cell(si, r, col.c), st = (cell && cell.s) || {};
+        ctx.font = `${st.i ? 'italic ' : ''}${st.b ? 700 : 400} ${fs0}px ${fam}`;
+        w = Math.max(w, ctx.measureText(String(t).replace(/\s+/g, ' ')).width + pad);   // listede satır sonları tek boşluk görünür (nowrap)
+      }
+      const ft = tbl.querySelector(`tfoot td:nth-child(${ci + 2}) b`);
+      if (ft) { const fcs = getComputedStyle(ft); ctx.font = `${fcs.fontWeight} ${fcs.fontSize} ${fam}`; w = Math.max(w, ctx.measureText(ft.textContent).width + pad); }
+      ws[col.c] = Math.round(Math.max(48, Math.min(1600, Math.ceil(w))));
+    }
+    const cs = Object.keys(ws).map(Number); if (!cs.length) return;
+    this.setColWidth(si, cs, c => ws[c], cs.length > 1 ? '✓ ' + cs.length + ' sütun içeriğe sığdırıldı' : null);
+  }
+  fitAllColumns(T) { this.fitColumns(T, T.cols.map((_, i) => i)); }
   startColumnDrag(e, T, col) {
     if (e.button != null && e.button !== 0) return;
     const state = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, from: col.c, to: col.c, table: e.currentTarget.closest('.m-t'), target: null, dragging: false };
@@ -1979,6 +2058,10 @@ class Modern {
       ...(col.computed ? [] : [{ text: 'Doldur (sıra no, tarih, rastgele)…', icon: 'fillDown', onClick: () => this.fillDialog(T, col) }]),
       ...(() => { const s = this.colFormulaSrc(T, col); return s ? [{ text: 'Formülü bütün sütuna uygula', icon: 'fillDown', title: X.addr(s.r, col.c) + ': =' + X.toDisplay(s.f), onClick: () => this.applyColumnFormula(si, s.r, col.c, s.f) }] : []; })(),
       { sep: 1 },
+      { text: 'Genişliği içeriğe sığdır', icon: 'fit', title: 'Başlığın sağ kenarına çift tık da aynısını yapar', onClick: () => { const ci = T.cols.indexOf(col); this.fitColumns(T, this.colInSel(ci) ? this.selColCis() : [ci]); } },
+      { text: 'Bütün sütunları sığdır', icon: 'fit', onClick: () => this.fitAllColumns(T) },
+      ...(wb.sheets[si].mW && Object.keys(wb.sheets[si].mW).length ? [{ text: 'Genişlikleri otomatiğe döndür', icon: 'undo', onClick: () => { const sh = wb.sheets[si]; this.setColWidth(si, Object.keys(sh.mW).map(Number), () => 0, '✓ Sütun genişlikleri otomatik'); } }] : []),
+      { sep: 1 },
       { text: 'Bu sütunla hesapla…', icon: 'wand', onClick: () => { this.focusCol(T, col.c); this.wiz.openRecipes(); } },
       { text: 'Renk ver…', icon: 'fill', onClick: () => this.colorDialog(T, col) },
       { text: 'Bu sütuna göre özet', icon: 'sigma', onClick: () => { this.vsCur.sumG = col.c; this.view = 'summary'; this.render(); } },
@@ -2842,16 +2925,35 @@ class Modern {
   }
   saveMenu() {
     const items = ['xlsx', 'json', 'csv', 'xltx', 'xls', 'ods'].filter(k => IO.FORMATS[k]).map(k => ({ text: IO.FORMATS[k].name + (IO.FORMATS[k].name.includes('.' + IO.FORMATS[k].ext) ? '' : ' (.' + IO.FORMATS[k].ext + ')'), icon: 'file', onClick: () => this.saveAs(k) }));
-    items.push({ sep: 1 }, { text: 'PDF / Yazdır', icon: 'print', onClick: () => IO.print(this.wb, this.wb.active) });
+    items.push({ sep: 1 }, ...this.pdfItems());
     U.menu($('.m-head .m-save') || this.head, items);
   }
-  async saveAs(fmt) {
+  // PDF indir: bu tablo (listede süzgeç / sıralama / arama varsa ekrandaki sırayla, yalnız görünen kayıtlar) ya da bütün tablolar
+  pdfItems() {
+    const n = this.wb.sheets.length;
+    return [
+      { text: 'PDF olarak indir: bu tablo', icon: 'file', onClick: () => this.saveAs('pdf', this.pdfOpts()) },
+      ...(n > 1 ? [{ text: 'PDF olarak indir: bütün tablolar (' + n + ')', icon: 'file', onClick: () => this.saveAs('pdf', { sheets: 'all' }) }] : []),
+      { text: 'Yazdır', icon: 'print', onClick: () => IO.print(this.wb, this.wb.active) }
+    ];
+  }
+  pdfOpts() {
+    const vs = this.vsCur, T = this.T;
+    if (!T || !T.cols.length || !(vs.q || (vs.filters && vs.filters.length) || vs.sort)) return { sheets: 'active' };
+    const wb = this.wb, si = wb.active, rows = [];
+    for (let r = 0; r < T.r0; r++) if (!wb.isRowHidden(si, r)) rows.push(r);   // başlık ve üstündekiler
+    rows.push(...this.rowsOf(T));
+    const d = wb.dims(si); for (let r = T.r2 + 1; r < d.rows; r++) if (!wb.isRowHidden(si, r)) rows.push(r);   // altındaki toplamlar
+    U.toast('PDF: ekrandaki süzülmüş / sıralı liste');
+    return { sheets: 'active', rows };
+  }
+  async saveAs(fmt, opts) {
     const F = IO.FORMATS[fmt]; const name = (this.wb.name || 'Excello') + '.' + F.ext; let handle = null;
     if (G.showSaveFilePicker && !isIOS) { try { handle = await G.showSaveFilePicker({ suggestedName: name, types: [{ description: F.name, accept: { [F.mime]: ['.' + F.ext] } }] }); } catch (e) { if (e.name === 'AbortError') return; handle = null; } }
     const busy = this.busy('Hazırlanıyor…'); let res;
-    try { res = await IO.save(this.wb, fmt); } catch (e) { busy(); console.error(e); U.alert('Kaydedilemedi: ' + (e.message || e), 'Hata'); return; }
+    try { res = await IO.save(this.wb, fmt, opts); } catch (e) { busy(); console.error(e); U.alert('Kaydedilemedi: ' + (e.message || e), 'Hata'); return; }
     busy();
-    if (handle) { try { const w = await handle.createWritable(); await w.write(res.blob); await w.close(); this.wb.name = handle.name.replace(/\.[^.]+$/, ''); this.saveLocal(); this.render(); U.toast('✓ Kaydedildi: ' + handle.name); return; } catch (e) { console.warn(e); } }
+    if (handle) { try { const w = await handle.createWritable(); await w.write(res.blob); await w.close(); if (fmt !== 'pdf') { this.wb.name = handle.name.replace(/\.[^.]+$/, ''); this.saveLocal(); this.render(); } U.toast('✓ Kaydedildi: ' + handle.name); return; } catch (e) { console.warn(e); } }
     const file = new File([res.blob], res.name, { type: res.mime });
     const download = () => { const url = URL.createObjectURL(res.blob); const a = h('a', { href: url, download: res.name }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 4000); };
     if (navigator.canShare && navigator.canShare({ files: [file] }) && isMobile()) {

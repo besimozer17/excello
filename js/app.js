@@ -743,13 +743,40 @@ class App {
     else { if (show) { if (s.c1 === s.c2) sh.hiddenC.clear(); else for (let c = s.c1; c <= s.c2; c++) sh.hiddenC.delete(c); } else for (let c = s.c1; c <= s.c2; c++) sh.hiddenC.add(c); }
     wb.end();
   }
+  // sütun / satır kenarına çift tık (Excel): o sütun / satır içeriğe sığar; birkaç bütün sütun (satır) seçiliyse ve tıklanan kenar
+  // seçimin içindeyse seçili hepsi sığar
+  fitBorder(h) {
+    const s = this.sel;
+    if (h.t === 'colB') { const many = this.isWholeCol() && s.c1 !== s.c2 && h.c >= s.c1 && h.c <= s.c2; this.autoFit(many ? range(s.c1, s.c2) : [h.c]); }
+    else { const many = this.isWholeRow() && s.r1 !== s.r2 && h.r >= s.r1 && h.r <= s.r2; this.autoFitRows(many ? range(s.r1, s.r2) : [h.r]); }
+    this.markGeo && this.markGeo();
+  }
+  // satır yüksekliğini içeriğe sığdır: yazı boyutu ve kaydırılmış (wrap) / çok satırlı metin; içerik varsayılana sığıyorsa varsayılana döner
+  autoFitRows(rows) {
+    const wb = this.wb, si = wb.active, sh = wb.sheet, g = this.grid, ctx = g.ctx, d = wb.dims(si), z = g.z || 1;
+    wb.begin(); wb.snapSheet(si);
+    for (const r of rows) {
+      let need = 0;
+      for (let c = 0; c < Math.min(d.cols, 2000); c++) {
+        const cell = sh.cells.get(M.key(r, c)); if (!cell) continue;
+        const m = wb.mergeAt(si, r, c); if (m && m.r1 !== m.r2) continue;
+        const t = wb.display(si, r, c); if (!t) continue;
+        const st = cell.s || {}, fs = st.fs || 11, lh = fs * 1.25 * 1.25;
+        let n = 1;
+        if (st.wrap) { ctx.font = g.font(st).replace(/[\d.]+px/, x => (parseFloat(x) / z) + 'px'); let w = 0; if (m) for (let k = m.c1; k <= m.c2; k++) w += sh.hiddenC.has(k) ? 0 : (sh.colW[k] || 88); else w = sh.colW[c] || 88; n = g.wrapLines(t, w - 8).length; }
+        need = Math.max(need, n * lh + 6);
+      }
+      if (need <= 26) delete sh.rowH[r]; else sh.rowH[r] = Math.round(Math.min(409, need));
+    }
+    wb.end();
+  }
   autoFit(cols) {
     const wb = this.wb, si = wb.active, sh = wb.sheet; const ctx = this.grid.ctx; const d = wb.dims(si);
     if (!cols) { const g = this.selBounds(); cols = []; const c2 = this.isWholeRow() || (g.c1 === g.c2 && g.r1 === g.r2) ? Math.max(0, d.cols - 1) : g.c2; for (let c = (g.c1 === g.c2 && g.r1 === g.r2) ? 0 : g.c1; c <= c2; c++) cols.push(c); }
     wb.begin(); wb.snapSheet(si);
     for (const c of cols) {
       let w = 0;
-      for (let r = 0; r < Math.min(d.rows, 3000); r++) { const cell = sh.cells.get(M.key(r, c)); if (!cell) continue; if (wb.mergeAt(si, r, c)) continue; const t = wb.display(si, r, c); if (!t) continue; ctx.font = this.grid.font(Object.assign({}, cell.s, { fs: (cell.s && cell.s.fs) || 11 })).replace(/[\d.]+px/, m => (parseFloat(m) / this.zoom) + 'px'); w = Math.max(w, ctx.measureText(t).width); }
+      for (let r = 0; r < Math.min(d.rows, 3000); r++) { const cell = sh.cells.get(M.key(r, c)); if (!cell) continue; if (wb.mergeAt(si, r, c)) continue; const t = wb.display(si, r, c); if (!t) continue; ctx.font = this.grid.font(Object.assign({}, cell.s, { fs: (cell.s && cell.s.fs) || 11 })).replace(/[\d.]+px/, m => (parseFloat(m) / this.zoom) + 'px'); for (const ln of String(t).split('\n')) w = Math.max(w, ctx.measureText(ln).width); }
       if (sh.filter && c >= sh.filter.c1 && c <= sh.filter.c2) w += 20;
       sh.colW[c] = Math.round(Math.max(40, Math.min(480, w + 16)));
     }
@@ -1597,7 +1624,7 @@ class App {
       { sep: 1 }, { text: 'A → Z sırala', icon: 'sortA', onClick: () => this.quickSort(true) }, { text: 'Z → A sırala', icon: 'sortD', onClick: () => this.quickSort(false) }, ...this.extraMenu()]);
     if (hit && hit.t === 'row') return U.menu(at, [
       { text: 'Üste satır ekle', icon: 'rowAdd', onClick: () => this.insertRows() }, { text: 'Alta satır ekle', icon: 'rowAdd', onClick: () => this.insertRows(true) }, { text: 'Satırı sil', icon: 'rowDel', danger: 1, onClick: () => this.deleteRows() },
-      { sep: 1 }, { text: 'Satırı gizle', icon: 'eyeOff', onClick: () => this.hide('r') }, { text: 'Gizlileri göster', icon: 'eye', onClick: () => this.hide('r', true) }, ...this.extraMenu()]);
+      { sep: 1 }, { text: 'Yüksekliği sığdır', icon: 'fit', onClick: () => { const s = this.selBounds(); this.autoFitRows(range(s.r1, s.r2)); this.markGeo && this.markGeo(); } }, { text: 'Satırı gizle', icon: 'eyeOff', onClick: () => this.hide('r') }, { text: 'Gizlileri göster', icon: 'eye', onClick: () => this.hide('r', true) }, ...this.extraMenu()]);
     U.menu(at, [
       { text: 'Kes', icon: 'cut', kbd: 'Ctrl+X', onClick: () => this.copy(true) }, { text: 'Kopyala', icon: 'copy', kbd: 'Ctrl+C', onClick: () => this.copy(false) },
       { text: 'Yapıştır', icon: 'paste', kbd: 'Ctrl+V', onClick: () => this.paste() }, { text: 'Yalnızca değerleri yapıştır', icon: 'paste', onClick: () => this.paste('values') },
@@ -2084,15 +2111,17 @@ class App {
     const item = (ic, t, sub, fn) => h('button', { class: 'ditem', onclick: () => { d.close(); fn(); } }, h('span', { class: 'dic', html: icon(ic) }), h('span', null, h('b', { text: t }), sub ? h('small', { text: sub }) : null));
     body.append(
       item('file', 'Yeni', 'Boş çalışma kitabı', () => this.newDoc()),
-      item('folder', 'Aç', 'Excel (xlsx, xls, xltx, xlt), ODS, CSV, JSON, Numbers', () => this.openFile()),
+      item('folder', 'Aç', 'Excel (xlsx, xls, xltx, xlt), PDF, ODS, CSV, JSON, Numbers', () => this.openFile()),
       item('save', 'Kaydet', (wb.format || 'xlsx').toUpperCase() + ' olarak', () => this.save()),
       h('div', { class: 'dhead', text: 'Farklı kaydet' }),
-      h('div', { class: 'fmtgrid' }, ...['xlsx', 'xls', 'xltx', 'xlt', 'ods', 'csv', 'json'].filter(f => IO.FORMATS[f]).map(f => h('button', { class: 'fmt', onclick: () => { d.close(); this.saveAs(f); } }, h('b', { text: '.' + f }), h('small', { text: IO.FORMATS[f].name.replace(/\s*\(.*\)/, '') })))),
+      h('div', { class: 'fmtgrid' }, ...['xlsx', 'xls', 'xltx', 'xlt', 'ods', 'csv', 'json', 'pdf'].filter(f => IO.FORMATS[f]).map(f => h('button', { class: 'fmt', onclick: () => { d.close(); this.saveAs(f); } }, h('b', { text: '.' + f }), h('small', { text: IO.FORMATS[f].name.replace(/\s*\(.*\)/, '') })))),
       h('div', { class: 'dhead', text: 'İçe aktar / Dışa aktar' }),
       h('div', { class: 'fmtgrid xp-io' },
-        h('button', { class: 'fmt', 'data-imp': '1', onclick: () => { d.close(); this.importFile(); } }, h('b', { text: 'İçe aktar' }), h('small', { text: '.xlsx · .json · .csv' })),
-        ...[['xlsx', 'Excel (.xlsx)'], ['json', 'JSON'], ['csv', 'CSV']].map(([f, t]) => h('button', { class: 'fmt', 'data-exp': f, onclick: () => { d.close(); this.exportAs(f); } }, h('b', { text: t }), h('small', { text: 'Dışa aktar (indir)' })))),
-      item('print', 'Yazdır / PDF', 'PDF olarak kaydetmek için yazdırma ekranında “PDF” seçin', () => IO.print(wb)),
+        h('button', { class: 'fmt', 'data-imp': '1', onclick: () => { d.close(); this.importFile(); } }, h('b', { text: 'İçe aktar' }), h('small', { text: '.xlsx · .pdf · .json · .csv' })),
+        ...[['xlsx', 'Excel (.xlsx)'], ['pdf', 'PDF'], ['json', 'JSON'], ['csv', 'CSV']].map(([f, t]) => h('button', { class: 'fmt', 'data-exp': f, onclick: () => { d.close(); this.exportAs(f); } }, h('b', { text: t }), h('small', { text: 'Dışa aktar (indir)' })))),
+      item('file', 'PDF olarak indir', 'Bu sayfa; geniş tablo yatay sayfaya sığar, başlık her sayfada yinelenir. Excello\'da geri açılınca tablo birebir gelir', () => this.exportAs('pdf')),
+      ...(wb.sheets.length > 1 ? [item('file', 'PDF olarak indir: bütün sayfalar (' + wb.sheets.length + ')', 'Her sayfa yeni PDF sayfasından başlar', () => this.exportAs('pdf', { sheets: 'all' }))] : []),
+      item('print', 'Yazdır', 'Yazıcıya gönder', () => IO.print(wb)),
       item('table', 'Örnek tabloyu aç', 'Satış/stok örneği: TR ve EN formüller, hazır fonksiyonlar (def) — ayrı belge olarak açılır', () => this.openSample()),
       item('chart', 'Grafikli örnek tablo', 'Grafik, renk kuralı ve açılır liste örneği', () => this.sample()),
       item('layers', 'Şablonlar', 'Hazır ve kaydedilmiş şablonlar (Modern görünüm)', async () => { await this.saveLocal(true); LS.set('ui', 'modern'); location.href = 'index.html?templates=1'; }),
@@ -2140,7 +2169,7 @@ class App {
     }
     return this.saveAs(fmt);
   }
-  async saveAs(fmt) {
+  async saveAs(fmt, opts) {
     if (this.grid.editing) this.grid.commitEdit();
     const F = IO.FORMATS[fmt]; const name = (this.wb.name || 'Excello') + '.' + F.ext;
     let handle = null;
@@ -2149,13 +2178,14 @@ class App {
       catch (e) { if (e.name === 'AbortError') return; handle = null; }
     }
     const busy = this.busy('Hazırlanıyor…'); let res;
-    try { res = await IO.save(this.wb, fmt); } catch (e) { busy(); console.error(e); U.alert('Kaydedilemedi: ' + (e.message || e), 'Hata'); return; }
+    try { res = await IO.save(this.wb, fmt, opts); } catch (e) { busy(); console.error(e); U.alert('Kaydedilemedi: ' + (e.message || e), 'Hata'); return; }
     busy();
-    if (handle) {
+    if (handle && fmt === 'pdf') { try { const w = await handle.createWritable(); await w.write(res.blob); await w.close(); U.toast('✓ Kaydedildi: ' + handle.name); return; } catch (e) { console.warn(e); } }
+    if (handle && fmt !== 'pdf') {
       try { const w = await handle.createWritable(); await w.write(res.blob); await w.close(); this.fileHandle = handle; this.handleFmt = fmt; this.wb.format = fmt; this.wb.name = handle.name.replace(/\.[^.]+$/, ''); $('#docName').value = this.wb.name; this.wb.dirty = false; this.saveLocal(true); U.toast('✓ Kaydedildi: ' + handle.name); return; }
       catch (e) { console.warn(e); }
     }
-    if (fmt !== 'csv') { this.wb.format = fmt; this.saveLocal(true); }
+    if (fmt !== 'csv' && fmt !== 'pdf') { this.wb.format = fmt; this.saveLocal(true); }
     this.deliver(res.blob, res.name, res.mime);
   }
   deliver(blob, name, mime) {
@@ -2241,14 +2271,14 @@ class App {
     U.toast('✓ Örnek tablo açıldı (önceki çalışmanız “Son çalışmalar”da)');
   }
   importFile() {
-    const inp = h('input', { type: 'file', accept: '.xlsx,.xlsm,.json,.csv,.tsv,.txt', style: { display: 'none' } });
+    const inp = h('input', { type: 'file', accept: '.xlsx,.xlsm,.json,.csv,.tsv,.txt,.pdf', style: { display: 'none' } });
     inp.onchange = () => { const f = inp.files[0]; if (f) this.openFileObj(f); inp.remove(); };
     document.body.append(inp); inp.click();
   }
-  async exportAs(fmt) {
+  async exportAs(fmt, opts) {
     if (this.grid.editing) this.grid.commitEdit();
     const busy = this.busy('Hazırlanıyor…'); let res;
-    try { res = await IO.save(this.wb, fmt); } catch (e) { busy(); console.error(e); U.alert('Dışa aktarılamadı: ' + (e.message || e), 'Hata'); return; }
+    try { res = await IO.save(this.wb, fmt, opts); } catch (e) { busy(); console.error(e); U.alert('Dışa aktarılamadı: ' + (e.message || e), 'Hata'); return; }
     busy(); this.deliver(res.blob, res.name, res.mime);
   }
   welcome() {
