@@ -280,7 +280,9 @@ class Modern {
   rowsOf(T) {
     // arama + filtre + sıralama sonrası görünen satırlar
     const wb = this.wb, vs = this.vs[T.si] || { q: '', filters: [], sort: null };
-    let rows = []; for (let r = T.r0; r <= T.r2; r++) rows.push(r);
+    // adlı tabloların kendi süzgeci (make filter to table X) sayfa satırını gizler: listede de görünmez
+    const TH = wb.tblHidden ? wb.tblHidden(T.si) : null;
+    let rows = []; for (let r = T.r0; r <= T.r2; r++) if (!TH || !TH.has(r)) rows.push(r);
     const q = lc(vs.q).trim(), fs = vs.filters || [];
     const pass = r => (!q || T.cols.some(c => lc(wb.display(T.si, r, c.c)).includes(q))) && fs.every(f => this.test(T.si, r, f));
     if (!q && !fs.length) { if (this._pins && wb === this._realWb) delete this._pins[T.si]; }
@@ -508,6 +510,8 @@ class Modern {
       h('div', { class: 'm-th' }, h('span', { class: 'm-colL', text: X.colName(col.c), title: 'Sütun ' + X.colName(col.c) + ': seçmek için dokunun (Ctrl ile seçime ekler)', onclick: e => { e.stopPropagation(); this.selectColumn(ci, e.ctrlKey || e.metaKey || this.multiMode); } }), this.badge(col), h('span', { class: 'm-th-t', text: col.name }), vs.sort && vs.sort.c === col.c ? h('span', { class: 'm-sortm', text: vs.sort.dir > 0 ? '↑' : '↓' }) : null, fon ? this.filterBtn(T, col, vs) : h('span', { class: 'm-th-dd', html: icon('down') })))));
     const tb = h('tbody');
     this._vr = rows; this._vc = T.cols; this._vT = T;
+    // adlı tablonun başlık hücreleri: süzgeci varsa ▾ (her tablonun kendi süzgeci; ui.js tblFilter, klasikle ortak)
+    const TF = new Map(); for (const f of U.filterHeads(wb.sheets[si])) if (f.name) for (let c = f.c1; c <= f.c2; c++) TF.set(f.r + ':' + c, f);
     // çok satırlı tabloda hepsini birden çizme: kaydırdıkça parça parça ekle
     const shown = this.shownFor(si, rows.length); let done = 0;
     const more = h('button', { class: 'm-more', onclick: () => grow(300) });
@@ -538,6 +542,8 @@ class Modern {
             if (validRows && rSpan > 1) td.rowSpan = rSpan;
           }
           this.paintCell(td, si, r, col.c, st);
+          const tf = TF.size ? TF.get(r + ':' + col.c) : null;
+          if (tf) { const on = tf.on(col.c), nm = tf.name, cc = col.c; td.classList.add('m-tfh'); td.append(h('button', { type: 'button', class: 'm-fbtn m-tfbtn' + (on ? ' on' : ''), 'data-tbl': nm, 'data-fc': cc, 'aria-haspopup': 'dialog', 'aria-label': td.textContent + ' süzgeci (' + nm + ' tablosu)' + (on ? ' (uygulanmış)' : ''), title: '«' + nm + '» tablosunun süzgeci' + (on ? ': uygulanmış' : ''), html: icon(on ? 'filter' : 'down'), onpointerdown: e => e.stopPropagation(), ondblclick: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); U.tblFilter(e.currentTarget, this.wb, si, nm, cc, { after: () => this.render() }); } })); }
           tr.append(td);
         }
         frag.append(tr);

@@ -84,12 +84,13 @@ function trimBook(wb, lim) {
     n.colW = Object.assign({}, s.colW || {}); n.merges = (s.merges || []).filter(g => g.r1 < lim).map(g => Object.assign({}, g));
     try { n.cf = JSON.parse(JSON.stringify(s.cf || [])); n.dv = JSON.parse(JSON.stringify(s.dv || [])); } catch (e) { n.cf = []; n.dv = []; }
     n.charts = []; n.images = []; n.lives = [];
+    try { n.tables = JSON.parse(JSON.stringify(s.tables || [])); } catch (e) { n.tables = []; }   // adlı tablolar: ana tablo onları yutmasın, table X … denetlensin
     c.sheets.push(n);
   }
   c.active = wb.active; return c;
 }
 // fromJSON(toJSON()) sayfa dizilerini (cf / dv / charts / merges …) asıl kitapla PAYLAŞIR: kopyada çalışan `rule` asıl kitabın kurallarını değiştiriyordu
-function isolate(c) { for (const s of c.sheets) { for (const k of ['cf', 'dv', 'charts', 'merges', 'lives']) if (Array.isArray(s[k])) { try { s[k] = JSON.parse(JSON.stringify(s[k])); } catch (e) { s[k] = s[k].slice(); } } if (Array.isArray(s.images)) s.images = s.images.map(im => Object.assign({}, im)); s.colW = Object.assign({}, s.colW); s.rowH = Object.assign({}, s.rowH); if (s.filter && typeof s.filter === 'object') s.filter = JSON.parse(JSON.stringify(s.filter)); } return c; }
+function isolate(c) { for (const s of c.sheets) { for (const k of ['cf', 'dv', 'charts', 'merges', 'lives', 'tables']) if (Array.isArray(s[k])) { try { s[k] = JSON.parse(JSON.stringify(s[k])); } catch (e) { s[k] = s[k].slice(); } } if (Array.isArray(s.images)) s.images = s.images.map(im => Object.assign({}, im)); s.colW = Object.assign({}, s.colW); s.rowH = Object.assign({}, s.rowH); if (s.filter && typeof s.filter === 'object') s.filter = JSON.parse(JSON.stringify(s.filter)); } return c; }
 function fullCopy(wb) { if (wb._xfMid) return Object.assign(trimBook(wb, FULL_MAX), { _xfMid: true }); const c = XM().Workbook.fromJSON(wb.toJSON()); c.active = wb.active; c.format = wb.format; c.code = wb.code || ''; return isolate(c); }
 // 5000+ satırlı kitapta niyet denetimi bu kopyada (her sayfanın ilk 5000 satırı) yapılır: hız bütçesi aşılmaz
 function midOf(B, wb) { return B.mid || (B.mid = Object.assign(trimBook(wb, FULL_MAX), { _xfMid: true })); }

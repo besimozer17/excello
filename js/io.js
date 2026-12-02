@@ -285,6 +285,17 @@ async function readExcelJS(buf) {
     if (vw && vw.showGridLines === false) s.grid = false;
     // filtre
     if (ws.autoFilter) { const ref = typeof ws.autoFilter === 'string' ? ws.autoFilter : (ws.autoFilter.from && ws.autoFilter.to ? null : null); const g = ref && refToRange(ref); if (g) s.filter = Object.assign(g, { crit: {} }); }
+    // Excel'in gerçek tabloları (Ekle > Tablo, ListObject) → adlı, sabit boyutlu tablo; süzgeç düğmesi varsa tablonun kendi süzgeci
+    // (Excello üstverisi varsa aşağıda onunkiler geçerli olur)
+    try {
+      for (const T of ws.tables ? Object.values(ws.tables) : []) {
+        const m = (T && (T.table || T.model)) || {}, g = refToRange(String(m.tableRef || '').replace(/\$/g, ''));
+        if (!g || m.headerRow === false || !m.name || g.r2 <= g.r1) continue;
+        const o = { name: String(m.displayName || m.name), r: g.r1, c: g.c1, w: g.c2 - g.c1 + 1, h: Math.max(1, g.r2 - g.r1 - (m.totalsRow ? 1 : 0)) };
+        if (m.autoFilterRef || (m.columns || []).some(c => c && c.filterButton)) { o.filter = { crit: {}, colors: {} }; o.fr = []; }
+        s.tables.push(o);
+      }
+    } catch (e) { }
     // veri doğrulama
     try {
       const dvm = ws.dataValidations && ws.dataValidations.model || {};
@@ -343,7 +354,14 @@ async function readExcelJS(buf) {
   if (meta && meta.sheets) meta.sheets.forEach(ms => {
     const s = wb.sheets.find(x => x.name === ms.name); if (!s) return;
     s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf;
-    if (Array.isArray(ms.tables)) s.tables = ms.tables.filter(t => t && typeof t.name === 'string' && t.r >= 0 && t.c >= 0 && t.w >= 1).map(t => ({ name: t.name, r: t.r, c: t.c, w: t.w }));
+    if (Array.isArray(ms.tables)) s.tables = ms.tables.filter(t => t && typeof t.name === 'string' && t.r >= 0 && t.c >= 0 && t.w >= 1).map(t => {
+      // adlı tablo: konum + sabit boyut (h) + görünüm (style) + kendi süzgeci (filter, gizli satırlar fr); eski kayıtta yalnız name/r/c/w
+      const o = { name: t.name, r: t.r, c: t.c, w: t.w };
+      if (t.h > 0) o.h = +t.h;
+      if (t.style && typeof t.style === 'object') o.style = JSON.parse(JSON.stringify(t.style));
+      if (t.filter && typeof t.filter === 'object') { o.filter = { crit: Object.assign({}, t.filter.crit || {}), colors: Object.assign({}, t.filter.colors || {}) }; o.fr = Array.isArray(t.fr) ? t.fr.filter(r => Number.isInteger(r) && r > t.r) : []; }
+      return o;
+    });
     if (Array.isArray(ms.lives)) s.lives = ms.lives.filter(L => L && typeof L.f === 'string' && typeof L.cmd === 'string' && typeof L.src === 'string' && L.r >= 0 && L.c >= 0);
     // kural sırası ve türleri tutuyorsa komut metni geri konur (Excel'de kural eklenip silindiyse dokunulmaz)
     // kural üstverisi (kaynak komut metni · canlı): Excel kaydederken kuralları alana göre yeniden sıralar → tür + alanla eşlenir,
@@ -540,7 +558,7 @@ function parseInput(text) {
 async function writeExcelJS(wb, fmt) {
   await needExcelJS();
   const ewb = new G.ExcelJS.Workbook(); ewb.creator = 'Excello'; ewb.created = new Date();
-  const meta = { v: 1, sheets: [] };
+  const meta = { v: 1, sheets: [] }, xlNames = new Set();
   let dynArr = false; const valueOnly = [];
   for (const s of wb.sheets) {
     const si = wb.sheets.indexOf(s);
@@ -567,8 +585,10 @@ async function writeExcelJS(wb, fmt) {
     for (const r in s.rowH) ws.getRow(+r + 1).height = s.rowH[r] * 0.75;
     for (const r of s.hiddenR) ws.getRow(r + 1).hidden = true;
     for (const r of s.filterR) ws.getRow(r + 1).hidden = true;
+    for (const r of wb.tblHidden(si)) ws.getRow(r + 1).hidden = true;   // adlı tabloların süzgecinde gizli satırlar
     for (const m of s.merges) { try { ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1); } catch (e) { } }
     if (s.filter) ws.autoFilter = rangeRef({ r1: s.filter.r1, c1: s.filter.c1, r2: s.filter.r1, c2: s.filter.c2 });
+    xlTables(wb, si, s, ws, xlNames);
     // doğrulama
     for (const d of s.dv) {
       const g = d.range; let n = 0; const o = { allowBlank: true, showErrorMessage: true, error: d.msg || 'Geçersiz değer', errorTitle: 'Excello' };
@@ -632,7 +652,7 @@ async function writeExcelJS(wb, fmt) {
     if (s.cf.some(ru => ru.src || ru.live)) ms.cfx = s.cf.map(ru => ru.src || ru.live ? Object.assign({ t: ru.type, g: [ru.range.r1, ru.range.c1, ru.range.r2, ru.range.c2].join(','), src: ru.src || null, live: !!ru.live }, ru.liveOf ? { lo: ru.liveOf } : {}, ru.followLive ? { fl: ru.followLive } : {}) : null);
     // canlı listeler (list … to Sayfa2!A1 live): formül Excel'de de canlıdır; kayıt, Excello'da tablo büyüyünce formülü yeniden kurmak için
     if (s.lives && s.lives.length) ms.lives = s.lives.map(L => { const o = Object.assign({}, L); delete o.off; return o; });
-    if (s.tables && s.tables.length) ms.tables = s.tables.map(t => ({ name: t.name, r: t.r, c: t.c, w: t.w }));   // adlı tablolar (make table X)
+    if (s.tables && s.tables.length) ms.tables = s.tables.map(t => { const o = { name: t.name, r: t.r, c: t.c, w: t.w }; if (t.h > 0) o.h = t.h; if (t.style) o.style = t.style; if (t.filter) { o.filter = t.filter; o.fr = t.fr || []; } return o; });   // adlı tablolar (make table X): boyut, görünüm, kendi süzgeci
     meta.sheets.push(ms);
   }
   if (wb.code && String(wb.code).trim()) meta.code = String(wb.code);
@@ -646,6 +666,35 @@ async function writeExcelJS(wb, fmt) {
   if (fmt === 'xltx' || dynArr) out = await patchZip(out, fmt === 'xltx', dynArr);
   out.valueOnly = valueOnly;
   return out;
+}
+// adlı tablolar Excel'de GERÇEK tablo (ListObject) olarak yazılır: Excel bir sayfada tek autoFilter tutar ama her tablonun kendi süzgeç
+// düğmeleri olur (Excello'daki gibi). Excel'in "onarım" uyarısı vermemesi için yalnız güvenli tablo yazılır: başlıklar dolu, metin, tekrarsız,
+// formülsüz; alanda birleştirme / taşan dizi yok; sayfa süzgeci ve öteki tablolarla çakışma yok; en az bir veri satırı (boşsa alttaki boş
+// satır). Ad Excel kuralına çevrilir (Türkçe harf → ASCII, boşluk → _, hücre adresine benzerse T_ öneki, kitapta tekrarsız). Gerçek ad,
+// boyut, görünüm ve süzgeç ölçütü Excello üstverisinde (_excello) durur; Excel'de süzgeçte gizli satırlar gizli satır olarak görünür.
+function xlTables(wb, si, s, ws, used) {
+  const done = [];
+  for (const t of s.tables || []) {
+    try {
+      const g = M.tblSpan(s, t), last = Math.max(g.r2, t.r + 1), A = { r1: t.r, c1: t.c, r2: last, c2: t.c + t.w - 1 };
+      const cut = b => !(b.r2 < A.r1 || b.r1 > A.r2 || b.c2 < A.c1 || b.c1 > A.c2);
+      if (s.merges.some(cut) || (s.filter && cut({ r1: s.filter.r1, c1: s.filter.c1, r2: Math.max(s.filter.r2, s.filter.r1), c2: s.filter.c2 })) || done.some(cut)) continue;
+      const heads = []; let bad = false;
+      for (let c = A.c1; c <= A.c2; c++) { const cl = s.cells.get(M.key(t.r, c)), v = wb.value(si, t.r, c), x = v == null ? '' : String(v).trim(); if (!x || (cl && cl.f != null) || /[\r\n]/.test(x) || x.length > 255) bad = true; heads.push(x); }
+      if (bad || new Set(heads.map(x => x.toLocaleLowerCase('tr-TR'))).size !== heads.length) continue;
+      for (let r = A.r1; r <= A.r2 && !bad; r++) for (let c = A.c1; c <= A.c2; c++) { const cl = s.cells.get(M.key(r, c)); if (cl && (cl._sp || (cl.f != null && /^\s*\{/.test(cl.f)))) { bad = true; break; } }
+      if (bad) continue;
+      const TR = { ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U', â: 'a', î: 'i', û: 'u' };
+      let nm = String(t.name).replace(/[çÇğĞıİöÖşŞüÜâîû]/g, ch => TR[ch]).replace(/[^A-Za-z0-9_.]/g, '_').slice(0, 200);
+      if (!/^[A-Za-z_]/.test(nm) || /^[A-Za-z]{1,3}\d+$/.test(nm) || /^[RrCc]\d*$/.test(nm) || /^[Rr]\d*[Cc]\d*$/.test(nm)) nm = 'T_' + nm;
+      let n2 = nm, k = 2; while (used.has(n2.toLowerCase())) n2 = nm + '_' + k++;
+      used.add(n2.toLowerCase());
+      const rows = []; for (let r = t.r + 1; r <= last; r++) { const row = []; for (let c = A.c1; c <= A.c2; c++) row.push(ws.getCell(r + 1, c + 1).value); rows.push(row); }
+      ws.addTable({ name: n2, displayName: n2, ref: X.addr(t.r, t.c), headerRow: true, totalsRow: false, style: { theme: null, showRowStripes: false },
+        columns: heads.map(x => ({ name: x, filterButton: !!t.filter })), rows });
+      done.push(A);
+    } catch (e) { }
+  }
 }
 const XL_ERR = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A']);
 // Excel 365'in dinamik dizi işareti (cm="1" + xl/metadata.xml): yoksa dizi formülleri eski {=...} gibi görünür

@@ -19,7 +19,8 @@ class Sheet {
     this.dv = [];          // veri doğrulama
     this.charts = [];      // grafikler
     this.lives = [];       // canlı listeler (js/cmd.js: list … to Sayfa2!A1 live)
-    this.tables = [];      // adlı tablolar (js/cmd.js: make table X): { name, r: başlık satırı, c: ilk sütun, w: sütun sayısı }
+    this.tables = [];      // adlı tablolar (js/cmd.js: make table X): { name, r: başlık satırı, c: ilk sütun, w: sütun sayısı, h?: sabit veri satırı sayısı (3x4),
+                           //   style?: { hdr, body, title, zebra, border }, filter?: { crit: { sütun sırası: [değerler] }, colors: {…} }, fr?: [süzgeçte gizli satırlar] }
     this.images = [];      // hücrelere bağlı görseller
     this.filter = null;    // {r1,c1,r2,c2, crit:{col:[değerler]}}
     this.freezeR = 0; this.freezeC = 0;
@@ -36,7 +37,7 @@ function cloneSheet(s) {
   n.cf = JSON.parse(JSON.stringify(s.cf)); n.dv = JSON.parse(JSON.stringify(s.dv)); n.charts = JSON.parse(JSON.stringify(s.charts));
   n.images = (s.images || []).map(x => ({ ...x }));
   n.lives = JSON.parse(JSON.stringify(s.lives || []));
-  n.tables = (s.tables || []).map(t => ({ ...t }));
+  n.tables = (s.tables || []).map(t => dcopy(t));   // style / filter / fr iç içe: derin kopya (geri al tablonun süzgecini de geri getirir)
   n.filter = s.filter ? JSON.parse(JSON.stringify(s.filter)) : null;
   n.freezeR = s.freezeR; n.freezeC = s.freezeC; n.sectionTemplate = !!s.sectionTemplate; n.grid = s.grid;
   return n;
@@ -70,13 +71,37 @@ class Workbook {
       let R = -1, C = -1;
       for (const [k, c] of s.cells) if (c.f != null || (c.v != null && c.v !== '')) { const r = kr(k), cc = kc(k); if (r > R) R = r; if (cc > C) C = cc; }
       for (const m of s.merges) if (m.r1 <= R + 1 && m.c1 <= C + 1) { R = Math.max(R, m.r2); C = Math.max(C, m.c2); }
+      for (const t of s.tables || []) { const g = tblSpan(s, t); R = Math.max(R, g.r2); C = Math.max(C, g.c2); }   // sabit boyutlu adlı tablonun boş (kenarlıklı) satırları kalır
       for (const [k, c] of s.cells) if (c.f == null && (c.v == null || c.v === '') && (kr(k) > R || kc(k) > C)) { s.cells.delete(k); n++; }
       s.merges = s.merges.filter(m => m.r1 <= R && m.c1 <= C);
     }
     if (n) this.ver++;
     return n;
   }
-  isRowHidden(si, r) { const s = this.sheets[si]; return s.hiddenR.has(r) || s.filterR.has(r); }
+  isRowHidden(si, r) { const s = this.sheets[si]; return s.hiddenR.has(r) || s.filterR.has(r) || (!!s.tables && s.tables.length > 0 && this.tblHidden(si).has(r)); }
+  // süzgeçte gizli mi (sayfa süzgeci YA DA herhangi bir adlı tablonun süzgeci): görünenleri sil / temizle / Excel'e kayıt
+  isFiltered(si, r) { const s = this.sheets[si]; return s.filterR.has(r) || (!!s.tables && s.tables.length > 0 && this.tblHidden(si).has(r)); }
+  // ---- adlı tablo süzgeci (Excel'deki gibi her tablonun kendi ▾ süzgeci; gizlenen sayfa satırıdır) ----
+  // tablonun gizlediği satırlar t.fr dizisinde; birleşim önbelleği dizilerin kimliğiyle geçerli (t.fr her değişimde YENİ dizi olur)
+  tblHidden(si) {
+    const s = this.sheets[si], T = s.tables || [], C = s._tfC;
+    if (C && C.n === T.length && T.every((t, i) => C.refs[i] === t.fr)) return C.set;
+    const set = new Set(); for (const t of T) if (t.fr) for (const r of t.fr) set.add(r);
+    s._tfC = { n: T.length, refs: T.map(t => t.fr), set }; return set;
+  }
+  // tablonun süzgecini bugünkü değerlere göre uygular (Excel "Yeniden uygula"); ölçüt: crit[sütun sırası] = görünen metinler, colors[sütun sırası] = { kind, val }
+  applyTblFilter(si, t) {
+    const f = t.filter, out = [];
+    if (f) {
+      const g = tblSpan(this.sheets[si], t);
+      const crit = Object.keys(f.crit || {}).filter(k => f.crit[k]).map(k => [t.c + +k, new Set(f.crit[k])]);
+      const cols = Object.keys(f.colors || {}).filter(k => f.colors[k]).map(k => [t.c + +k, f.colors[k]]);
+      if (crit.length || cols.length) for (let r = t.r + 1; r <= g.r2; r++) {
+        if (crit.some(([c, set]) => !set.has(this.display(si, r, c))) || cols.some(([c, x]) => this.shownColor(si, r, c, x.kind) !== (x.val || null))) out.push(r);
+      }
+    }
+    t.fr = out; return out;
+  }
   isColHidden(si, c) { return this.sheets[si].hiddenC.has(c); }
 
   cell(si, r, c) { return this.sheets[si].cells.get(key(r, c)); }
@@ -450,6 +475,7 @@ class Workbook {
     if (sh.filter && axis === 'r' && n < 0 && sh.filter.r1 >= at && sh.filter.r1 < at - n) sh.filter = null;
     if (sh.filter && !adjR(sh.filter, a1, a2)) sh.filter = null;
     if (!sh.filter && sh.filterR.size) sh.filterR = new Set();   // süzgeç kalktı: gizlediği satırlar yeniden görünür
+    remapTables(sh, axis, mvIdx);   // adlı tablolar: konum, boyut, süzgeç ölçütü ve gizli satırları kayar (başlığı silinen tablo kalkar)
     if (axis === 'c') this._colHook(si, mvIdx);  // görünüm durumu (modern süzgeç / sıralama)
     else if (this.onRows) { try { this.onRows(si, mvIdx, at, n); } catch (e) { } }   // modern: "yeniden uygula" bekleyen satırlar kayar
     this.end();
@@ -477,7 +503,7 @@ class Workbook {
     const KS = R.length > 32 && area <= 2e6 ? new Set() : null;
     if (KS) for (const g of R) for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) KS.add(key(r, c));
     const inAny = KS ? (r, c) => KS.has(key(r, c)) : (r, c) => R.some(g => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
-    const hidden = r => !!(opt.visibleOnly && sh.filter && sh.filterR.has(r));
+    const hidden = r => !!(opt.visibleOnly && ((sh.filter && sh.filterR.has(r)) || (sh.tables && sh.tables.length && this.tblHidden(si).has(r))));
     const keep = opt.keep && opt.keep.length ? opt.keep : null;
     const kept = s => { if (!keep || !s) return null; const o = {}; for (const k of keep) if (s[k] != null) o[k] = s[k]; return Object.keys(o).length ? o : null; };
     // dikdörtgen alanların birleşimince tamamen kapsanıyor mu (koordinat sıkıştırma; parça sayısı az)
@@ -494,7 +520,7 @@ class Workbook {
     const overlaps = g => R.some(x => !(x.r2 < g.r1 || x.r1 > g.r2 || x.c2 < g.c1 || x.c1 > g.c2));
     // dokunulmayacak (süzgeçte gizli, dolu) hücreler: bunları içeren yapı yerinde kalır
     const skipped = [];
-    if (opt.visibleOnly && sh.filter && sh.filterR.size) for (const [k, c] of sh.cells) { const r = kr(k), cc = kc(k); if (sh.filterR.has(r) && inAny(r, cc) && (c.v != null && c.v !== '' || c.f != null || c.s)) skipped.push([r, cc]); }
+    if (opt.visibleOnly && ((sh.filter && sh.filterR.size) || this.tblHidden(si).size)) for (const [k, c] of sh.cells) { const r = kr(k), cc = kc(k); if (hidden(r) && inAny(r, cc) && (c.v != null && c.v !== '' || c.f != null || c.s)) skipped.push([r, cc]); }
     out.skipped = skipped.length;
     const holdsSkipped = g => skipped.some(([r, c]) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
     // kenardan kırp: alan kuralın bütün genişliğini (yüksekliğini) üstten / alttan (soldan / sağdan) kaplıyorsa
@@ -734,5 +760,65 @@ function mix(a, b, t, mid) {
   const x = hex(a), y = hex(b); return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('');
 }
 
-G.XM = { Workbook, Sheet, cloneSheet, key, kr, kc, mix, hex };
+// ---- adlı tablo (js/cmd.js make table X) ----
+const filledCell = c => !!c && (c.f != null || (c.v != null && c.v !== ''));
+// tablonun alanı: ad hücresi (başlığın üstü) .. son veri satırı. Sabit boyutlu tabloda (t.h: make table X 3x4) başlık + h satır, boş satırlar da
+// tablonun içindedir; boyutsuz (eski) tabloda veri, başlığın altından ilk tamamen boş satıra kadar sürer.
+function tblSpan(sh, t) {
+  if (t.h > 0) return { r1: Math.max(0, t.r - 1), r2: t.r + t.h, c1: t.c, c2: t.c + t.w - 1 };
+  const has = r => { for (let c = t.c; c < t.c + t.w; c++) if (filledCell(sh.cells.get(key(r, c)))) return true; return false; };
+  let r = t.r + 1; while (r < t.r + 1048576 && has(r)) r++;
+  return { r1: Math.max(0, t.r - 1), r2: r - 1, c1: t.c, c2: t.c + t.w - 1 };
+}
+// satır / sütun eklenince, silinince ya da satırlar taşınınca (sırala) adlı tabloları kaydırır. fn: eski satır/sütun no → yeni no (silindiyse null).
+// Başlık satırı ya da bütün sütunları silinen tablo kalkar; araya eklenen satır / sütun sabit tabloyu büyütür (Excel gibi).
+function remapTables(sh, axis, fn) {
+  if (!sh.tables || !sh.tables.length) return;
+  sh.tables = sh.tables.filter(t => {
+    if (axis === 'r') {
+      const r = fn(t.r); if (r == null) return false;
+      if (t.h > 0) { let mx = -1; for (let k = t.r + 1; k <= t.r + t.h; k++) { const q = fn(k); if (q != null && q > mx) mx = q; } t.h = mx > r ? mx - r : 1; }
+      t.r = r;
+      if (t.fr && t.fr.length) t.fr = t.fr.map(fn).filter(q => q != null);
+      return true;
+    }
+    const cols = []; for (let k = 0; k < t.w; k++) { const q = fn(t.c + k); if (q != null) cols.push([k, q]); }
+    if (!cols.length) return false;
+    const c0 = Math.min(...cols.map(x => x[1])), c1 = Math.max(...cols.map(x => x[1]));
+    if (t.filter) for (const fld of ['crit', 'colors']) if (t.filter[fld]) { const o = {}; for (const k in t.filter[fld]) { const q = cols.find(x => x[0] === +k); if (q) o[q[1] - c0] = t.filter[fld][k]; } t.filter[fld] = o; }
+    t.c = c0; t.w = c1 - c0 + 1; return true;
+  });
+}
+
+// tablonun görünümünü uygular (stil tabloda saklanır: t.style = { hdr, body, title, zebra (true | renk), border }); sabit boyutlu tabloda
+// (t.h) bütün hücrelere ince kenarlık varsayılan (border: false ile kalkar) — tablonun boyutu görünsün. prev: değişiklikten önceki
+// tblPaintFlags(t) (kapatılan zemin / kenarlık temizlensin; kullanıcının kendi boyadığı hücrelere stil yoksa dokunulmaz).
+function tblPaintFlags(t) {
+  const st = t.style || {};
+  return { border: st.border === true || (t.h > 0 && st.border !== false), body: !!(st.body || st.zebra), title: !!st.title, h: t.h || 0 };
+}
+const TBL_BD = { s: 'thin', c: '#9aa5b1' };
+function tblPaint(wb, si, t, prev) {
+  const sh = wb.sheets[si], st = t.style || {}, F = tblPaintFlags(t), P = prev || {};
+  const g = tblSpan(sh, t), last = t.h > 0 ? t.r + t.h : Math.max(g.r2, P.h > 0 ? t.r + P.h : 0);
+  const bd = { t: TBL_BD, b: TBL_BD, l: TBL_BD, r: TBL_BD };
+  const dark = c => { if (!c) return false; const [r, gg, b] = hex(c); return 0.299 * r + 0.587 * gg + 0.114 * b < 140; };
+  const hdrBg = st.hdr || '#dbe9f7', zb = typeof st.zebra === 'string' ? st.zebra : mix(st.hdr || '#dbe9f7', '#ffffff', 0.35);
+  const bdP = F.border ? bd : P.border ? null : undefined;
+  const set = (r, c, patch) => { for (const q of Object.keys(patch)) if (patch[q] === undefined) delete patch[q]; if (Object.keys(patch).length) wb.setStyle(si, r, c, patch); };
+  if (t.r > 0) {
+    const v = wb.value(si, t.r - 1, t.c);
+    if (v != null && String(v).trim().toLocaleLowerCase('tr-TR') === String(t.name).trim().toLocaleLowerCase('tr-TR')) {
+      if (F.title) set(t.r - 1, t.c, { b: true, bg: st.title, fc: dark(st.title) ? '#ffffff' : null }); else if (P.title) set(t.r - 1, t.c, { bg: null, fc: null });
+    }
+  }
+  for (let c = t.c; c < t.c + t.w; c++) set(t.r, c, { b: true, bg: hdrBg, fc: dark(hdrBg) ? '#ffffff' : null, bd: bdP });
+  for (let r = t.r + 1; r <= last; r++) {
+    const i = r - t.r - 1, inT = t.h > 0 ? r <= t.r + t.h : r <= g.r2;
+    const bg = !inT ? (P.body ? null : undefined) : F.body ? (st.zebra && i % 2 === 0 ? zb : (st.body || null)) : P.body ? null : undefined;
+    for (let c = t.c; c < t.c + t.w; c++) set(r, c, { bg, fc: bg !== undefined ? (dark(bg) ? '#ffffff' : null) : undefined, bd: inT ? bdP : (P.border ? null : undefined) });
+  }
+}
+
+G.XM = { Workbook, Sheet, cloneSheet, key, kr, kc, mix, hex, tblSpan, remapTables, tblPaint, tblPaintFlags };
 })(typeof window !== 'undefined' ? window : globalThis);

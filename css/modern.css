@@ -420,6 +420,10 @@ html.dark .m-tools .m-filterbtn.on { color: #04210f; }
 .m-fbtn:hover { border-color: var(--line-2); color: var(--text); background: var(--surface-2); }
 .m-fbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .m-fbtn .i { width: 15px; height: 15px; }
+/* adlı tablonun başlık hücresindeki ▾ (make filter to table X) */
+td.m-tfh { position: relative; padding-right: 34px !important; }
+.m-tfbtn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; margin: 0; border-radius: 6px; }
+.m-tfbtn .i { width: 13px; height: 13px; }
 .m-fbtn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 html.dark .m-fbtn.on { color: #04210f; }
 .m-t.m-fmode thead th { padding-right: 12px; }

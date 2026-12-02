@@ -660,11 +660,7 @@ function sumKind(f, c, r) {
 // Sütunlarının üstünü toplayan formül (SUM(D2:D15) vb.) içeren satırlar özet satırıdır, veri sayılmaz.
 // adlı tablo (make table X): adımın kaynağı `from table X` iken table(wb, si) o tablonun alanını verir
 let TBL_OV = null;
-function tblSpan(sh, t) {   // adlı tablonun satır aralığı: ad hücresi (başlığın üstü) .. son dolu bitişik satır
-  const has = r => { for (let c = t.c; c < t.c + t.w; c++) if (filled(sh.cells.get(key(r, c)))) return true; return false; };
-  let r = t.r + 1; while (r < t.r + 1048576 && has(r)) r++;
-  return { r1: Math.max(0, t.r - 1), r2: r - 1, c1: t.c, c2: t.c + t.w - 1 };
-}
+const tblSpan = (sh, t) => XM.tblSpan(sh, t);   // adlı tablonun alanı (model.js): ad hücresi .. son veri satırı (sabit tabloda başlık + h)
 function table(wb, si, nt) {
   const sh = wb.sheets[si];
   const T = { si, hr: -1, c0: 0, c1: -1, cols: [], start: 0, last: -1, dataLast: -1, rows: [], rowSet: new Set(), summary: new Map(), byKey: new Map(), types: new Map() };
@@ -686,8 +682,12 @@ function table(wb, si, nt) {
       if (header && !T.byKey.has(norm(header))) T.byKey.set(norm(header), c);
     }
     let r = T.start; const has = rr => { for (let c = T.c0; c <= T.c1; c++) if (isF0(key(rr, c))) return true; return false; };
-    while (has(r)) { T.rows.push(r); T.rowSet.add(r); r++; }
-    T.last = r - 1; T.dataLast = T.rows.length ? T.rows[T.rows.length - 1] : T.hr;
+    if (nt.h > 0) {   // sabit boyutlu tablo (make table X 3x4): satırlar = tablonun içindeki DOLU satırlar (boş satırlar listeye / toplama girmez)
+      T.fixed = true; T.end = nt.r + nt.h;
+      for (; r <= T.end; r++) if (has(r)) { T.rows.push(r); T.rowSet.add(r); }
+      T.last = T.rows.length ? T.rows[T.rows.length - 1] : T.hr;
+    } else { while (has(r)) { T.rows.push(r); T.rowSet.add(r); r++; } T.last = r - 1; }
+    T.dataLast = T.rows.length ? T.rows[T.rows.length - 1] : T.hr;
     return T;
   }
   let r0 = Infinity;
@@ -2046,7 +2046,7 @@ function isCommandCore(text, ctx) {
     if (TB) {
       if (TB.errs.length) return false;
       const R = TB.R, anyT = !!wb && wb.sheets.some(s => s.tables && s.tables.length);
-      if (R.op === 'make') return !!R.name;
+      if (R.op === 'make') return true;   // ad yazılmazsa Tablo1, Tablo2…
       if (R.op === 'list') return anyT && /\s/.test(t);   // tek sözcük (Tablolar) hücreye yazılmış başlık olabilir: list tables / show tables
       if (R.last) return !!wb && ((wb.sheets[wb.active].tables || []).length > 0 || (!!T && T.hr >= 0));
       return !!wb && !!findTbl(wb, R.name, wb.active);
@@ -2303,6 +2303,7 @@ function deleteRows(wb, si, rows) {
     sh.images = (sh.images || []).filter(im => !isDel(im.row)).map(im => Object.assign({}, im, { row: nr(im.row) }));
     // süzgecin başlık satırı silindiyse süzgeç kalkar, gizlediği satırlar görünür (alttaki veri satırı ▾'li başlık olmasın)
     if (sh.filter && (hdrDel || !adj(sh.filter))) { sh.filter = null; sh.filterR = new Set(); }
+    XM.remapTables(sh, 'r', p => isDel(p) ? null : nr(p));   // adlı tablolar: konum / boyut / süzgeçte gizli satırlar
     wb.ver++;
   } finally { wb.end(); }
 }
@@ -2868,6 +2869,7 @@ function permuteRows(wb, si, map) {
     sh.cf.forEach(x => adj(x.range)); sh.dv.forEach(x => adj(x.range)); sh.charts.forEach(x => { if (x.range) adj(x.range); });
     sh.images = (sh.images || []).map(im => Object.assign({}, im, { row: mr(im.row) }));
     if (sh.filter) adj(sh.filter);
+    XM.remapTables(sh, 'r', mr);
     wb.ver++;
   } finally { wb.end(); }
 }
@@ -3914,13 +3916,42 @@ const RTYPE_TR = { gt: '>', lt: '<', ge: '>=', le: '<=', eq: '==', ne: '!=', bet
 // X = tablonun adı. Tablo: ad hücresi (kalın) + altında başlık satırı + veri satırları; sheet.tables'ta { name, r: başlık satırı, c, w } tutulur.
 // Tablo içi adres: A1 = tablonun 1. sütunu, 1. veri satırı (sayfanın A1'i değil). column1 / col2 / sütun3 / kolon1 = o sütunun başlığı.
 const TBL_NAME = '("[^"]+"|\'[^\']+\'|[\\p{L}_][\\p{L}\\p{N}_.\\-]*)';
-const TBL_WORD = '(?:table|tablo|tabloyu|tablosu|tablosuna)';
+const TBL_WORD = '(?:table|tablo|tabloyu|tablosu|tablosuna|tablosunun|tablonun)';
+const TBL_FW = '(?:filter|filtre|filtreyi|filtresi|filtresini|s[üu]zge[çc]|s[üu]zgeci|s[üu]zgecini|s[üu]zgeci|autofilter)';
+const TBL_C = '(#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{3}|[\\p{L}]+)(?![\\p{L}\\p{N}_#=:])';
 const unq = s => /^["']/.test(s) ? s.slice(1, -1) : s;
+// renk adı (Türkçe / İngilizce, COLORS) ya da #hex → '#rrggbb'; none / yok → null; tanınmazsa undefined
+function tblColor(w) {
+  if (/^#[0-9a-f]{3}$/i.test(w)) return ('#' + w[1] + w[1] + w[2] + w[2] + w[3] + w[3]).toLowerCase();
+  if (/^#[0-9a-f]{6}$/i.test(w)) return w.toLowerCase();
+  const f = fold(w); return Object.prototype.hasOwnProperty.call(COLORS, f) ? COLORS[f] : undefined;
+}
+// tablo süzgeci: make filter to tablo X · add filter to table X · filter table X · table X filter · süzgeç koy tablo X (koy) ·
+// del filter table X · remove filter from table X · filtreyi kaldır tablo X · table X no filter (kaldır) · clear filter table X (▾ kalır, hepsi görünür)
+function parseTblFilter(s) {
+  const NM = TBL_NAME, TW = TBL_WORD, FW = TBL_FW, A = '(?:(?:the|a|an)\\s+)?', P = '(?:(?:to|on|for|in|into|onto|from|of)\\s+)?';
+  const out = (mode, word, name) => ({ R: { kind: 'table', op: 'filter', mode, word, name: unq(name) }, errs: [] });
+  const re = x => new RegExp(x, 'iu'); let m;
+  if ((m = re('^(del|delete|remove|drop|sil|kald[ıi]r|turn\\s+off|switch\\s+off)\\s+' + A + FW + '\\s+' + P + A + '(?:' + TW + '\\s+)?' + NM + '$').exec(s))) return out('off', m[1], m[2]);
+  if ((m = re('^' + FW + '\\s+(?:off|kald[ıi]r|sil|kapat)\\s+' + P + A + '(?:' + TW + '\\s+)?' + NM + '$').exec(s))) return out('off', 'filter off', m[1]);
+  if ((m = re('^' + TW + '\\s+' + NM + '\\s+(?:' + TW + '\\s+)?(?:(?:no|without)\\s+' + FW + '|' + FW + '\\s+(?:off|kald[ıi]r|sil|kapat|yok))$').exec(s))) return out('off', 'filter off', m[1]);
+  if ((m = re('^' + NM + '\\s+' + TW + '\\s+' + FW + '\\s+(?:kald[ıi]r|sil|kapat)$').exec(s))) return out('off', 'filter off', m[1]);
+  if ((m = re('^(clear|reset|temizle|s[ıi]f[ıi]rla)\\s+' + A + FW + '\\s+' + P + A + '(?:' + TW + '\\s+)?' + NM + '$').exec(s))) return out('clear', m[1], m[2]);
+  if ((m = re('^' + FW + '\\s+(?:clear|reset|temizle|s[ıi]f[ıi]rla)\\s+' + P + A + '(?:' + TW + '\\s+)?' + NM + '$').exec(s))) return out('clear', 'filter clear', m[1]);
+  if ((m = re('^' + TW + '\\s+' + NM + '\\s+(?:' + FW + '\\s+(?:clear|reset|temizle|s[ıi]f[ıi]rla)|show\\s+all|hepsini\\s+g[öo]ster)$').exec(s))) return out('clear', 'filter clear', m[1]);
+  if ((m = re('^(make|add|put|set|apply|create|insert|turn\\s+on|switch\\s+on|koy|ekle|yap|a[çc])\\s+' + A + FW + '\\s+' + P + A + '(?:' + TW + '\\s+)?' + NM + '$').exec(s))) return out('on', m[1], m[2]);
+  if ((m = re('^' + FW + '\\s+(?:(?:koy|ekle|yap|a[çc]|on)\\s+)?' + P + A + TW + '\\s+' + NM + '$').exec(s))) return out('on', 'filter', m[1]);
+  if ((m = re('^' + FW + '\\s+(?:koy|ekle|yap|a[çc])\\s+' + NM + '$').exec(s))) return out('on', 'filter', m[1]);
+  if ((m = re('^' + TW + '\\s+' + NM + '\\s+(?:' + FW + '|with\\s+' + FW + ')(?:\\s+(?:on|koy|ekle|a[çc]))?$').exec(s))) return out('on', 'filter', m[1]);
+  if ((m = re('^' + NM + '\\s+' + TW + '\\s+' + FW + '(?:\\s+(?:koy|ekle|a[çc]))?$').exec(s))) return out('on', 'filter', m[1]);
+  return null;
+}
 function parseTable(src) {
   const t = cleanText(src), s = t.trim();
-  // tek başına başlık ataması: column1=AD · col2=Soyad, col3=Yaş → son kurulan / düzenlenen adlı tablo (yoksa ana tablo)
-  if (/^(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*\d+\s*[=:]/iu.test(s)) return tblBody({ kind: 'table', op: 'edit', word: s.split(/[\s\d=:]/)[0], name: null, last: true }, s);
-  if (!/(^|[\s,])(table|tablo|tabloyu|tablosu|tablosuna|tables|tablolar)(?![\p{L}\p{N}_])/iu.test(s)) return null;
+  // tek başına başlık / satır ataması: column1=AD · col2=Soyad, col3=Yaş · row1=Kalem → son kurulan / düzenlenen adlı tablo (yoksa ana tablo)
+  if (/^(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k|row|sat[ıi]r)\s*\d+\s*[=:]/iu.test(s)) return tblBody({ kind: 'table', op: 'edit', word: s.split(/[\s\d=:]/)[0], name: null, last: true }, s);
+  const TF = parseTblFilter(s); if (TF) return TF;
+  if (!/(^|[\s,])(table|tablo|tabloyu|tablosu|tablosuna|tablosunun|tablonun|tables|tablolar)(?![\p{L}\p{N}_])/iu.test(s)) return null;
   let m;
   if ((m = /^(tables|tablolar|(?:list|show|göster|goster)\s+(?:tables|tablolar))$/iu.exec(s))) return { R: { kind: 'table', op: 'list', word: m[1] }, errs: [] };
   if ((m = new RegExp('^(del|delete|remove|drop|sil|kald[ıi]r)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '$', 'iu').exec(s))) return { R: { kind: 'table', op: 'del', word: m[1], name: unq(m[2]) }, errs: [] };
@@ -3929,37 +3960,85 @@ function parseTable(src) {
   if ((m = new RegExp('^(add|ekle|set)\\s+(.+?)\\s+(?:to|into|in)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '$', 'iu').exec(s)) && /=/.test(m[2].replace(/"[^"]*"|'[^']*'/g, ''))) {
     return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[3]) }, 'add ' + m[2]);
   }
+  // boyut / renk: resize table X 4x5 · size table X 3x6 · color table X red · renk tablo X mavi
+  if ((m = new RegExp('^(resize|size|boyutland[ıi]r|boyut)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s))) return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[2]) }, 'size ' + m[3]);
+  if ((m = new RegExp('^(colou?r|renk|boya|paint)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s))) return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[2]) }, (new RegExp('^' + TBL_C + '\\s*$', 'iu').test(m[3].trim()) ? 'color ' : '') + m[3]);
   let rest = null, word = null;
   if ((m = new RegExp('^(make|create|build|olu[sş]tur|yap|kur)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:new\\s+|yeni\\s+)?' + TBL_WORD + '(?![\\p{L}\\p{N}_])\\s*(.*)$', 'iu').exec(s))) { word = m[1]; rest = m[2]; }
   else if ((m = new RegExp('^' + TBL_WORD + '\\s+(?:yap|olu[sş]tur|kur)(?![\\p{L}\\p{N}_])\\s*(.*)$', 'iu').exec(s))) { word = 'tablo yap'; rest = m[1]; }
-  else if ((m = new RegExp('^(?:(?:in|inside|into|to)\\s+)?' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s)) && /^(add|ekle|set|columns?|cols?|col[a-zçğıöşü]*\s*\d|kolon|s[uü]tun|header|ba[sş]l[ıi]k|[A-Za-z]{1,3}\d+\s*=|[A-Za-z]\s*=)/iu.test(m[2])) {
+  else if ((m = new RegExp('^(?:(?:in|inside|into|to)\\s+)?' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s)) && TBL_EDIT_RE.test(m[2])) {
     return tblBody({ kind: 'table', op: 'edit', word: 'table', name: unq(m[1]) }, m[2]);
   }
   if (rest == null) return null;
   const R = { kind: 'table', op: 'make', word, name: null };
-  // ad: make table X · make table name X · make table "Satış 2026"
-  const KWS = /^(add|ekle|at|konum|columns?|cols?|with|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]klar)(?![\p{L}\p{N}_])/iu;
+  // ad: make table X · make table name X · make table "Satış 2026" (yazılmazsa Tablo1, Tablo2…)
   rest = rest.trim();
   m = new RegExp('^(?:(?:name|named|ad[ıi]?|isim|called)\\s+)?' + TBL_NAME + '(?=\\s|,|$)', 'iu').exec(rest);
-  if (m && !KWS.test(rest) && !/^[^\s=]+\s*=/.test(rest)) { R.name = unq(m[1]); rest = rest.slice(m[0].length); }
+  if (m && !TBL_KWS.test(rest) && !/^[^\s=]+\s*=/.test(rest) && !/^(?:name|ad[ıi]?|isim)\s+(?:colou?r|renk|rengi)\s/iu.test(rest)) { R.name = unq(m[1]); rest = rest.slice(m[0].length); }
   return tblBody(R, rest);
 }
-// tablonun gövdesi: name X · at E1 · columns Ad, Soyad · column1=AD · add A1=Kerem, A2=Öztürk · add Ali, 25 (yeni satır)
+// make table'dan sonra ad sanılmayacak sözcükler
+const TBL_KWS = /^(add|ekle|at|to|konum|yer|columns?|cols?|with|without|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]k(?:lar)?|size|boyut|boyutu|colou?r|renk|rengi|renkli|body|g[öo]vde|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl[ıi]k|kenarl[ıi]|kenarl[ıi]ks[ıi]z|filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zge[çc]li|s[üu]zge[çc]siz|autofilter|no|row\s*\d|sat[ıi]r\s*\d)(?![\p{L}\p{N}_])/iu;
+// table X … : ardından düzenleme gelirse
+const TBL_EDIT_RE = /^(add|ekle|set|columns?|cols?|col[a-zçğıöşü]*\s*\d|kolon|s[uü]tun|header|ba[sş]l[ıi]k|[A-Za-z]{1,3}\d+\s*=|[A-Za-z]\s*=|row\s*\d+\s*[=:]|sat[ıi]r\s*\d+\s*[=:]|size|boyut|resize|\d+\s*[x×*]\s*\d+|\d+\s*(?:s[üu]tun|columns?|cols?|sat[ıi]r|rows?)(?![\p{L}])|colou?r|renk|rengi|body|g[öo]vde|rows\s|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl|no\s|without\s)/iu;
+// tablonun gövdesi: name X · at E1 / to K · 3x4 · color blue · zebra · border · filter · columns Ad, Soyad · column1=AD · row1=Kalem;5 ·
+// add A1=Kerem, A2=Öztürk · add Ali, 25 (yeni satır)
 function tblBody(R, body) {
   const errs = []; R.cols = []; R.sets = []; R.rows = []; R.at = null;
   let s = body, mode = R.op === 'make' ? 'cols' : 'add', cur = null, i = 0;
+  const STOP = '\\s+(?:add|ekle|columns?|cols?)\\s|\\s+(?:to|at)\\s+\\$?[A-Za-z]{1,3}\\$?\\d*(?![\\p{L}\\p{N}_])|\\s+(?:size|boyut|boyutu|resize)\\s|\\s+\\d+\\s*[x×*]\\s*\\d+(?![\\p{L}\\p{N}_])|\\s+\\d+\\s*(?:s[üu]tun|columns?|cols?|sat[ıi]r|rows?)(?![\\p{L}])' +
+    '|\\s+(?:colou?r|renk|rengi|renkli|headers?|ba[sş]l[ıi]k|body|g[öo]vde|title|zebra|banded|stripes?|striped|[şs]eritli|bantl[ıi]|borders?|bordered|kenarl[ıi]k|kenarl[ıi]|kenarl[ıi]ks[ıi]z|filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zge[çc]li|s[üu]zge[çc]siz|autofilter|no|without)(?![\\p{L}\\p{N}_])' +
+    '|\\s+(?:row|sat[ıi]r)\\s*\\d+\\s*[=:]';
   // değer: virgüle, sonraki anahtar sözcüğe ya da sonraki atamaya (… A2=öztürk colom1=AD) kadar
-  const VAL = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,]*?)(?=\s*,|\s+(?:add|ekle|columns?|cols?|at)\s|\s+(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*(?:\d+|[A-Za-z])\s*[=:]|\s+[A-Za-z]{1,3}[1-9]\d{0,6}\s*[=:]|\s*$)/iu;
+  const VAL = new RegExp('^("(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'|[^,]*?)(?=\\s*,|' + STOP + '|\\s+(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\\s*(?:\\d+|[A-Za-z])\\s*[=:]|\\s+[A-Za-z]{1,3}[1-9]\\d{0,6}\\s*[=:]|\\s*$)', 'iu');
   const val = x => {
     x = x.trim(); if (/^["']/.test(x)) return { v: x.slice(1, -1), quoted: true };
     if (/^(?:[^\s!]+!)?\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}$/.test(x)) return { v: x, ref: x };
     const it = valItem(null, x, 0, 0); return it.kind === 'num' ? { v: it.num } : it.kind === 'date' ? { v: it.serial, date: true } : { v: x };
   };
+  const txt = x => { x = x.trim(); return /^["']/.test(x) ? x.slice(1, -1) : x; };   // başlık metin kalır (column1=1 → "1")
+  const style = () => R.style || (R.style = {});
+  const color = (w, what) => { const c = tblColor(w); if (c === undefined) { const sg = closest(w, Object.keys(COLORS)); errs.push({ msg: `\`${w}\` rengi tanınmıyor (${what})` + (sg ? `; \`${sg}\` mı?` : ' (red green blue yellow orange purple pink gray, kırmızı yeşil mavi sarı…, #hex)') }); return false; } return c; };
+  const re = x => new RegExp(x, 'iu');
   while (s.length && i++ < 500) {
     s = s.replace(/^[\s,]+/, ''); if (!s) break;
     let m;
-    if (!R.name && (m = new RegExp('^(?:name|named|ad[ıi]?|isim|called)\\s+' + TBL_NAME, 'iu').exec(s))) { R.name = unq(m[1]); s = s.slice(m[0].length); continue; }
+    if (!R.name && (m = re('^(?:name|named|ad[ıi]?|isim|called)\\s+' + TBL_NAME).exec(s)) && !re('^(?:name|ad[ıi]?|isim)\\s+(?:colou?r|renk|rengi)\\s').test(s)) { R.name = unq(m[1]); s = s.slice(m[0].length); continue; }
+    // boyut: 3x4 · 3×4 · 3*4 · size 3x4 · boyut 3x4 · 3 sütun 4 satır · 4 rows 3 cols · 4 satır (yalnız satır) · 3 sütun (yalnız sütun) = sütun × VERİ satırı
+    if ((m = /^(?:(?:size|boyut|boyutu|resize)\s+)?(\d+)\s*[x×*]\s*(\d+)(?![\p{L}\p{N}_])/iu.exec(s))) { R.size = { w: +m[1], h: +m[2] }; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:(?:size|boyut|boyutu|resize)\s+)?(\d+)\s*(s[üu]tun|columns?|cols?|kolon|sat[ıi]r|rows?)(?![\p{L}])(?:\s*(?:,|ve|and|x|×)?\s*(\d+)\s*(s[üu]tun|columns?|cols?|kolon|sat[ıi]r|rows?)(?![\p{L}]))?/iu.exec(s))) {
+      const isC = w => /^(s[üu]tun|col|kolon)/iu.test(w), z = R.size || (R.size = { w: null, h: null });
+      z[isC(m[2]) ? 'w' : 'h'] = +m[1]; if (m[3]) z[isC(m[4]) ? 'w' : 'h'] = +m[3];
+      s = s.slice(m[0].length); continue;
+    }
+    if ((m = /^(?:size|boyut|boyutu|resize)(?![\p{L}\p{N}_])/iu.exec(s))) { errs.push({ msg: '`' + m[0] + '` sonrasında boyut gerekli: 3x4 (3 sütun, 4 satır)' }); break; }
+    // yer: at E1 · to K (yalnız sütun: sayfadaki içeriğin üst satırı) · to K sütunu
     if ((m = /^(?:at|konum|yer|to|in)\s+\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})(?![\p{L}\p{N}_])/iu.exec(s))) { R.at = { r: +m[2] - 1, c: X.colIndex(m[1].toUpperCase()) }; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:at|to)\s+\$?([A-Za-z]{1,3})(?:\s+(?:column|col|s[üu]tun[a-zçğıöşü]*))?(?=$|[\s,])/iu.exec(s)) && R.op === 'make') { R.at = { r: null, c: X.colIndex(m[1].toUpperCase()) }; s = s.slice(m[0].length); continue; }
+    // renk / görünüm: color blue · renk mavi · header color red · başlık rengi mavi · body color … · rows color … · title color … · zebra [renk] · border · no border
+    if ((m = re('^(?:header|headers|ba[sş]l[ıi]k|ba[sş]l[ıi]klar)\\s+(?:(?:colou?r|renk|rengi)\\s+)?' + TBL_C).exec(s)) && (tblColor(m[1]) !== undefined || /\s(colou?r|renk|rengi)\s/i.test(m[0] + ' '))) { const c = color(m[1], 'başlık'); if (c === false) break; style().hdr = c; s = s.slice(m[0].length); continue; }
+    if ((m = re('^(?:body|rows|row|g[öo]vde|sat[ıi]rlar|sat[ıi]r|data|veri)\\s+(?:colou?r|renk|rengi)\\s+' + TBL_C).exec(s))) { const c = color(m[1], 'satırlar'); if (c === false) break; style().body = c; s = s.slice(m[0].length); continue; }
+    if ((m = re('^(?:title|name|ad|ad[ıi]n[ıi]n|isim)\\s+(?:colou?r|renk|rengi)\\s+' + TBL_C).exec(s))) { const c = color(m[1], 'tablo adı'); if (c === false) break; style().title = c; s = s.slice(m[0].length); continue; }
+    if ((m = re('^(?:colou?r|renk|rengi|renkli|boya|paint)\\s+' + TBL_C).exec(s))) { const c = color(m[1], 'başlık'); if (c === false) break; style().hdr = c; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:no\s+colou?r|renksiz)(?![\p{L}\p{N}_])/iu.exec(s))) { style().hdr = null; style().body = null; style().zebra = false; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:no\s+(?:zebra|bands?|stripes?)|zebras[ıi]z|[şs]eritsiz|bants[ıi]z)(?![\p{L}\p{N}_])/iu.exec(s))) { style().zebra = false; s = s.slice(m[0].length); continue; }
+    if ((m = re('^(?:zebra|banded(?:\\s+rows)?|bands|stripes|striped|[şs]eritli|bantl[ıi])(?![\\p{L}\\p{N}_])(?:\\s+' + TBL_C + ')?').exec(s))) {
+      let z = true; if (m[1]) { const c = tblColor(m[1]); if (c !== undefined && c) z = c; else m = [m[0].slice(0, m[0].length - m[1].length).trimEnd()]; }
+      style().zebra = z; s = s.slice(m[0].length); continue;
+    }
+    if ((m = /^(?:no\s+borders?|without\s+borders?|kenarl[ıi]ks[ıi]z|[çc]er[çc]evesiz)(?![\p{L}\p{N}_])/iu.exec(s))) { style().border = false; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:borders?|bordered|with\s+borders?|kenarl[ıi]k|kenarl[ıi]|[çc]er[çc]eve(?:li)?|grid\s*lines?|[çc]izgili)(?![\p{L}\p{N}_])/iu.exec(s))) { style().border = true; s = s.slice(m[0].length); continue; }
+    // süzgeç: filter · with filter · filtreli · süzgeçli · no filter · filtresiz
+    if ((m = /^(?:no\s+filter|without\s+filter|filter\s+off|filtresiz|s[üu]zge[çc]siz)(?![\p{L}\p{N}_])/iu.exec(s))) { R.filter = false; s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:with\s+)?(?:filter|filtre|filtreli|s[üu]zge[çc]|s[üu]zge[çc]li|autofilter)(?:\s+on)?(?![\p{L}\p{N}_=:])(?!\s*[=:])/iu.exec(s))) { R.filter = true; s = s.slice(m[0].length); continue; }
+    // satır ataması: row1=Kalem · row1=Kalem;5;10 (soldan sağa) · satır2=… · row 2 = … (ardından gelen virgüllü değerler de o satıra)
+    if ((m = /^(?:row|sat[ıi]r)\s*(\d+)\s*[=:]\s*/iu.exec(s))) {
+      const n = +m[1] - 1, rest = s.slice(m[0].length), v = VAL.exec(rest), raw = v ? v[1] : rest;
+      if (n < 0) { errs.push({ msg: `\`${m[0].trim()}\`: satır numarası 1'den başlar` }); break; }
+      if (!raw.trim()) { errs.push({ msg: `\`${m[0].trim()}\` sonrasında değer gerekli (ör. row1=Kalem · row1=Kalem;5;10)` }); break; }
+      cur = raw.split(';').map(x => val(x)); R.sets.push({ kind: 'row', row: n, vals: cur }); mode = 'rowcont';
+      s = rest.slice(raw.length); continue;
+    }
     // atama: column1=AD · col 2 = Soyad · sütun3: Yaş · A1=Kerem · B=Soyad (B sütununun başlığı)
     if ((m = /^(?:(col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*(\d+|[A-Za-z](?![\p{L}\p{N}_]))|([A-Za-z]{1,3})([1-9]\d{0,6})|([A-Za-z]))\s*[=:]\s*/iu.exec(s))) {
       const rest = s.slice(m[0].length), v = VAL.exec(rest), raw = v ? v[1] : rest;
@@ -3967,19 +4046,27 @@ function tblBody(R, body) {
       if (m[1]) {
         const n = /^\d+$/.test(m[2]) ? +m[2] - 1 : X.colIndex(m[2].toUpperCase());
         if (n < 0 || n > 200) { errs.push({ msg: `\`${m[0].trim()}\`: sütun numarası 1'den başlar` }); break; }
-        R.sets.push({ kind: 'hdr', i: n, v: val(raw).v });
-      } else if (m[3]) R.sets.push({ kind: 'cell', i: X.colIndex(m[3].toUpperCase()), row: +m[4] - 1, val: val(raw) });
-      else R.sets.push({ kind: 'hdr', i: X.colIndex(m[5].toUpperCase()), v: val(raw).v });
+        R.sets.push({ kind: 'hdr', i: n, v: txt(raw) });
+      } else if (m[3]) {
+        const ci = X.colIndex(m[3].toUpperCase());
+        // tablo içi adres A1..Z9 gibi kısa olmalı: ROW1 / ABC1 gibi uzak sütun tabloyu binlerce sütun büyütüyordu
+        if (ci >= 200) { errs.push({ msg: `\`${m[0].trim()}\` anlaşılmadı: tablo hücresi A1, B2 gibi yazılır (1. veri satırı için row1=…; başlık için column1=…)` }); break; }
+        R.sets.push({ kind: 'cell', i: ci, row: +m[4] - 1, val: val(raw) });
+      }
+      else R.sets.push({ kind: 'hdr', i: X.colIndex(m[5].toUpperCase()), v: txt(raw) });
+      if (mode === 'rowcont') mode = R.op === 'make' ? 'cols' : 'add';
       s = rest.slice(raw.length); continue;
     }
     if ((m = /^(columns?|cols?|with|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]klar)(?![\p{L}\p{N}_=])\s*/iu.exec(s))) { mode = 'cols'; s = s.slice(m[0].length); continue; }
     if ((m = /^(add|ekle|row|sat[ıi]r|values?)(?![\p{L}\p{N}_])\s*/iu.exec(s))) { mode = 'add'; cur = null; s = s.slice(m[0].length); continue; }
     const v = VAL.exec(s);
-    if (!v || !v[1].trim()) { errs.push({ msg: `\`${s.split(/\s/)[0]}\` anlaşılmadı (tablo: make table X · columns Ad, Soyad · column1=Ad · add A1=Kerem, A2=Öztürk · add Ali, 25)` }); break; }
-    if (mode === 'cols') R.cols.push(val(v[1]).v);
+    if (!v || !v[1].trim()) { errs.push({ msg: `\`${s.split(/\s/)[0]}\` anlaşılmadı (tablo: make table X 3x4 · to K · color blue · filter · columns Ad, Soyad · column1=Ad · row1=Kalem · add A1=Kerem · add Ali, 25)` }); break; }
+    if (mode === 'rowcont') cur.push(val(v[1]));
+    else if (mode === 'cols') R.cols.push(txt(v[1]));
     else { if (!cur) { cur = []; R.rows.push(cur); } cur.push(val(v[1])); }
     s = s.slice(v[1].length);
   }
+  if (R.size) for (const k of ['w', 'h']) if (R.size[k] != null && (R.size[k] < 1 || R.size[k] > (k === 'w' ? 200 : 100000))) { errs.push({ msg: `Boyut ${R.size.w != null ? R.size.w : '?'}x${R.size.h != null ? R.size.h : '?'} olmaz: sütun 1–200, satır 1–100000 (ör. 3x4 = 3 sütun, 4 satır)` }); break; }
   return { R, errs };
 }
 function findTbl(wb, name, si) {
@@ -4002,6 +4089,9 @@ function tblCellVal(wb, si, x) {
   }
   return { v: x.v, s: x.date ? { nf: 'dd.mm.yyyy' } : null };
 }
+const tblSizeTxt = t => t.h > 0 ? `${t.w} sütun × ${t.h} satır` : `${t.w} sütun`;
+// sabit tablonun ilk tamamen boş veri satırı (yoksa -1)
+function tblFreeRow(wb, k, t) { for (let r = t.r + 1; r <= t.r + t.h; r++) { let e = true; for (let c = t.c; c < t.c + t.w; c++) if (filled(wb.cell(k, r, c))) { e = false; break; } if (e) return r; } return -1; }
 async function doTable(ctx, R) {
   const wb = ctx.wb, si = ctx.si, res = ctx.res, sh = wb.sheets[si], rec = { kind: 'write', cells: [], count: 0, sheet: sh.name };
   if (!sh.tables) sh.tables = [];
@@ -4009,7 +4099,7 @@ async function doTable(ctx, R) {
   const area = (k, t) => { const g = tblSpan(wb.sheets[k], t); return X.addr(g.r1, g.c1) + ':' + X.addr(g.r2, g.c2); };
   const done = () => { rec.count = rec.cells.length; res.steps.push(rec); ctx.chain = null; };
   if (R.op === 'list') {
-    const all = []; wb.sheets.forEach((s2, k) => (s2.tables || []).forEach(t => all.push(`«${t.name}» ${s2.name}!${area(k, t)} (${t.w} sütun, ${table(wb, k, t).rows.length} satır)`)));
+    const all = []; wb.sheets.forEach((s2, k) => (s2.tables || []).forEach(t => all.push(`«${t.name}» ${s2.name}!${area(k, t)} (${tblSizeTxt(t)}, ${table(wb, k, t).rows.length} dolu satır${t.filter ? ', süzgeçli' : ''})`)));
     res.messages.push(all.length ? 'Tablolar: ' + all.join(' · ') : 'Adlı tablo yok. Kurmak için: make table X'); return done();
   }
   if (R.op === 'del') {
@@ -4026,31 +4116,52 @@ async function doTable(ctx, R) {
     if (fold(R.to) !== fold(x.t.name) && findTbl(wb, R.to, x.si)) fail(`«${R.to}» adında tablo zaten var`);
     wb.snapSheet(x.si); const t = wb.sheets[x.si].tables.find(q => fold(q.name) === fold(x.t.name)), old = t.name;
     const v = t.r > 0 ? wb.value(x.si, t.r - 1, t.c) : null;
-    if (v != null && fold(String(v)) === fold(old)) put(x.si, t.r - 1, t.c, { v: R.to, s: TBL_TITLE });
+    if (v != null && fold(String(v)) === fold(old)) put(x.si, t.r - 1, t.c, { v: R.to, s: Object.assign({}, (wb.cell(x.si, t.r - 1, t.c) || {}).s || TBL_TITLE) });
     t.name = R.to; res.messages.push(`«${old}» tablosunun adı «${R.to}» oldu.`); return done();
   }
+  if (R.op === 'filter') {
+    const x = mustTbl(wb, R.name, si); wb.snapSheet(x.si);
+    const t = wb.sheets[x.si].tables.find(q => fold(q.name) === fold(x.t.name)), hd = X.addr(t.r, t.c) + ':' + X.addr(t.r, t.c + t.w - 1), nh = (t.fr || []).length;
+    if (R.mode === 'on') {
+      if (t.filter) res.messages.push(`«${t.name}» tablosunda süzgeç zaten var (${hd}). Başlıktaki ▾'ye dokunarak süzün.`);
+      else { t.filter = { crit: {}, colors: {} }; t.fr = []; res.messages.push(`«${t.name}» tablosunun başlıklarına ▾ süzgeç kondu (${hd}). Başlıktaki ▾'ye dokunarak süzün; kaldırmak için: del filter table ${t.name}`); }
+    } else if (R.mode === 'clear') {
+      if (!t.filter) fail(`«${t.name}» tablosunda süzgeç yok; koymak için: make filter to table ${t.name}`);
+      t.filter = { crit: {}, colors: {} }; t.fr = [];
+      res.messages.push(`«${t.name}» tablosunun süzgeci temizlendi` + (nh ? `: ${nh} satır yeniden göründü` : '') + ' (▾ duruyor).');
+    } else {
+      if (!t.filter) res.messages.push(`«${t.name}» tablosunda süzgeç yoktu.`);
+      else { delete t.filter; delete t.fr; res.messages.push(`«${t.name}» tablosunun süzgeci kaldırıldı` + (nh ? `: ${nh} gizli satır yeniden göründü` : '') + '.'); }
+    }
+    wb.ver++; return done();
+  }
   // make / edit
-  let k = si, t;
-  const need = () => Math.max(R.cols.length, ...R.sets.map(q => q.i + 1), ...R.rows.map(r => r.length), 0);
+  let k = si, t, prevPaint = null;
+  const need = () => Math.max(R.cols.length, ...R.sets.map(q => q.kind === 'row' ? q.vals.length : q.i + 1), ...R.rows.map(r => r.length), 0);
+  const needH = () => Math.max(R.rows.length, ...R.sets.filter(q => q.kind === 'cell' || q.kind === 'row').map(q => q.row + 1), 0);
   if (R.op === 'make') {
-    if (!R.name) fail('Tablonun adı gerekli: make table Kişiler (ya da make table name Kişiler)');
+    if (!R.name) { const has = n => !!findTbl(wb, n, si); let n = 1; while (has('Tablo' + n)) n++; R.name = 'Tablo' + n; }
     if (/^[A-Za-z]{1,3}[1-9]\d*$/.test(R.name)) fail(`«${R.name}» hücre adresine benziyor; tablo adı olarak başka bir ad yazın (ör. make table Liste)`);
     const ex = findTbl(wb, R.name, si); if (ex) fail(`«${R.name}» adında tablo zaten var (${wb.sheets[ex.si].name}!${area(ex.si, ex.t)}). Eklemek için: table ${R.name} add …`);
-    const w = need() || 3, dataN = Math.max(R.rows.length, ...R.sets.filter(q => q.kind === 'cell').map(q => q.row + 1), 0);
+    const Z = R.size || {}, nw = need(), nhh = needH();
+    if (Z.w && nw > Z.w) fail(`${Z.w} sütunluk tabloya ${nw}. sütun yazılamaz; boyutu büyütün: make table ${R.name} ${nw}x${Z.h || Math.max(nhh, 1)}`);
+    if (Z.h && nhh > Z.h) fail(`${Z.h} satırlık tabloya ${nhh}. satır yazılamaz; boyutu büyütün: make table ${R.name} ${Z.w || nw || 3}x${nhh}`);
+    const w = Z.w || nw || 3, h = Z.h || null, dataN = h || nhh;
     let tr, tc;   // ad hücresi
-    if (R.at) { tr = R.at.r; tc = R.at.c; }
+    let minR = Infinity, maxC = -1; for (const [kk, cl] of sh.cells) if (filled(cl)) { maxC = Math.max(maxC, kc(kk)); minR = Math.min(minR, kr(kk)); }
+    if (R.at && R.at.r != null) { tr = R.at.r; tc = R.at.c; }
+    else if (R.at) { tc = R.at.c; tr = minR === Infinity ? 0 : minR; }   // to K: sütun verildi, satır sayfadaki içeriğin üst satırı (boşsa 1)
     else {
       // var olan her şeyin sağına, bir boş sütun bırakarak (aynı sayfada ayrı tablo); sayfa boşsa A1
-      let maxC = -1, minR = Infinity; for (const [kk, cl] of sh.cells) if (filled(cl)) { maxC = Math.max(maxC, kc(kk)); minR = Math.min(minR, kr(kk)); }
       for (const q of sh.tables) maxC = Math.max(maxC, q.c + q.w - 1);
       tc = maxC < 0 ? 0 : maxC + 2; tr = minR === Infinity ? 0 : minR;
     }
     if (tc + w > KC) fail('Tablo sayfanın sağ sınırını aşıyor; at ile başka yer yazın');
     const busy = []; for (let r = tr; r <= tr + 1 + dataN; r++) for (let c = tc; c < tc + w; c++) if (filled(wb.cell(si, r, c))) busy.push(X.addr(r, c));
-    if (busy.length) fail(`«${R.name}» tablosunun yeri dolu (${busy.slice(0, 4).join(', ')}${busy.length > 4 ? '…' : ''}); boş bir yer yazın: make table ${R.name} at ${X.addr(tr, tc + w + 1)}`);
+    if (busy.length) { let c2 = tc; for (const q of sh.tables) c2 = Math.max(c2, q.c + q.w); for (const [kk, cl] of sh.cells) if (filled(cl) && kr(kk) >= tr && kr(kk) <= tr + 1 + dataN) c2 = Math.max(c2, kc(kk) + 1); fail(`«${R.name}» tablosunun yeri dolu (${busy.slice(0, 4).join(', ')}${busy.length > 4 ? '…' : ''}); boş bir yer yazın: make table ${R.name}${R.size ? ' ' + w + 'x' + (h || dataN || 1) : ''} at ${X.addr(tr, c2 + 1)}`); }
     for (const q of sh.tables) { const g = tblSpan(sh, q); if (!(tc + w - 1 < g.c1 || tc > g.c2 || tr + 1 + dataN < g.r1 || tr > g.r2 + 1)) fail(`Bu yer «${q.name}» tablosuyla çakışıyor; at ile başka yer yazın`); }
     wb.snapSheet(si);
-    t = { name: R.name, r: tr + 1, c: tc, w }; wb.sheets[si].tables.push(t);
+    t = { name: R.name, r: tr + 1, c: tc, w }; if (h) t.h = h; wb.sheets[si].tables.push(t);
     put(si, tr, tc, { v: R.name, s: TBL_TITLE });
     for (let j = 0; j < w; j++) put(si, t.r, tc + j, { v: R.cols[j] != null && R.cols[j] !== '' ? R.cols[j] : 'Sütun' + (j + 1), s: TBL_HDR });
   } else {
@@ -4059,7 +4170,7 @@ async function doTable(ctx, R) {
       const nts = sh.tables || [];
       if (!nts.length) {
         const T0 = table(wb, si); if (T0.hr < 0 || !T0.cols.length) fail('`' + R.word + '`: bu sayfada başlıklı tablo yok; önce tablo kurun (make table X columns Ad, Soyad)');
-        if (R.sets.some(q => q.kind !== 'hdr')) fail('Hücre yazmak için tabloyu belirtin: table X add A1=…');
+        if (R.sets.some(q => q.kind !== 'hdr')) fail('Hücre / satır yazmak için tabloyu belirtin: table X add A1=… · table X row1=…');
         wb.snapSheet(si);
         for (const q of R.sets) { const c = T0.c0 + q.i; if (c > T0.c1 + 1) fail(`Tabloda ${q.i + 1}. sütun yok (${T0.cols.length} sütun var)`); const o = wb.cell(si, T0.hr, c); put(si, T0.hr, c, { v: q.v, s: (o && o.s) || { b: true } }); }
         res.messages.push('Başlık değişti: ' + R.sets.map(q => `${X.colName(T0.c0 + q.i)} = ${q.v}`).join(', ') + '.'); return done();
@@ -4067,33 +4178,75 @@ async function doTable(ctx, R) {
       R.name = (nts.find(q => sh.lastTbl && fold(q.name) === fold(sh.lastTbl)) || nts[nts.length - 1]).name;
     }
     const x = mustTbl(wb, R.name, si); k = x.si; wb.snapSheet(k); t = wb.sheets[k].tables.find(q => fold(q.name) === fold(x.t.name));
+    prevPaint = XM.tblPaintFlags(t);
     R.cols.forEach((h, j) => R.sets.push({ kind: 'hdr', i: j, v: h }));   // table X columns Ad, Soyad: başlıklar sırayla
   }
   const wsh = wb.sheets[k];
-  // tabloyu sağa genişletme (başlık / hücre / satır yeni sütuna giderse)
+  const others = () => wsh.tables.filter(q => q !== t).map(q => Object.assign({ name: q.name }, tblSpan(wsh, q)));
+  const hit = (r, c) => others().find(g => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+  // boyut değiştirme: table X size 3x6 · resize table X 4x5 (boyutsuz tablo sabit olur). Küçültürken atılacak hücre doluysa hata.
+  if (R.op === 'edit' && R.size) {
+    const g = tblSpan(wsh, t), T0 = table(wb, k, t), nw = R.size.w || t.w, nh = R.size.h || t.h || Math.max(1, T0.last - t.r);
+    const lastR = Math.max(g.r2, t.r + nh), lastC = t.c + Math.max(t.w, nw) - 1;
+    for (let r = t.r + 1; r <= Math.max(g.r2, T0.last); r++) for (let c = t.c; c < t.c + t.w; c++) if ((c >= t.c + nw || r > t.r + nh) && filled(wb.cell(k, r, c))) fail(`«${t.name}» ${nw}x${nh} boyutuna küçültülemiyor: ${X.addr(r, c)} dolu (önce silin ya da daha büyük boyut yazın)`);
+    for (let r = t.r; r <= t.r + nh; r++) for (let c = t.c; c < t.c + nw; c++) {
+      if (c < t.c + t.w && r <= g.r2) continue;   // tablonun içi
+      const o = hit(r, c); if (o) fail(`«${t.name}» ${nw}x${nh} boyutuna büyüyemiyor: ${X.addr(r, c)} «${o.name}» tablosunda`);
+      if (filled(wb.cell(k, r, c))) fail(`«${t.name}» ${nw}x${nh} boyutuna büyüyemiyor: ${X.addr(r, c)} dolu`);
+    }
+    // atılan sütun / satırların başlık, kenarlık ve renkleri kalkar
+    for (let r = t.r; r <= lastR; r++) for (let c = t.c; c <= lastC; c++) if ((c >= t.c + nw || r > t.r + nh) && wb.cell(k, r, c)) put(k, r, c, null);
+    for (let j = t.w; j < nw; j++) put(k, t.r, t.c + j, { v: 'Sütun' + (j + 1), s: TBL_HDR });
+    if (t.filter && nw < t.w) for (const fld of ['crit', 'colors']) if (t.filter[fld]) for (const q of Object.keys(t.filter[fld])) if (+q >= nw) delete t.filter[fld][q];
+    t.w = nw; t.h = nh;
+  }
+  // tabloyu sağa genişletme (başlık / hücre / satır yeni sütuna giderse); sabit tabloda boyut da güncellenir
   const grow = n => {
     if (n <= t.w) return;
+    if (n > 200) fail(`«${t.name}» tablosu ${n} sütuna genişleyemez (en çok 200)`);
     const g = tblSpan(wsh, t);
-    for (let j = t.w; j < n; j++) for (let r = t.r; r <= Math.max(g.r2, t.r); r++) if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosu sağa genişleyemiyor: ${X.addr(r, t.c + j)} dolu`);
+    for (let j = t.w; j < n; j++) for (let r = t.r; r <= Math.max(g.r2, t.r); r++) { if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosu sağa genişleyemiyor: ${X.addr(r, t.c + j)} dolu`); const o = hit(r, t.c + j); if (o) fail(`«${t.name}» tablosu sağa genişleyemiyor: ${X.addr(r, t.c + j)} «${o.name}» tablosunda`); }
     for (let j = t.w; j < n; j++) put(k, t.r, t.c + j, { v: 'Sütun' + (j + 1), s: TBL_HDR });
     t.w = n;
   };
+  // sabit tabloda satır sınırı
+  const rowOk = (n, what) => { if (t.h > 0 && n >= t.h) fail(`«${t.name}» tablosu ${t.h} satırlık; ${what} ${n + 1}. satıra yazılamaz. Büyütmek için: table ${t.name} size ${t.w}x${n + 1}`); };
   for (const q of R.sets) if (q.kind === 'hdr') { grow(q.i + 1); put(k, t.r, t.c + q.i, { v: q.v, s: TBL_HDR }); }
-  for (const q of R.sets) if (q.kind === 'cell') { grow(q.i + 1); const d = tblCellVal(wb, si, q.val); put(k, t.r + 1 + q.row, t.c + q.i, { v: d.v, s: d.s }); }
+  for (const q of R.sets) if (q.kind === 'cell') { rowOk(q.row, X.colName(q.i) + (q.row + 1)); grow(q.i + 1); const d = tblCellVal(wb, si, q.val); put(k, t.r + 1 + q.row, t.c + q.i, { v: d.v, s: d.s }); }
+  for (const q of R.sets) if (q.kind === 'row') { rowOk(q.row, 'row' + (q.row + 1)); grow(q.vals.length); q.vals.forEach((x, j) => { const d = tblCellVal(wb, si, x); put(k, t.r + 1 + q.row, t.c + j, { v: d.v, s: d.s }); }); }
   let added = 0;
   for (const row of R.rows) {
-    grow(row.length); const r = table(wb, k, t).last + 1;
-    for (let j = 0; j < t.w; j++) if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosunun altı dolu (${X.addr(r, t.c + j)}); satır eklenemiyor`);
+    grow(row.length); let r;
+    if (t.h > 0) { r = tblFreeRow(wb, k, t); if (r < 0) fail(`«${t.name}» tablosu dolu (${tblSizeTxt(t)}); satır eklenemiyor. Büyütmek için: table ${t.name} size ${t.w}x${t.h + 1}`); }
+    else {
+      r = table(wb, k, t).last + 1;
+      for (let j = 0; j < t.w; j++) if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosunun altı dolu (${X.addr(r, t.c + j)}); satır eklenemiyor`);
+    }
     row.forEach((x, j) => { const d = tblCellVal(wb, si, x); put(k, r, t.c + j, { v: d.v, s: d.s }); });
     added++;
   }
-  const T3 = table(wb, k, t), span = X.addr(t.r - 1, t.c) + ':' + X.addr(Math.max(T3.last, t.r), t.c + t.w - 1), heads = T3.cols.map(c => c.header).join(', ');
+  // görünüm: renk / zebra / kenarlık (stil tabloda saklanır: yeni satırlar da aynı biçimi alır) · süzgeç
+  if (R.style) { const st = Object.assign({}, t.style || {}, R.style); for (const q of Object.keys(st)) if (st[q] == null || (st[q] === false && q !== 'border')) delete st[q]; if (Object.keys(st).length) t.style = st; else delete t.style; }
+  if (R.filter === true && !t.filter) { t.filter = { crit: {}, colors: {} }; t.fr = []; }
+  else if (R.filter === false && t.filter) { delete t.filter; delete t.fr; }
+  XM.tblPaint(wb, k, t, prevPaint);
+  const T3 = table(wb, k, t), g3 = tblSpan(wsh, t), span = X.addr(t.r - 1, t.c) + ':' + X.addr(Math.max(g3.r2, t.r), t.c + t.w - 1), heads = T3.cols.map(c => c.header).join(', ');
+  const extra = (t.h > 0 ? ` ${tblSizeTxt(t)}.` : '') + (R.filter === true ? ' ▾ süzgeç başlıklarda.' : R.filter === false ? ' Süzgeç kaldırıldı.' : '') + (R.style ? ' Biçim: ' + tblStyleTxt(t.style) + '.' : '');
   let msg = R.op === 'make'
-    ? `«${t.name}» tablosu kuruldu (${span}): ${heads}.` + (T3.rows.length ? ` ${T3.rows.length} satır.` : '') + ` Eklemek için: table ${t.name} add A1=…, B1=… · add … to table ${t.name}`
-    : `«${t.name}» tablosu güncellendi (${span})` + (added ? `: ${added} satır eklendi` : '') + '.';
+    ? `«${t.name}» tablosu kuruldu (${span}): ${heads}.` + extra + (T3.rows.length ? ` ${T3.rows.length} dolu satır.` : '') + ` Eklemek için: table ${t.name} add A1=…, B1=… · add … to table ${t.name}`
+    : `«${t.name}» tablosu güncellendi (${span})` + (added ? `: ${added} satır eklendi` : '') + '.' + (R.size ? ` Boyut: ${tblSizeTxt(t)}.` : '') + extra.replace(/^ \d+ sütun × \d+ satır\./, '');
   if (k !== si) msg += ` (sayfa: ${wsh.name})`;
   wsh.lastTbl = t.name;   // tek başına column1=AD bu tabloya
   res.messages.push(msg); done();
+}
+function tblStyleTxt(st) {
+  if (!st) return 'varsayılan';
+  const TRN = { '#ffc7ce': 'kırmızı', '#c6efce': 'yeşil', '#cfe2ff': 'mavi', '#fff2a8': 'sarı', '#ffd8a8': 'turuncu', '#e5d4f7': 'mor', '#fbd3e9': 'pembe', '#e2e3e5': 'gri', '#ffffff': 'beyaz', '#e6ccb2': 'kahverengi', '#c5f1f7': 'turkuaz' };
+  const nm = c => TRN[c] || c;
+  const out = [];
+  if (st.hdr) out.push('başlık ' + nm(st.hdr)); if (st.body) out.push('satırlar ' + nm(st.body)); if (st.title) out.push('ad ' + nm(st.title));
+  if (st.zebra) out.push('şeritli' + (typeof st.zebra === 'string' ? ' ' + nm(st.zebra) : '')); if (st.border === true) out.push('kenarlıklı'); if (st.border === false) out.push('kenarlıksız');
+  return out.join(', ') || 'varsayılan';
 }
 // adımın içinde: `to table X` (hedef) · `and table X` (ek hedef) · `from table X` / `in table X` (kaynak) · `list table X` (= list all from table X)
 function extractTblRefs(src) {
@@ -4123,17 +4276,22 @@ async function tblTo(ctx, st) {
     return doTable(ctx, { kind: 'table', op: 'edit', name: x.t.name, cols: [], sets: [], rows: [row] });
   }
   // liste / kopya: tablonun altındaki ilk boş satırdan, tablonun 1. sütunundan (başlıksız, yalnız veri)
-  const r = table(wb, x.si, x.t).last + 1, a = X.addr(r, x.t.c);
+  const r = table(wb, x.si, x.t).last + 1, a = X.addr(r, x.t.c), sh = wb.sheets[x.si];
+  const rowHas = rr => { for (let c = x.t.c; c < x.t.c + x.t.w; c++) if (filled(wb.cell(x.si, rr, c))) return true; return false; };
+  const fixEnd = x.t.h > 0 ? x.t.r + x.t.h : -1, belowWas = fixEnd >= 0 && rowHas(fixEnd + 1);
   const st2 = x.si === ctx.si ? Object.assign({}, base, { to: a, toRef: null, toMode: null, names: null }) : Object.assign({}, base, { to: wb.sheets[x.si].name, toRef: a, toMode: null, names: null });
   await execStepMain(ctx, st2);
-  const T3 = table(wb, x.si, x.t); let lastC = x.t.c + x.t.w - 1;
+  wb.snapSheet(x.si); const t = sh.tables.find(q => fold(q.name) === fold(x.t.name)), pf = XM.tblPaintFlags(t);
+  const T3 = table(wb, x.si, t); let lastC = t.c + t.w - 1, msg = '';
   for (const rr of T3.rows) for (let c = lastC + 1; c < lastC + 30 && filled(wb.cell(x.si, rr, c)); c++) lastC = c;
-  if (lastC > x.t.c + x.t.w - 1) {
-    wb.snapSheet(x.si); const t = wb.sheets[x.si].tables.find(q => fold(q.name) === fold(x.t.name));
+  if (lastC > t.c + t.w - 1) {
     for (let j = t.w; j <= lastC - t.c; j++) if (!filled(wb.cell(x.si, t.r, t.c + j))) wb.setCell(x.si, t.r, t.c + j, { v: 'Sütun' + (j + 1), s: TBL_HDR });
     t.w = lastC - t.c + 1;
   }
-  ctx.res.messages.push(`«${x.t.name}» tablosuna yazıldı (${a}'dan aşağı).`);
+  // sabit tablo: liste tablonun altına taştıysa tablo o kadar büyür (söylenir)
+  if (fixEnd >= 0 && !belowWas && rowHas(fixEnd + 1)) { let e = fixEnd + 1; while (rowHas(e + 1)) e++; const old = t.h; t.h = e - t.r; msg = ` Liste sığmadı: tablo ${old} satırdan ${t.h} satıra büyüdü.`; }
+  XM.tblPaint(wb, x.si, t, pf);
+  ctx.res.messages.push(`«${x.t.name}» tablosuna yazıldı (${a}'dan aşağı).` + msg);
 }
 async function tblFrom(ctx, st) {
   const wb = ctx.wb, x = mustTbl(wb, st.fromTbl.name, ctx.si), prev = TBL_OV;
@@ -7041,7 +7199,8 @@ function buildCards() {
   W('graph-type', SG, 'Grafik türü · size', 'sütun çubuk çizgi pasta alan dağılım', 'Tür: column bar line pie area scatter doughnut stacked. Boyut: size 8x15 (hücre) ya da size 480x300 (piksel).', 'add pie graph to K1 x Ürün y Tutar size 6x14');
   W('pic', SG, 'pic', 'picture, image, resim, görsel', 'Hücreye görsel ekler; dosya penceresi açılır. size 300x200, size 4x6 (hücre), fit (sığdır), from clipboard (panodan).', 'add pic to K2', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
   W('pic-edit', SG, 'Görseli düzenleme', 'sürükle, boyutla', 'Görseli sürükleyip taşıyın; seçip sağ alt tutamaçtan boyutlayın (Shift: serbest oran); Delete siler. Sağ tık: Kes · Kopyala · Öne getir · Arkaya gönder · Hücreye sığdır · Özgün boyut · Değiştir… · Sil. Ctrl+V ya da dosyayı sayfaya bırakmak da ekler; modern görünümde "Görsel" düğmesi ve "Görseller" şeridi vardır. Asistan sekmesi açıkken yapıştırılan görsel asistana, değilken tabloya gider.', 'add pic to K2 size 300x200', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
-  W('table', SL, 'make table', 'tablo yap, create table, table X add, column1=, add … to table X, from table X, del table, rename table, tables', 'AYNI sayfada adlı, ayrı bir tablo kurar (yeni sayfa için new). X = tablonun adı. Var olan her şeyin sağına bir boş sütun bırakarak kurulur (yer için: at E1). Başlık: columns Ad, Soyad ya da column1=Ad (tek başına column1=Ad son tabloya). Hücre: add A1=Kerem, A2=Öztürk (tablonun 1. sütunu, 1. ve 2. veri satırı). Satır: add Ali, 25 to table X; add A5, B5, C3 to H and table X (sayfanın A5, B5, C3 değerleri H sütununa alt alta, X tablosuna yan yana tek satır). Okuma: list Ad from table X to K · list table X to K.', 'make table Kişiler add A1=Kerem, A2=Öztürk column1=Ad', { ex2: 'make table X columns Ad, Soyad, Yaş · table X add Ali, Veli, 30 · add A5, B5, C3 to H and table X · list Ad from table X to K · rename table X to Y · del table X · tables' });
+  W('table', SL, 'make table', 'tablo yap, create table, make tablo 3x4, size, resize, color, renk, zebra, border, kenarlık, filter, süzgeç, make filter to table X, del filter table X, row1=, column1=, table X add, add … to table X, from table X, del table, rename table, tables', 'AYNI sayfada adlı, ayrı bir tablo kurar (yeni sayfa için new). X = tablonun adı (yazılmazsa Tablo1, Tablo2…). Boyut: 3x4 = 3 sütun × 4 VERİ satırı (başlık ayrıca; 3 sütun 4 satır, 3*4, size 3x4 de olur): tablo sonsuz uzamaz, bütün hücreleri ince kenarlıklıdır, add satırı ilk BOŞ satıra yazar, dolunca table X size 3x6 ile büyütülür (resize table X 4x5; küçültürken atılacak hücre doluysa hata). Yer: to K (K sütunu, sayfanın üst satırı) · at E1 · yazılmazsa var olanın sağına bir boş sütunla. Başlık: columns Ad, Soyad ya da column1=Ad (metin kalır: column1=1). Satır: row1=Kalem (1. veri satırının ilk hücresi) · row1=Kalem;5;10 (soldan sağa). Hücre: add A1=Kerem (tablonun 1. sütunu, 1. veri satırı). Renk: color blue / renk mavi = başlık zemini; header color · body color · title color · zebra (şeritli) · border (kenarlık) · no border; stil tabloda saklanır, yeni satırlar da aynı biçimi alır (table X color green · color table X red). Süzgeç: filter (make içinde) ya da make filter to table X · table X filter · süzgeç koy tablo X → her başlıkta ▾; her tablonun KENDİ süzgeci vardır (Excel tablosu gibi), seçim o tablonun satırlarını gizler. Kaldır: del filter table X · filtreyi kaldır tablo X; ▾ kalsın hepsi görünsün: clear filter table X. Satır: add Ali, 25 to table X. Okuma: list Ad from table X to K · list table X to K. Excel kaydında gerçek Excel tablosu (süzgeç düğmeleriyle) olur.', 'make tablo name Tablo1 3x4 to P color blue filter column1=1, row1=Kalem', { ex2: 'make tablo name Tablo1 3x4 to K colomn1=1, row1=Kalem · make table X 3x4 to K · make tablo 3 sütun 4 satır renk mavi süzgeçli · make filter to tablo Tablo1 · table X size 3x6 · table X color green zebra · del filter table X · make table X columns Ad, Soyad, Yaş · table X add Ali, Veli, 30 · add A5, B5, C3 to H and table X · list Ad from table X to K · rename table X to Y · del table X · tables',
+    uses: [['make table Liste 3x4 at P1', 'sabit boyut: 3 sütun × 4 veri satırı, kenarlıklı (sonsuz uzamaz)'], ['make tablo name Tablo1 3x4 at P1 color blue filter column1=1, row1=Kalem', 'başlık mavi + ▾ süzgeç + 1. başlık + 1. satır'], ['make table Liste at P1 columns Ad, Yaş zebra border', 'şeritli ve kenarlıklı'], ['make table Liste 2x3 at P1 header color green body color yellow title color blue', 'başlık / satır / ad rengi'], ['make tablo Liste 3 sütun 4 satır at P1 renk mavi süzgeçli row1=Kalem;5;10', 'Türkçe; satır soldan sağa'], ['make table Liste 3x2 at P1 then make filter to table Liste', 'sonra süzgeç (then)']] });
   W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada (in yazılmazsa aynı sayfada) aranır, istediğiniz sütunlar yanına canlı formülle gelir. Hücre yerine sütun yazarsanız her satır için arar (DÜŞEYARA gibi).', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup B19 get Müşteri and Fiyat to C19 and D19 (her sütun kendi hücresine; by yazılmazsa B19\'un altındaki / değerin bulunduğu sütunda arar) · lookup P1 in Sayfa2 get all' });
   W('lookup-col', SL, 'lookup Sütun … to Sütun', 'bul', 'Sütun boyu arama: etkin tablonun her satırındaki değer kaynakta aranır, getirilen sütun hedef sütunun aynı satırına canlı formülle (EĞERHATA(İNDİS(…;KAÇINCI(…)))) yazılır. Çok sütun yan yana; name başlık; dolu hedefte onay sorulur. in yazılmazsa aynı sayfada aranır.', 'lookup Ürün in Sayfa2 get Kategori to K', { ex2: 'bul Ürün in Sayfa2 getir Fiyat, Kategori to K name Birim, Tür · lookup Ürün get Fiyat to G (aynı sayfada)' });
   W('get', SK, 'get', 'al, getir', 'Hücre / aralık değerini alır ve hedefe yazar (get = list): get E2:E5 to K1 · get Sayfa2!B2 to K1 (başka sayfadan) · get D2:E4 to K1 (çok sütun yan yana). lookup içinde getirilecek sütunlardır (get all = hepsi).', 'get E2:E5 to K1', { ex2: 'get Sayfa2!B2:B4 to K1 · lookup P1 in Sayfa2 get Kategori' });

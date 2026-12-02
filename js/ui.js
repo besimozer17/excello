@@ -933,5 +933,66 @@ function fxInfo(wb, si, f) {
 const fxTipOn = () => { try { return localStorage.getItem('excello-fxtip') !== '0'; } catch (e) { return true; } };
 const fxTipSet = on => { try { localStorage.setItem('excello-fxtip', on ? '1' : '0'); } catch (e) { /* yok */ } };
 
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, afYMD, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
+// ---------- adlı tablonun ▾ süzgeci (make filter to table X; Excel'deki gerçek tablolar gibi her tablonun kendi süzgeci) ----------
+// İki görünüm de kullanır (klasik: tuvaldeki ▾, modern: başlık hücresindeki ▾). Liste yalnız o tablonun satırlarından (ötekinin değil);
+// seçim yalnız o tablonun satırlarını gizler (gizlenen sayfa satırıdır: sayfa süzgeci YA DA herhangi bir tablo süzgeci gizliyorsa gizli).
+// t.filter = { crit: { sütun sırası: [görünen metinler] }, colors: { sütun sırası: { kind, val } } }; gizli satırlar t.fr (model.js applyTblFilter).
+function tblOf(wb, si, name) { const sh = wb.sheets[si]; return sh && (sh.tables || []).find(q => q.name === name) || null; }
+// tablonun satırlarını bir sütuna göre sıralar (yalnız tablonun sütunları taşınır; boşlar sona; formüller satırla kayar)
+function tblSort(wb, si, name, c, asc) {
+  const t = tblOf(wb, si, name); if (!t) return;
+  const X = G.XF, M = G.XM, g = M.tblSpan(wb.sheets[si], t), r0 = t.r + 1, r2 = g.r2; if (r2 <= r0) return;
+  const rows = []; for (let r = r0; r <= r2; r++) { const cells = []; for (let k = t.c; k < t.c + t.w; k++) { const x = wb.cell(si, r, k); cells.push(x ? { v: x.v, f: x.f, s: x.s } : null); } rows.push({ r, cells, key: wb.value(si, r, c) }); }
+  const pf = M.tblPaintFlags(t);
+  rows.sort((a, b) => { const x = a.key, y = b.key, ex = x == null || x === '', ey = y == null || y === ''; if (ex || ey) return ex && ey ? a.r - b.r : ex ? 1 : -1; const k = X.cmp(x, y); return (asc ? k : -k) || a.r - b.r; });
+  wb.begin(); wb.snapSheet(si);
+  rows.forEach((row, i) => { const r = r0 + i; row.cells.forEach((x, j) => wb.setCell(si, r, t.c + j, x ? { v: x.v, f: x.f != null ? X.shiftFormula(x.f, r - row.r, 0) : null, s: x.s } : null)); });
+  wb.recalc(); M.tblPaint(wb, si, t, pf); if (t.filter) wb.applyTblFilter(si, t);
+  wb.end(); toast('Sıralandı');
+}
+function tblFilter(anchor, wb, si, name, c, o) {
+  o = o || {};
+  const t = tblOf(wb, si, name); if (!t || !t.filter || c < t.c || c >= t.c + t.w) return null;
+  const X = G.XF, f = t.filter, off = c - t.c, g = G.XM.tblSpan(wb.sheets[si], t);
+  const others = Object.keys(f.crit || {}).filter(k => +k !== off && f.crit[k]).map(k => [t.c + +k, new Set(f.crit[k])]);
+  const ocol = Object.keys(f.colors || {}).filter(k => +k !== off && f.colors[k]).map(k => [t.c + +k, f.colors[k]]);
+  const map = new Map(), fill = new Map(), font = new Map(); let nb = 0, nd = 0;
+  for (let r = t.r + 1; r <= g.r2; r++) {
+    if (others.some(([k, set]) => !set.has(wb.display(si, r, k)))) continue;
+    if (ocol.some(([k, x]) => wb.shownColor(si, r, k, x.kind) !== (x.val || null))) continue;
+    const tx = wb.display(si, r, c), v = wb.value(si, r, c);
+    const dt = typeof v === 'number' && X.isDateFormat(wb.numFmt(si, r, c) || '') ? v : undefined;
+    if (tx !== '') { nb++; if (dt != null && afYMD(dt)) nd++; }
+    let it = map.get(tx); if (!it) map.set(tx, it = { k: tx, n: 0, v, d: dt }); it.n++;
+    const cf = wb.shownColor(si, r, c, 'fill'), ct = wb.shownColor(si, r, c, 'font');
+    fill.set(cf, (fill.get(cf) || 0) + 1); font.set(ct, (font.get(ct) || 0) + 1);
+  }
+  const clist = m => [...m].map(([val, n]) => ({ val, n })).sort((a, b) => (a.val == null) - (b.val == null) || b.n - a.n);
+  const curC = f.colors && f.colors[off] ? { kind: f.colors[off].kind, val: f.colors[off].val || null } : null;
+  const cur = f.crit && f.crit[off] ? new Set(f.crit[off]) : null;
+  const has = !!(cur || curC), any = Object.keys(f.crit || {}).length + Object.keys(f.colors || {}).length > 0;
+  const head = wb.display(si, t.r, c) || 'Sütun ' + X.colName(c);
+  const commit = (fn, msg) => { wb.begin(); wb.snapSheet(si); const tt = tblOf(wb, si, name); if (tt && tt.filter) { fn(tt.filter, tt); wb.applyTblFilter(si, tt); } wb.end(); if (msg) toast(msg); o.after && o.after(); };
+  const setCrit = vals => commit(F => { F.crit = F.crit || {}; if (vals) F.crit[off] = vals; else delete F.crit[off]; if (F.colors) delete F.colors[off]; });
+  return autoFilter(anchor, { key: 't' + si + ':' + name + ':' + c, title: head + ' · ' + name, items: afSort([...map.values()]), sel: cur,
+    dateTree: nd > 0 && nd * 4 >= nb * 3,
+    colors: { fill: clist(fill), font: clist(font), cur: curC },
+    actions: [
+      { text: 'A → Z / Küçükten büyüğe sırala', icon: 'sortA', onClick: () => { tblSort(wb, si, name, c, true); o.after && o.after(); } },
+      { text: 'Z → A / Büyükten küçüğe sırala', icon: 'sortD', onClick: () => { tblSort(wb, si, name, c, false); o.after && o.after(); } },
+      { text: '“' + head + '” süzgecini kaldır', icon: 'eraser', disabled: !has, onClick: () => setCrit(null) },
+      { text: 'Yeniden uygula', icon: 'undo', disabled: !any, onClick: () => commit(() => { }, 'Süzgeç yeniden uygulandı') },
+      { text: '«' + name + '» tablosunun süzgecini kaldır', icon: 'x', onClick: () => { wb.begin(); wb.snapSheet(si); const tt = tblOf(wb, si, name); if (tt) { delete tt.filter; delete tt.fr; } wb.end(); toast('«' + name + '» tablosunun süzgeci kaldırıldı'); o.after && o.after(); } }
+    ],
+    onApply: vals => setCrit(vals),
+    onColor: (kind, val) => commit(F => { F.colors = F.colors || {}; if (F.crit) delete F.crit[off]; if (val === undefined) delete F.colors[off]; else F.colors[off] = { kind, val: val || null }; }) });
+}
+// sayfanın ▾ başlıkları: { r, c1, c2, name (tablo adı; sayfa süzgecinde null), on(c): o sütunda ölçüt var mı }
+function filterHeads(sh) {
+  const out = [];
+  if (sh.filter) { const f = sh.filter; out.push({ r: f.r1, c1: f.c1, c2: f.c2, name: null, on: c => !!((f.crit && f.crit[c]) || (f.colors && f.colors[c])) }); }
+  for (const t of sh.tables || []) if (t.filter) { const F = t.filter; out.push({ r: t.r, c1: t.c, c2: t.c + t.w - 1, name: t.name, on: c => !!((F.crit && F.crit[c - t.c]) || (F.colors && F.colors[c - t.c])) }); }
+  return out;
+}
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, afYMD, tblFilter, tblSort, filterHeads, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
 })(window);

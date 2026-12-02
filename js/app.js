@@ -725,11 +725,12 @@ class App {
   // süzgeç açıkken yalnız görünen satırlar silinir (Excel gibi): aradaki gizli satırlar ve verisi yerinde kalır
   deleteRows() {
     const s = this.selBounds(), wb = this.wb, si = wb.active, sh = wb.sheet;
-    const hid = sh.filter ? [...sh.filterR].filter(r => r >= s.r1 && r <= s.r2).length : 0;
+    // gizli = sayfa süzgeci ya da adlı tablonun süzgeci (make filter to table X)
+    const H = new Set([...(sh.filter ? sh.filterR : []), ...wb.tblHidden(si)]), hid = [...H].filter(r => r >= s.r1 && r <= s.r2).length;
     if (!hid) wb.shift(si, 'r', s.r1, -(s.r2 - s.r1 + 1));
     else {
       wb.begin();
-      try { for (let r = s.r2; r >= s.r1; r--) { if (wb.sheets[si].filterR.has(r)) continue; const e = r; while (r - 1 >= s.r1 && !wb.sheets[si].filterR.has(r - 1)) r--; wb.shift(si, 'r', r, -(e - r + 1)); } }
+      try { for (let r = s.r2; r >= s.r1; r--) { if (wb.isFiltered(si, r)) continue; const e = r; while (r - 1 >= s.r1 && !wb.isFiltered(si, r - 1)) r--; wb.shift(si, 'r', r, -(e - r + 1)); } }
       finally { wb.end(); }
       U.toast('Görünen satırlar silindi · süzgeçte gizli ' + hid + ' satır yerinde kaldı');
     }
@@ -1198,7 +1199,13 @@ class App {
   }
   // ▾ süzgeç kutusu (UI.autoFilter, modernle ortak): başlık hücresinin ALTINDA açılır. Listede yalnız ÖTEKİ sütunların
   // süzgeçlerinden geçen satırların değerleri (Excel gibi); işaretliler bu sütunun ölçütü (yoksa hepsi)
-  openFilter(c) {
+  openFilter(c, tbl) {
+    if (tbl) {   // adlı tablonun kendi süzgeci (make filter to table X): ui.js tblFilter, modernle ortak
+      const si0 = this.wb.active, t0 = (this.wb.sheet.tables || []).find(q => q.name === tbl); if (!t0) return;
+      const anchor = () => { const t = (this.wb.sheets[si0].tables || []).find(q => q.name === tbl); if (!t || !this.grid || this.wb.active !== si0) return null; const rect = this.grid.cellRect(t.r, c); const wr = $('#gridWrap').getBoundingClientRect(); return { left: wr.left + rect.x, top: wr.top + rect.y, bottom: wr.top + rect.y + rect.h, right: wr.left + rect.x + rect.w }; };
+      U.tblFilter(anchor, this.wb, si0, tbl, c);
+      return;
+    }
     const wb = this.wb, si = wb.active, sh = wb.sheet, f = sh.filter; if (!f || c < f.c1 || c > f.c2) return;
     const d = wb.dims(si); const r2 = Math.max(f.r2, d.rows - 1);
     const others = Object.keys(f.crit || {}).filter(k => +k !== c && f.crit[k]).map(k => [+k, new Set(f.crit[k])]);
@@ -2056,7 +2063,7 @@ class App {
         return;
       }
       // Alt+↓ (Excel): süzgeç başlığındaki hücrede ▾ kutusunu açar
-      if (k === 'ArrowDown' && e.altKey) { const sf = this.wb.sheet.filter; if (sf && this.sel.r === sf.r1 && this.sel.c >= sf.c1 && this.sel.c <= sf.c2) { e.preventDefault(); this.openFilter(this.sel.c); return; } }
+      if (k === 'ArrowDown' && e.altKey) { const fh = U.filterHeads(this.wb.sheet).find(f => this.sel.r === f.r && this.sel.c >= f.c1 && this.sel.c <= f.c2); if (fh) { e.preventDefault(); this.openFilter(this.sel.c, fh.name); return; } }
       if (/^Arrow/.test(k)) { e.preventDefault(); this.moveSel(k.slice(5).toLowerCase(), e.shiftKey); return; }
       if (k === 'Enter') { e.preventDefault(); this.moveSel(e.shiftKey ? 'up' : 'enter'); return; }
       if (k === 'Tab') { e.preventDefault(); this.moveSel(e.shiftKey ? 'tabL' : 'tab'); return; }

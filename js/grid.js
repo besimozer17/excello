@@ -84,8 +84,8 @@ class Grid {
       if (Math.abs(x - hx) < tol && Math.abs(y - hy) < tol) return { t: 'handle', r, c };
     }
     // filtre düğmesi
-    const f = this.sh.filter; const cr = this.cellRect(r, c);
-    if (f && r === f.r1 && c >= f.c1 && c <= f.c2 && x > cr.x + cr.w - 22 * Math.max(1, this.z)) return { t: 'filter', r, c };
+    const cr = this.cellRect(r, c);
+    if (x > cr.x + cr.w - 22 * Math.max(1, this.z)) for (const f of (G.UI && G.UI.filterHeads ? G.UI.filterHeads(this.sh) : [])) if (r === f.r && c >= f.c1 && c <= f.c2) return { t: 'filter', r, c, tbl: f.name };
     const dv = this.wb.dvAt(this.si, r, c);
     if (dv && dv.type === 'list' && s && s.r === r && s.c === c && x > cr.x + cr.w - 24) return { t: 'dv', r, c };
     return { t: 'cell', r, c };
@@ -196,11 +196,12 @@ class Grid {
       }
     }
     // filtre düğmeleri
-    const f = sh.filter;
-    if (f && f.r1 >= r0 && f.r1 <= r1) {
+    // sayfa süzgeci + her adlı tablonun kendi süzgeci (make filter to table X)
+    for (const f of (G.UI && G.UI.filterHeads ? G.UI.filterHeads(sh) : [])) if (f.r >= r0 && f.r <= r1 && this.rh(f.r)) {
       for (let c = Math.max(f.c1, c0); c <= Math.min(f.c2, c1); c++) {
-        const x = xs[c - c0] + ws[c - c0], y = this.yOf(f.r1), h = this.rh(f.r1); const s = Math.min(20 * z, h - 4);
-        const active = (f.crit && f.crit[c]) || (f.colors && f.colors[c]); ctx.fillStyle = active ? col.accent : (col.dark ? '#3f3f46' : '#f4f4f5'); ctx.strokeStyle = col.dark ? '#52525b' : '#d4d4d8';
+        if (!ws[c - c0]) continue;
+        const x = xs[c - c0] + ws[c - c0], y = this.yOf(f.r), h = this.rh(f.r); const s = Math.min(20 * z, h - 4);
+        const active = f.on(c); ctx.fillStyle = active ? col.accent : (col.dark ? '#3f3f46' : '#f4f4f5'); ctx.strokeStyle = col.dark ? '#52525b' : '#d4d4d8';
         const bx = x - s - 3, by = y + (h - s) / 2; G.XC && rr(ctx, bx, by, s, s, 4); ctx.fill(); ctx.stroke();
         ctx.strokeStyle = active ? '#fff' : col.headFg; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(bx + s * 0.3, by + s * 0.42); ctx.lineTo(bx + s * 0.5, by + s * 0.62); ctx.lineTo(bx + s * 0.7, by + s * 0.42); ctx.stroke(); ctx.lineWidth = 1;
       }
@@ -528,7 +529,7 @@ class Grid {
       if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H), had: h.t === 'colB' ? h.c in this.sh.colW : h.r in this.sh.rowH }; e.preventDefault(); return; }
       const multi = e.ctrlKey || e.metaKey || this.app.multiMode;
       if (h.t === 'col' && !this.app.pick?.active && !this.editing && !multi) { drag = { t: 'colMove', i: h.c, target: h.c, startX: p.x, moved: false }; e.preventDefault(); return; }
-      if (h.t === 'filter') { e.preventDefault(); this.app.openFilter(h.c); return; }
+      if (h.t === 'filter') { e.preventDefault(); this.app.openFilter(h.c, h.tbl); return; }
       if (h.t === 'dv') { e.preventDefault(); this.app.openDvList(h.r, h.c); return; }
       if (this.app.pick && this.app.pick.active && h.t === 'cell') { e.preventDefault(); this.selectAt(h, e.shiftKey); drag = { t: 'sel' }; return; }
       if (this.editing && h.t === 'cell' && this.canInsertRef()) { e.preventDefault(); this._refAnchor = h; this.insertRef({ r1: h.r, c1: h.c, r2: h.r, c2: h.c }, !this._refIns || this._refIns.end !== this.activeInput().selectionStart); drag = { t: 'ref' }; return; }
@@ -708,7 +709,7 @@ class Grid {
       // dokunma
       e.preventDefault();
       const h = t.h;
-      if (h.t === 'filter') { this.app.openFilter(h.c); return; }
+      if (h.t === 'filter') { this.app.openFilter(h.c, h.tbl); return; }
       if (h.t === 'dv') { this.app.openDvList(h.r, h.c); return; }
       if (h.t !== 'cell') { if (this.editing) this.commitEdit(); this.selectAt(h); return; }
       const s = this.app.sel; const now = Date.now();

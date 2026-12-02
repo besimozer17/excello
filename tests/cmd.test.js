@@ -1736,9 +1736,109 @@ test('adlı tablo (02.12 kullanıcı): make table X · column1=AD · make tablo 
   r = await run(wb, 'make table X'); ok(!r.ok); has(r.error, 'zaten var');
   r = await run(wb, 'table Q add A1=1'); ok(!r.ok); has(r.error, 'tablo yok');
   r = await run(urun(), 'make table W at A2'); ok(!r.ok); has(r.error, 'dolu');
-  r = await run(urun(), 'make table'); ok(!r.ok); has(r.error, 'adı gerekli');
+  wb = urun(); await mustOk(wb, 'make table'); eq(tb(wb, 'Tablo1'), { name: 'Tablo1', r: 1, c: 4, w: 3 }, 'ad yazılmazsa Tablo1 (02.12 sonrası)');
+  await mustOk(wb, 'make tablo'); ok(tb(wb, 'Tablo2'), 'sonraki Tablo2');
   // sayfa hücresine düz atama bozulmadı
   wb = urun(); await mustOk(wb, 'A9 = "düz"'); eq(val(wb, 'A9'), 'düz');
+});
+test('tablo boyutu + renk + kendi süzgeci (02.12 kullanıcı: make tablo name Tablo1 3x4 to K colomn1=1,row1=Kalem · make filter to tablo Tablo1)', async () => {
+  const tb = (wb, n) => (wb.sheets[0].tables || []).find(t => t.name === n);
+  const bd = (wb, a) => { const c = cell(wb, a); return !!(c && c.s && c.s.bd); };
+  // kullanıcının cümleleri BİREBİR: eskiden row1 = ROW sütunu sanılıp tablo 12 581 sütuna uzuyordu ("sonsuz uzuyor")
+  let wb = urun();
+  ok(XCMD.isCommand('make tablo name Tablo1 3x4 to K colomn1=1,row1=Kalem', wb), 'komut sayılır');
+  let r = await mustOk(wb, 'make tablo name Tablo1 3x4 to K colomn1=1,row1=Kalem');
+  eq(tb(wb, 'Tablo1'), { name: 'Tablo1', r: 1, c: 10, w: 3, h: 4 }, '3 sütun × 4 veri satırı, K sütunu, sayfanın üst satırı');
+  eq([val(wb, 'K1'), val(wb, 'K2'), val(wb, 'L2'), val(wb, 'M2'), val(wb, 'N2'), val(wb, 'K3'), val(wb, 'L3')], ['Tablo1', '1', 'Sütun2', 'Sütun3', null, 'Kalem', null], 'column1=1 metin başlık · row1 = 1. veri satırının ilk hücresi');
+  ok(bd(wb, 'K3') && bd(wb, 'M6') && bd(wb, 'K2') && !bd(wb, 'K7') && !bd(wb, 'N3'), 'sabit tablo: bütün hücreleri ince kenarlıklı (boyut görünür)');
+  has(r.messages.join(' '), '3 sütun × 4 satır');
+  ok(XCMD.isCommand('make filter to tablo Tablo1', wb), 'süzgeç komutu sayılır');
+  r = await mustOk(wb, 'make filter to tablo Tablo1'); eq(tb(wb, 'Tablo1').filter, { crit: {}, colors: {} }); has(r.messages.join(' '), '▾');
+  // aynı cümle virgülle / column yazımıyla; tek cümlede renk + süzgeç
+  wb = urun(); await mustOk(wb, 'make tablo name Tablo1 3x4 to K column1=1, row1=Kalem'); eq(tb(wb, 'Tablo1').w, 3);
+  wb = urun(); eq(XCMD.parse('make tablo name Tablo1 3x4 to K color blue filter column1=1, row1=Kalem').errors, []);
+  await mustOk(wb, 'make tablo name Tablo1 3x4 to K color blue filter column1=1, row1=Kalem;5;10');
+  eq([tb(wb, 'Tablo1').style, !!tb(wb, 'Tablo1').filter, bg(wb, 'K2'), val(wb, 'L3'), val(wb, 'M3')], [{ hdr: '#cfe2ff' }, true, '#cfe2ff', 5, 10], 'renk başlıkta, süzgeç, satır soldan sağa');
+  // boyut yazımları
+  for (const f of ['3x4', '3×4', '3*4', '3 x 4', 'size 3x4', 'boyut 3x4', '3 sütun 4 satır', '3 cols 4 rows', '4 rows 3 columns', '3 sütun, 4 satır']) { wb = urun(); await mustOk(wb, 'make table T ' + f + ' at K1'); eq([tb(wb, 'T').w, tb(wb, 'T').h], [3, 4], f); }
+  wb = urun(); await mustOk(wb, 'make tablo 3x4'); eq([tb(wb, 'Tablo1').w, tb(wb, 'Tablo1').h], [3, 4], 'adsız + boyut');
+  // satır yazımları
+  for (const f of ['row1=Ali;30', 'satır1=Ali;30', 'row 1 = Ali;30', 'row1=Ali, 30']) { wb = urun(); await mustOk(wb, 'make table T 2x3 at K1 ' + f); eq([val(wb, 'K3'), val(wb, 'L3')], ['Ali', 30], f); }
+  wb = urun(); await mustOk(wb, 'make table T 2x3 at K1'); await mustOk(wb, 'row2=Veli;40'); eq([val(wb, 'K4'), val(wb, 'L4')], ['Veli', 40], 'tek başına row2= son tabloya');
+  // sabit tabloda ekleme: ilk BOŞ satır; dolunca hata + öneri; büyüt / küçült
+  wb = urun(); await mustOk(wb, 'make table T 2x3 at K1 columns Ad, Yaş'); await mustOk(wb, 'table T add A2=Orta, B2=1');
+  await mustOk(wb, 'table T add Ali, 30'); eq([val(wb, 'K3'), val(wb, 'K4')], ['Ali', 'Orta'], 'boş 1. satıra');
+  await mustOk(wb, 'add Veli, 40 to table T'); eq(val(wb, 'K5'), 'Veli', 'boş 3. satıra');
+  r = await run(wb, 'table T add Can, 50'); ok(!r.ok); has(r.error, 'dolu'); has(r.error, 'table T size 2x4');
+  r = await run(wb, 'table T add A5=x'); ok(!r.ok); has(r.error, 'size 2x5');
+  await mustOk(wb, 'table T size 2x5'); eq(tb(wb, 'T').h, 5); ok(bd(wb, 'K7') && !bd(wb, 'K8'), 'büyüyen satırlar da kenarlıklı');
+  await mustOk(wb, 'table T add Can, 50'); eq(val(wb, 'K6'), 'Can');
+  r = await run(wb, 'resize table T 1x5'); ok(!r.ok); has(r.error, 'küçültülemiyor'); has(r.error, 'L3');
+  await mustOk(wb, 'resize table T 3x6'); eq([tb(wb, 'T').w, tb(wb, 'T').h, val(wb, 'M2')], [3, 6, 'Sütun3']);
+  await mustOk(wb, 'table T size 2x4'); eq([tb(wb, 'T').w, tb(wb, 'T').h, val(wb, 'M2'), bd(wb, 'M3'), bd(wb, 'K7')], [2, 4, null, false, false], 'küçülünce atılan hücrelerin başlık / kenarlığı kalkar');
+  wb = urun(); await mustOk(wb, 'make table T at K1 columns Ad'); await mustOk(wb, 'table T add Ali'); await mustOk(wb, 'table T size 1x3'); eq(tb(wb, 'T').h, 3, 'boyutsuz tablo sabit olur');
+  // sabit tablonun boş satırları: listeye / toplama girmez; ana tablo yutmaz
+  wb = urun(); await mustOk(wb, 'make table X 2x4 at K1 columns Ad, Puan'); await mustOk(wb, 'table X add A1=Ali, B1=5, A3=Can, B3=7');
+  await mustOk(wb, 'list Ad from table X to P'); eq([val(wb, 'P3'), val(wb, 'P4'), val(wb, 'P5')], ['Ali', 'Can', null]);
+  await mustOk(wb, 'sum Puan from table X to R1'); eq(val(wb, 'R1'), 12);
+  await mustOk(wb, 'list Ürün if Fiyat > 2000 to H'); eq([val(wb, 'H2'), val(wb, 'H4'), val(wb, 'H5')], ['Çanta', 'Saat', null], 'ana tablo aynı');
+  wb = urun(); await mustOk(wb, 'make tablo X 3x2 to K'); r = await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 100 to table X'); eq(tb(wb, 'X').h, 3); has(r.messages.join(' '), 'büyüdü');
+  // geri uyum: boyutsuz tablo eskisi gibi (anahtar eklenmez), JSON'da boyut / stil / süzgeç korunur
+  wb = urun(); await mustOk(wb, 'make table X columns Ad'); eq(tb(wb, 'X'), { name: 'X', r: 1, c: 4, w: 1 });
+  // renk / görünüm
+  for (const [f, k, want] of [['color blue', 'hdr', '#cfe2ff'], ['renk mavi', 'hdr', '#cfe2ff'], ['header color red', 'hdr', '#ffc7ce'], ['başlık rengi yeşil', 'hdr', '#c6efce'], ['color #1F4E79', 'hdr', '#1f4e79'], ['body color yellow', 'body', '#fff2a8'], ['rows color green', 'body', '#c6efce'], ['title color pink', 'title', '#fbd3e9'], ['zebra', 'zebra', true], ['şeritli', 'zebra', true], ['zebra green', 'zebra', '#c6efce'], ['border', 'border', true], ['kenarlık', 'border', true]]) {
+    wb = urun(); await mustOk(wb, 'make table T 2x2 at K1 ' + f); eq(tb(wb, 'T').style[k], want, f);
+  }
+  wb = urun(); await mustOk(wb, 'make table T 2x2 at K1 color #1F4E79'); eq(cell(wb, 'K2').s.fc, '#ffffff', 'koyu başlıkta yazı beyaz');
+  wb = urun(); await mustOk(wb, 'make table T 2x4 at K1 zebra'); ok(bg(wb, 'K3') && !bg(wb, 'K4') && bg(wb, 'K5'), 'şeritli satırlar');
+  await mustOk(wb, 'table T color green'); await mustOk(wb, 'color table T red'); eq([tb(wb, 'T').style.hdr, bg(wb, 'L2')], ['#ffc7ce', '#ffc7ce'], 'var olan tabloya renk');
+  await mustOk(wb, 'table T no zebra'); ok(!bg(wb, 'K3'), 'zebra kalkar');
+  await mustOk(wb, 'table T no border'); ok(!bd(wb, 'K3'), 'kenarlık kalkar');
+  wb = urun(); await mustOk(wb, 'make table T at K1 columns Ad, Yaş border body color yellow'); await mustOk(wb, 'add Ali, 30 to table T'); await mustOk(wb, 'table T add Veli, 40');
+  ok(bd(wb, 'K4') && bg(wb, 'L4') === '#fff2a8', 'yeni satır tablonun biçimini alır');
+  r = await run(urun(), 'make table T 2x2 at K1 color blu'); ok(!r.ok); has(r.error, '`blue` mı?');
+  // süzgeç komutları
+  wb = urun(); await mustOk(wb, 'make table S 2x3 at K1');
+  for (const [f, on] of [['add filter to table S', true], ['del filter table S', false], ['filter table S', true], ['remove filter from table S', false], ['table S filter', true], ['filtreyi kaldır tablo S', false], ['süzgeç koy tablo S', true], ['table S no filter', false], ['S tablosuna süzgeç koy', true], ['tablo S süzgecini kaldır', false], ['make filter to S', true], ['turn off filter for table S', false], ['put a filter on table S', true]]) {
+    await mustOk(wb, f); eq(!!tb(wb, 'S').filter, on, f); ok(XCMD.isCommand(f, wb), 'hücreye yazılınca komut: ' + f);
+  }
+  r = await run(wb, 'make filter to tablo Yok'); ok(!r.ok); has(r.error, 'tablo yok');
+  ok(!XCMD.isCommand('Kahve filtre', wb) && !XCMD.isCommand('filter', wb), 'düz metin komut sayılmaz');
+  // iki tablo yan yana: her tablonun KENDİ süzgeci; gizlenen sayfa satırıdır
+  wb = urun(); await mustOk(wb, 'make table A 2x4 at E1 columns Ad, Şehir filter'); await mustOk(wb, 'make table B 2x4 at H1 columns Ürün, Adet filter');
+  for (const x of ['Ali, Ankara', 'Veli, İzmir', 'Can, Ankara']) await mustOk(wb, 'table A add ' + x);
+  for (const x of ['Kalem, 3', 'Silgi, 1', 'Defter, 3']) await mustOk(wb, 'table B add ' + x);
+  const A = tb(wb, 'A'), B = tb(wb, 'B');
+  A.filter.crit = { 1: ['Ankara'] }; wb.applyTblFilter(0, A); eq(A.fr, [3, 5], 'A: İzmir satırı + boş satır gizli');
+  B.filter.crit = { 1: ['3'] }; wb.applyTblFilter(0, B); eq(B.fr, [3, 5], 'B: Silgi + boş');
+  A.filter.crit = { 0: ['Veli'] }; wb.applyTblFilter(0, A); eq([A.fr, B.fr, [...wb.tblHidden(0)].sort()], [[2, 4, 5], [3, 5], [2, 3, 4, 5]], 'süzgeçler ayrı; satır herhangi biri gizliyorsa gizli');
+  ok(wb.isRowHidden(0, 3) && wb.isFiltered(0, 2) && !wb.isRowHidden(0, 1), 'isRowHidden');
+  // satır ekle / sil: tablo konumu, sabit boyut ve süzgeç satırları kayar (tablonun üstüne satır eklenince konum kaymıyordu)
+  wb.shift(0, 'r', 0, 2); eq([A.r, B.r, A.h, A.fr, val(wb, 'E4')], [3, 3, 4, [4, 6, 7], 'Ad'], 'üste 2 satır');
+  wb.shift(0, 'r', 5, 1); eq([A.h, A.fr], [5, [4, 7, 8]], 'tablonun içine eklenen satır tabloyu büyütür');
+  wb.shift(0, 'r', 0, -2); eq([A.r, A.fr], [1, [2, 5, 6]], 'silinen satırlar');
+  wb.shift(0, 'c', 0, 1); eq([A.c, B.c, A.filter.crit], [5, 8, { 0: ['Veli'] }], 'sütun ekle');
+  ok(wb.undo(), 'geri al'); eq(tb(wb, 'A').c, 4);
+  wb.shift(0, 'r', 1, -1); ok(!tb(wb, 'A') && !tb(wb, 'B'), 'başlık satırı silinen tablo kalkar');
+  // kayıt, geri al, kopya
+  wb = urun(); await mustOk(wb, 'make tablo name Tablo1 3x4 to K color blue zebra filter column1=Ad, row1=Kalem');
+  tb(wb, 'Tablo1').filter.crit = { 0: ['Kalem'] }; wb.applyTblFilter(0, tb(wb, 'Tablo1'));
+  const back = XM.Workbook.fromJSON(JSON.parse(JSON.stringify(wb.toJSON())));
+  eq(back.sheets[0].tables, [{ name: 'Tablo1', r: 1, c: 10, w: 3, h: 4, style: { hdr: '#cfe2ff', zebra: true }, filter: { crit: { 0: ['Kalem'] }, colors: {} }, fr: [3, 4, 5] }], 'JSON');
+  ok(back.isRowHidden(0, 3) && back.cell(0, 5, 12) && back.cell(0, 5, 12).s.bd, 'gizli satır + boş satırın kenarlığı (trimEmpty atmaz)');
+  const cp = XM.cloneSheet(wb.sheets[0]); cp.tables[0].filter.crit[0].push('x'); eq(tb(wb, 'Tablo1').filter.crit[0], ['Kalem'], 'cloneSheet derin kopya');
+  wb = urun(); const before = J(wb.toJSON()); await mustOk(wb, 'make tablo X 3x4 to K color blue filter'); ok(wb.undo()); eq(J(wb.toJSON()), before, 'Ctrl+Z boyut / renk / süzgeci de geri alır');
+  wb = urun(); await mustOk(wb, 'make table X 2x2 at K1'); await mustOk(wb, 'make filter to table X'); ok(wb.undo()); ok(!tb(wb, 'X').filter, 'süzgeç komutu geri alınır');
+  // sonsuz uzama: uzak sütun adresi hata verir, tablo büyümez
+  wb = urun(); r = await run(wb, 'make tablo X add ABC1=a'); ok(!r.ok); has(r.error, 'anlaşılmadı'); eq((wb.sheets[0].tables || []).length, 0);
+  r = await run(urun(), 'make tablo X 0x4'); ok(!r.ok); has(r.error, '0x4');
+  r = await run(urun(), 'make tablo X 2x2 at K1 row3=a'); ok(!r.ok); has(r.error, 'make table X 2x3');
+  r = await run(urun(), 'make tablo X 2x2 at K1 row1=a;b;c'); ok(!r.ok); has(r.error, '3x2');
+  // speak + then + hücreye komut
+  wb = urun(); r = await mustOk(wb, 'please make a table named T 3x4 at K1'); eq([tb(wb, 'T').w, tb(wb, 'T').h], [3, 4]);
+  wb = urun(); await mustOk(wb, 'make table Q 2x2 at K1 then add Ali, 3 to table Q then color them green'); eq([val(wb, 'K3'), bg(wb, 'L3')], ['Ali', '#c6efce']);
+  wb = urun(); await mustOk(wb, 'make table L 3x2 at K1 then make filter to table L'); ok(tb(wb, 'L').filter);
+  wb = urun(); await mustOk(wb, 'create a new table called Satis with 3 columns and 4 rows at K1'); eq([tb(wb, 'Satis').w, tb(wb, 'Satis').h], [3, 4]);
 });
 test('here / buraya: sonuç tıklanan hücreye (02.12 kullanıcı: list D when >7 color green here)', async () => {
   const sc = () => mk({ Sayfa1: [['Ürün', 'Fiyat', 'Adet', 'Puan'], ['Kalem', 15, 3, 9], ['Çanta', 2500, 1, 5], ['Defter', 40, 5, 8], ['Laptop', 3500, 2, 10], ['Saat', 2100, 1, 3]] });
