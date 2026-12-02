@@ -803,7 +803,7 @@ test('CARDS: kategoriler eksiksiz, TR adlar XF.FN\'den, örnekler örnek kitapta
   wb.code += '\n' + XCMD.CARDS.filter(c => c.kind === 'def' && !/def (Tutar|KDV|UygunMu|H|Ortalama)\(/.test(c.template)).map(c => c.template).join('\n') + '\ndef Buyuk(x): return x.upper()\n';
   for (const c of XCMD.CARDS.filter(c => c.kind === 'command')) {
     const w2 = XCMD.sample(); w2.code = wb.code; w2.sheets.push(new XM.Sheet('Rapor'));
-    const r = await run(w2, c.template, { chooseTerm: 'Kalem', pick: async () => [1, 2], pickImage: async () => [{ data: 'data:image/png;base64,iVBORw0KGgo=', ext: 'png', w: 4, h: 4 }], confirm: async () => true });
+    const r = await run(w2, c.template, { chooseTerm: 'Kalem', pick: async () => [1, 2], pickImage: async () => [{ data: 'data:image/png;base64,iVBORw0KGgo=', ext: 'png', w: 4, h: 4 }], confirm: async () => true, active: /\b(here|buraya|burada)\b/.test(c.template) ? { r: 40, c: 20 } : undefined });
     ok(r.ok, `kart çalışmalı: ${c.template} → ${r.error}`);
   }
 });
@@ -1694,6 +1694,64 @@ test('without / wot / except / hariç: hücre = o satır, değer = o değerin sa
   wb = urun(); await mustOk(wb, 'all color green without laptop'); ok(!bg(wb, 'A5') && bg(wb, 'B5') && bg(wb, 'A4'), 'yerinde: değerli hücre değişmez');
   let r = await run(urun(), 'list A to K without laptp'); ok(!r.ok); has(r.error, '«Laptop» mı?');
   r = await run(urun(), 'list A, B to K without A, B'); ok(!r.ok); has(r.error, 'hepsi dışarıda');
+});
+test('adlı tablo (02.12 kullanıcı): make table X · column1=AD · make tablo X add A1=Kerem, A2=öztürk colom1=AD · add A5,B5,C3 to H and table X', async () => {
+  const tb = (wb, n) => (wb.sheets[0].tables || []).find(t => t.name === n);
+  // kullanıcının cümleleri, aynı kitapta sırayla
+  let wb = urun();
+  ok(XCMD.isCommand('make table X', wb) && XCMD.isCommand('make tablo X add A1=Kerem, A2=öztürk', wb), 'komut sayılır');
+  await mustOk(wb, 'make table X'); eq(tb(wb, 'X'), { name: 'X', r: 1, c: 4, w: 3 }, 'ana tablonun (A:C) sağına, bir boş sütunla: ad E1, başlık E2');
+  eq([val(wb, 'E1'), val(wb, 'E2'), val(wb, 'G2'), !!bg(wb, 'E2')], ['X', 'Sütun1', 'Sütun3', true]);
+  await mustOk(wb, 'column1=AD'); eq(val(wb, 'E2'), 'AD', 'tek başına column1 = son tablo');
+  await mustOk(wb, 'make tablo Kişi add A1=Kerem , A2=öztürk colom1=AD'); const K = tb(wb, 'Kişi'); eq([K.c, K.w], [8, 1]);
+  eq([val(wb, 'I1'), val(wb, 'I2'), val(wb, 'I3'), val(wb, 'I4')], ['Kişi', 'AD', 'Kerem', 'öztürk'], 'virgülsüz sonraki atama ayrı');
+  // A5, B5, C3 = sayfanın değerleri: H'ye alt alta, X'e yan yana
+  wb = urun(); await mustOk(wb, 'make table X columns Ad, Fiyat, Adet');
+  let r = await mustOk(wb, 'add A5,B5,C3 to H and table X');
+  eq([val(wb, 'E3'), val(wb, 'F3'), val(wb, 'G3')], ['Laptop', 3500, 1], 'X: tek satır');
+  wb = urun(); await mustOk(wb, 'add A5, B5, C3 to H'); eq([val(wb, 'H2'), val(wb, 'H3'), val(wb, 'H4')], ['Laptop', 3500, 1], 'hücre adresi = değer (eskiden "A5" yazısı)');
+  wb = urun(); await mustOk(wb, 'add "A5" to H'); eq(val(wb, 'H2'), 'A5', 'tırnakla metin');
+  // ana tablo adlı tabloyu yutmaz; adlı tablodan okuma
+  wb = urun(); await mustOk(wb, 'make table Kisi columns Ad, Yaş add Ali, 30 add Veli, 45');
+  eq([val(wb, 'E3'), val(wb, 'F4')], ['Ali', 45]);
+  r = await mustOk(wb, 'list Ürün if Fiyat > 2000 to K'); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], ['Çanta', 'Laptop', 'Saat'], 'ana tablo aynı');
+  wb = urun(); await mustOk(wb, 'make table Kisi columns Ad, Yaş add Ali, 30 add Veli, 45'); await mustOk(wb, 'list Ad if Yaş > 40 from table Kisi to K'); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'K4')], ['Ad', 'Veli', null], 'from table: başlık tablonun başlık satırına');
+  wb = urun(); await mustOk(wb, 'make table Kisi columns Ad, Yaş add Ali, 30'); await mustOk(wb, 'list table Kisi to K'); eq([val(wb, 'K2'), val(wb, 'L2'), val(wb, 'K3'), val(wb, 'L3'), val(wb, 'K4')], ['Ad', 'Yaş', 'Ali', 30, null], 'list table X = hepsi');
+  // liste sonucu tabloya
+  wb = urun(); await mustOk(wb, 'make table Pahali columns Ürün, Fiyat'); await mustOk(wb, 'list Ürün, Fiyat if Fiyat > 2000 to table Pahali'); eq([val(wb, 'E3'), val(wb, 'F5'), val(wb, 'E6')], ['Çanta', 2100, null]);
+  await mustOk(wb, 'add Kalem, 15 to table Pahali'); eq([val(wb, 'E6'), val(wb, 'F6')], ['Kalem', 15], 'altına satır');
+  // düzenleme, genişleme, ad değiştirme, silme, liste
+  wb = urun(); await mustOk(wb, 'make table X columns Ad'); await mustOk(wb, 'table X add A1=Kerem, B1=25 column2=Yaş');
+  eq([tb(wb, 'X').w, val(wb, 'F2'), val(wb, 'F3')], [2, 'Yaş', 25], 'sağa genişler');
+  await mustOk(wb, 'add B2=Öztürk to table X'); eq(val(wb, 'F4'), 'Öztürk', 'add …= to table X');
+  r = await mustOk(wb, 'tables'); has(r.messages.join(' '), '«X»');
+  await mustOk(wb, 'rename table X to Kisiler'); eq([tb(wb, 'Kisiler') && val(wb, 'E1'), tb(wb, 'X')], ['Kisiler', undefined]);
+  await mustOk(wb, 'del table Kisiler'); eq([val(wb, 'E1'), val(wb, 'E3'), (wb.sheets[0].tables || []).length, val(wb, 'A2')], [null, null, 0, 'Kalem']);
+  // yer, kayıt, geri al
+  wb = urun(); await mustOk(wb, 'make table Y at H5 columns A1, B1'); eq([val(wb, 'H5'), val(wb, 'H6'), tb(wb, 'Y').r], ['Y', 'A1', 5]);
+  const back = XM.Workbook.fromJSON(JSON.parse(JSON.stringify(wb.toJSON()))); eq(back.sheets[0].tables, [{ name: 'Y', r: 5, c: 7, w: 2 }], 'JSON kaydı');
+  wb = urun(); const before = J(wb.toJSON()); await mustOk(wb, 'make table Z'); ok(wb.undo()); eq(J(wb.toJSON()), before, 'Ctrl+Z tabloyu da kaldırır');
+  // hatalar
+  wb = urun(); await mustOk(wb, 'make table X');
+  r = await run(wb, 'make table X'); ok(!r.ok); has(r.error, 'zaten var');
+  r = await run(wb, 'table Q add A1=1'); ok(!r.ok); has(r.error, 'tablo yok');
+  r = await run(urun(), 'make table W at A2'); ok(!r.ok); has(r.error, 'dolu');
+  r = await run(urun(), 'make table'); ok(!r.ok); has(r.error, 'adı gerekli');
+  // sayfa hücresine düz atama bozulmadı
+  wb = urun(); await mustOk(wb, 'A9 = "düz"'); eq(val(wb, 'A9'), 'düz');
+});
+test('here / buraya: sonuç tıklanan hücreye (02.12 kullanıcı: list D when >7 color green here)', async () => {
+  const sc = () => mk({ Sayfa1: [['Ürün', 'Fiyat', 'Adet', 'Puan'], ['Kalem', 15, 3, 9], ['Çanta', 2500, 1, 5], ['Defter', 40, 5, 8], ['Laptop', 3500, 2, 10], ['Saat', 2100, 1, 3]] });
+  const H8 = { active: { r: 7, c: 7 } }, col = wb => [8, 9, 10, 11].map(r => val(wb, 'H' + r));
+  let wb = sc(); await mustOk(wb, 'list D when >7 color green'); ok(bg(wb, 'A2') && !val(wb, 'H8'), 'here yoksa tablo boyanır (eski)');
+  wb = sc(); await mustOk(wb, 'list D when >7 color green here', H8); eq(col(wb), [9, 8, 10, null]); ok(bg(wb, 'H8') && !bg(wb, 'A2'), 'yazılan boyanır, tablo değil');
+  for (const f of ['list D when > 7 here', 'here list D if D > 7', 'list D buraya if Puan > 7', 'list Puan when > 7 burada']) { wb = sc(); await mustOk(wb, f, H8); eq(col(wb), [9, 8, 10, null], f); }
+  wb = sc(); await mustOk(wb, 'list Ürün, Puan if Puan > 7 buraya', H8); eq([val(wb, 'H8'), val(wb, 'I8'), val(wb, 'H10')], ['Kalem', 9, 'Laptop']);
+  wb = sc(); await mustOk(wb, 'add Kerem, Ali here', H8); eq([val(wb, 'H8'), val(wb, 'H9')], ['Kerem', 'Ali']);
+  wb = sc(); await mustOk(wb, 'list "here" to K'); eq(val(wb, 'K2'), 'here', 'tırnak içi sayılmaz');
+  let r = await run(sc(), 'list D here to K', H8); ok(!r.ok); has(r.error, 'birlikte yazılmaz');
+  r = await run(sc(), 'list D here'); ok(!r.ok); has(r.error, 'tıklayın');
+  ok(XCMD.isCommand('list D when > 7 color green here', sc()), 'komut sayılır'); eq(XCMD.parse('list D when > 7 color green here').errors, []);
 });
 test('hesap + them / also / except / hücreye hesap (30.11 kullanıcı)', async () => {
   const rows = () => [['Kod', 'Ürün', 'Adet', 'Fiyat', 'Renk', 'Oran'], ['K1', 'Kalem', 3, 10, 'Mavi', 2], ['K2', 'Defter', 5, 25, 'Sarı', 4], ['K3', 'Silgi', 2, 5, 'Ak', 10]];

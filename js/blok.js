@@ -53,7 +53,7 @@ const KIND = {
   graph: ['Grafik', 'act'], gaxis: ['Grafik parçası', 'act'], pic: ['Görsel', 'act'], from: ['Kaynak sayfa', 'sel'], lookup: ['Bul ve getir', 'act'],
   raw: ['Anlaşılmadı', 'raw'], formula: ['Formül', 'fx'], fto: ['Sütuna', 'out'], frows: ['Satırlar', 'sel'], def: ['def', 'fn'],
   // canlı kural / canlı liste adımları (motorun extras türleri): şeritte «?» yerine adıyla görünür
-  rule: ['Kural', 'act'], rules: ['Kurallar', 'act'], delrule: ['Kural sil', 'act'], copyrule: ['Kural kopyala', 'act'],
+  table: ['Tablo', 'act'], rule: ['Kural', 'act'], rules: ['Kurallar', 'act'], delrule: ['Kural sil', 'act'], copyrule: ['Kural kopyala', 'act'],
   live: ['Canlı', 'out'], lives: ['Canlı listeler', 'act'], dellive: ['Canlı liste sil', 'act'], same: ['Aynı satır', 'sel']
 };
 const AGGK = new Set(['sum', 'avg', 'count', 'min', 'max']);
@@ -347,7 +347,7 @@ function defTemplate(ctx, multiline) {
 // ================= Palet tanımları =================
 // Açıklama ve örnek metinleri TEK kaynaktan gelir: XCMD.CARDS (panelin Komut Sözlüğü ile aynı girdiler). Burada yalnız
 // «palet parçası / kutu türü → sözlük girdisi» eşlemesi durur; ikinci bir açıklama listesi tutulmaz.
-const CARD_OF = { fn: 'w-call', defnew: 'w-def', def: 'w-def', rows: 'w-rows', if: 'w-if', all: 'w-all', choose: 'w-choose-col', append: 'w-appendsheet', new: 'w-new', to: 'w-to', wot: 'w-wot', only: 'w-only', copy: 'w-copyall', duplicate: 'w-duplicate',
+const CARD_OF = { table: 'w-table', fn: 'w-call', defnew: 'w-def', def: 'w-def', rows: 'w-rows', if: 'w-if', all: 'w-all', choose: 'w-choose-col', append: 'w-appendsheet', new: 'w-new', to: 'w-to', wot: 'w-wot', only: 'w-only', copy: 'w-copyall', duplicate: 'w-duplicate',
   color: 'w-color', del: 'w-del', move: 'w-move', movepos: 'k-move-row', movecol: 'k-move-col', list: 'w-list', sum: 'w-sum', avg: 'w-avg', count: 'w-count', min: 'w-min', max: 'w-max', chain: 'w-chain',
   'g-src': 'w-list', 'g-copy': 'w-copy', 'g-expr': 'w-expr', 'g-apply': 'w-apply', 'g-pick': 'w-choose-n', 'g-pickask': 'w-choose', 'g-chooseif': 'w-choose-if', 'g-unique': 'w-unique', 'g-sort': 'w-sort', 'g-top': 'w-top', 'g-bottom': 'w-bottom',
   'g-tocol': 'g-to-col', 'g-tocell': 'g-to-cell', 'g-append': 'w-append', 'g-name': 'w-name', 'g-link': 'w-link', name: 'w-name', link: 'w-link', unique: 'w-unique', sort: 'w-sort', top: 'w-top', bottom: 'w-bottom', apply: 'w-apply',

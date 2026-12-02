@@ -19,6 +19,7 @@ class Sheet {
     this.dv = [];          // veri doğrulama
     this.charts = [];      // grafikler
     this.lives = [];       // canlı listeler (js/cmd.js: list … to Sayfa2!A1 live)
+    this.tables = [];      // adlı tablolar (js/cmd.js: make table X): { name, r: başlık satırı, c: ilk sütun, w: sütun sayısı }
     this.images = [];      // hücrelere bağlı görseller
     this.filter = null;    // {r1,c1,r2,c2, crit:{col:[değerler]}}
     this.freezeR = 0; this.freezeC = 0;
@@ -35,6 +36,7 @@ function cloneSheet(s) {
   n.cf = JSON.parse(JSON.stringify(s.cf)); n.dv = JSON.parse(JSON.stringify(s.dv)); n.charts = JSON.parse(JSON.stringify(s.charts));
   n.images = (s.images || []).map(x => ({ ...x }));
   n.lives = JSON.parse(JSON.stringify(s.lives || []));
+  n.tables = (s.tables || []).map(t => ({ ...t }));
   n.filter = s.filter ? JSON.parse(JSON.stringify(s.filter)) : null;
   n.freezeR = s.freezeR; n.freezeC = s.freezeC; n.sectionTemplate = !!s.sectionTemplate; n.grid = s.grid;
   return n;
@@ -697,7 +699,7 @@ class Workbook {
       sheets: this.sheets.map(s => ({
         name: s.name, cells: Array.from(s.cells, ([k, c]) => [k, c.v, c.f, c.s]),
         colW: dcopy(s.colW), rowH: dcopy(s.rowH), hiddenR: [...s.hiddenR], hiddenC: [...s.hiddenC], filterR: [...s.filterR],
-        merges: dcopy(s.merges), cf: dcopy(s.cf), dv: dcopy(s.dv), charts: dcopy(s.charts), images: dcopy(s.images), lives: s.lives && s.lives.length ? dcopy(s.lives) : undefined, filter: dcopy(s.filter), freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
+        merges: dcopy(s.merges), cf: dcopy(s.cf), dv: dcopy(s.dv), charts: dcopy(s.charts), images: dcopy(s.images), lives: s.lives && s.lives.length ? dcopy(s.lives) : undefined, tables: s.tables && s.tables.length ? dcopy(s.tables) : undefined, filter: dcopy(s.filter), freezeR: s.freezeR, freezeC: s.freezeC, sectionTemplate: !!s.sectionTemplate, grid: s.grid
       }))
     };
   }
@@ -708,6 +710,7 @@ class Workbook {
       for (const [k, v, f, st] of so.cells) s.cells.set(k, { v: v == null ? null : v, f: f == null ? null : f, s: st || null });
       Object.assign(s, { colW: dcopy(so.colW) || {}, rowH: dcopy(so.rowH) || {}, merges: dcopy(so.merges) || [], cf: dcopy(so.cf) || [], dv: dcopy(so.dv) || [], charts: dcopy(so.charts) || [], images: dcopy(so.images) || [], lives: Array.isArray(so.lives) ? dcopy(so.lives) : [], filter: dcopy(so.filter) || null, freezeR: so.freezeR || 0, freezeC: so.freezeC || 0, sectionTemplate: so.sectionTemplate === true, grid: so.grid !== false });
       s.hiddenR = new Set(so.hiddenR || []); s.hiddenC = new Set(so.hiddenC || []); s.filterR = new Set(so.filterR || []);
+      s.tables = Array.isArray(so.tables) ? dcopy(so.tables) : [];
       wb.sheets.push(s);
     }
     if (!wb.sheets.length) wb.sheets.push(new Sheet('Sayfa1'));

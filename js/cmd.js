@@ -658,17 +658,41 @@ function sumKind(f, c, r) {
 }
 // İlk dolu satır başlıktır (dolu hücrelerinin hepsi metinse); veri, başlığın altından ilk tamamen boş satıra kadar sürer.
 // Sütunlarının üstünü toplayan formül (SUM(D2:D15) vb.) içeren satırlar özet satırıdır, veri sayılmaz.
-function table(wb, si) {
+// adlı tablo (make table X): adımın kaynağı `from table X` iken table(wb, si) o tablonun alanını verir
+let TBL_OV = null;
+function tblSpan(sh, t) {   // adlı tablonun satır aralığı: ad hücresi (başlığın üstü) .. son dolu bitişik satır
+  const has = r => { for (let c = t.c; c < t.c + t.w; c++) if (filled(sh.cells.get(key(r, c)))) return true; return false; };
+  let r = t.r + 1; while (r < t.r + 1048576 && has(r)) r++;
+  return { r1: Math.max(0, t.r - 1), r2: r - 1, c1: t.c, c2: t.c + t.w - 1 };
+}
+function table(wb, si, nt) {
   const sh = wb.sheets[si];
   const T = { si, hr: -1, c0: 0, c1: -1, cols: [], start: 0, last: -1, dataLast: -1, rows: [], rowSet: new Set(), summary: new Map(), byKey: new Map(), types: new Map() };
   if (!sh) return T;
+  if (!nt && TBL_OV && TBL_OV.si === si && TBL_OV.sheet === sh) nt = TBL_OV.t;
   // taşan dizi sonuçları (FİLTRE / canlı liste) da tablonun hücresidir
   const SP = sh._spill && sh._spillVer === wb.ver && sh._spill.size ? sh._spill : null;
   const spF = k => { const x = SP.get(k); return !!x && x.v != null && x.v !== ''; };
-  const isF = SP ? (k => filled(sh.cells.get(k)) || spF(k)) : (k => filled(sh.cells.get(k)));
+  // ana tablo aranırken adlı tabloların hücreleri sayılmaz (aynı sayfada ayrı tablo)
+  const NS = !nt && sh.tables && sh.tables.length ? sh.tables.map(t => tblSpan(sh, t)) : null;
+  const inN = NS ? (k => { const r = kr(k), c = kc(k); return NS.some(g => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2); }) : null;
+  const isF0 = SP ? (k => filled(sh.cells.get(k)) || spF(k)) : (k => filled(sh.cells.get(k)));
+  const isF = inN ? (k => !inN(k) && isF0(k)) : isF0;
+  if (nt) {   // adlı tablo: başlık nt.r, sütunlar nt.c .. nt.c + nt.w - 1
+    T.named = nt.name; T.hr = nt.r; T.c0 = nt.c; T.c1 = nt.c + nt.w - 1; T.start = nt.r + 1;
+    for (let c = T.c0; c <= T.c1; c++) {
+      const h = wb.value(si, nt.r, c), header = h == null || X.isErr(h) ? '' : String(h).trim();
+      T.cols.push({ index: c, letter: X.colName(c), header });
+      if (header && !T.byKey.has(norm(header))) T.byKey.set(norm(header), c);
+    }
+    let r = T.start; const has = rr => { for (let c = T.c0; c <= T.c1; c++) if (isF0(key(rr, c))) return true; return false; };
+    while (has(r)) { T.rows.push(r); T.rowSet.add(r); r++; }
+    T.last = r - 1; T.dataLast = T.rows.length ? T.rows[T.rows.length - 1] : T.hr;
+    return T;
+  }
   let r0 = Infinity;
-  for (const [k, c] of sh.cells) if (filled(c)) { const r = kr(k); if (r < r0) r0 = r; }
-  if (r0 === Infinity) return T;
+  for (const [k, c] of sh.cells) if (filled(c) && !(inN && inN(k))) { const r = kr(k); if (r < r0) r0 = r; }
+  if (r0 === Infinity) return NS && sh.tables.length === 1 ? table(wb, si, sh.tables[0]) : T;   // sayfada yalnız bir adlı tablo varsa o
   const d = wb.dims(si);
   const rowCells = r => { const out = []; for (let c = 0; c < d.cols; c++) if (isF(key(r, c))) out.push(c); return out; };
   const allText = (r, cs) => cs.every(c => { const v = wb.value(si, r, c); return typeof v === 'string' && v.trim() !== ''; });
@@ -2017,6 +2041,22 @@ function isCommandCore(text, ctx) {
   const defs = codeDefsOf(ctx); const dIdx = defs ? new Set(Object.keys(defs).map(norm)) : null;
   const wb = ctx && ctx.sheets ? ctx : null; let T = null;
   if (wb) { try { T = table(wb, wb.active); } catch (e) { T = null; } }
+  // adlı tablo komutları (hücreye yazılınca da): make table X · column1=AD · table X add … · tables · del / rename table X
+  { let TB = null; try { TB = parseTable(t); } catch (e) { TB = null; }
+    if (TB) {
+      if (TB.errs.length) return false;
+      const R = TB.R, anyT = !!wb && wb.sheets.some(s => s.tables && s.tables.length);
+      if (R.op === 'make') return !!R.name;
+      if (R.op === 'list') return anyT && /\s/.test(t);   // tek sözcük (Tablolar) hücreye yazılmış başlık olabilir: list tables / show tables
+      if (R.last) return !!wb && ((wb.sheets[wb.active].tables || []).length > 0 || (!!T && T.hr >= 0));
+      return !!wb && !!findTbl(wb, R.name, wb.active);
+    }
+    // list Ad from table X: sütunlar o tablodan denetlenir
+    const ft = /(?:^|\s)(?:from|in|of)\s+(?:table|tablo)\s+([\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(t) || /^\s*(?:list|get)\s+(?:table|tablo)\s+([\p{L}_][\p{L}\p{N}_.\-]*)/iu.exec(t);
+    if (wb && ft) { const x = findTbl(wb, ft[1], wb.active); if (!x) return false; T = table(wb, x.si, x.t); }
+    // … to table X / and table X: tablo varsa hedef sayılır (denetimde sütun hedefiyle aynı)
+    const tt = /(\s+(?:and|ve)\s+(?:to\s+)?|\s*,\s*(?:to\s+)?|\s+(?:to|into)\s+)(?:table|tablo|tablosuna)\s+([\p{L}_][\p{L}\p{N}_.\-]*)(?=\s|$)/iu.exec(t);
+    if (wb && tt) { if (!findTbl(wb, tt[2], wb.active)) return false; if (!/\sto\s/i.test(t.replace(tt[0], ' '))) return isCommandCore(t.replace(tt[0], ' to ZZ'), ctx); } }
   if (/^(lookup|bul)\s+\$?[A-Z]{1,3}\$?[1-9]\d*\b/i.test(t)) return true;
   let P; try { P = parse(itLine(t, 'A1')); } catch (e) { return false; }   // sonraki adımlardaki `it` = önceki adımın hücreleri
   if (P.errors.length && wb) { const t2 = protectTypos(cleanText(t), P, wb, defs); if (t2) { try { P = parse(t2); } catch (e) { return false; } } }
@@ -3870,6 +3910,238 @@ const STYLE_TEXT_W = new Set(['text', 'yazi', 'font']), STYLE_BOLD_W = new Set([
 const RTYPE_TR = { gt: '>', lt: '<', ge: '>=', le: '<=', eq: '==', ne: '!=', between: 'arasında', contains: 'içerir', notcontains: 'içermez', begins: 'ile başlar', ends: 'ile biter', blank: 'boş', notblank: 'dolu',
   dup: 'yinelenen', unique: 'benzersiz', top: 'en büyük', bottom: 'en küçük', above: 'ortalamanın üstü', below: 'ortalamanın altı', neg: 'negatif', date: 'tarih', formula: 'formül', scale: 'renk skalası', bar: 'veri çubuğu', icons: 'simgeler' };
 // `rule …` · `rules` · `del rule 2` adımını ayrıştırır; kural adımı değilse null
+// ================= adlı tablo (aynı sayfada ayrı tablo): make table X · table X add A1=Kerem · column1=AD · add … to table X =================
+// X = tablonun adı. Tablo: ad hücresi (kalın) + altında başlık satırı + veri satırları; sheet.tables'ta { name, r: başlık satırı, c, w } tutulur.
+// Tablo içi adres: A1 = tablonun 1. sütunu, 1. veri satırı (sayfanın A1'i değil). column1 / col2 / sütun3 / kolon1 = o sütunun başlığı.
+const TBL_NAME = '("[^"]+"|\'[^\']+\'|[\\p{L}_][\\p{L}\\p{N}_.\\-]*)';
+const TBL_WORD = '(?:table|tablo|tabloyu|tablosu|tablosuna)';
+const unq = s => /^["']/.test(s) ? s.slice(1, -1) : s;
+function parseTable(src) {
+  const t = cleanText(src), s = t.trim();
+  // tek başına başlık ataması: column1=AD · col2=Soyad, col3=Yaş → son kurulan / düzenlenen adlı tablo (yoksa ana tablo)
+  if (/^(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*\d+\s*[=:]/iu.test(s)) return tblBody({ kind: 'table', op: 'edit', word: s.split(/[\s\d=:]/)[0], name: null, last: true }, s);
+  if (!/(^|[\s,])(table|tablo|tabloyu|tablosu|tablosuna|tables|tablolar)(?![\p{L}\p{N}_])/iu.test(s)) return null;
+  let m;
+  if ((m = /^(tables|tablolar|(?:list|show|göster|goster)\s+(?:tables|tablolar))$/iu.exec(s))) return { R: { kind: 'table', op: 'list', word: m[1] }, errs: [] };
+  if ((m = new RegExp('^(del|delete|remove|drop|sil|kald[ıi]r)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '$', 'iu').exec(s))) return { R: { kind: 'table', op: 'del', word: m[1], name: unq(m[2]) }, errs: [] };
+  if ((m = new RegExp('^(?:rename\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '|' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+rename)\\s+(?:to\\s+|as\\s+)?' + TBL_NAME + '$', 'iu').exec(s))) return { R: { kind: 'table', op: 'rename', word: 'rename', name: unq(m[1] || m[2]), to: unq(m[3]) }, errs: [] };
+  // add A1=Kerem, B1=25 to table X (atamalı) = table X add …
+  if ((m = new RegExp('^(add|ekle|set)\\s+(.+?)\\s+(?:to|into|in)\\s+' + TBL_WORD + '\\s+' + TBL_NAME + '$', 'iu').exec(s)) && /=/.test(m[2].replace(/"[^"]*"|'[^']*'/g, ''))) {
+    return tblBody({ kind: 'table', op: 'edit', word: m[1], name: unq(m[3]) }, 'add ' + m[2]);
+  }
+  let rest = null, word = null;
+  if ((m = new RegExp('^(make|create|build|olu[sş]tur|yap|kur)\\s+(?:a\\s+|an\\s+|the\\s+)?(?:new\\s+|yeni\\s+)?' + TBL_WORD + '(?![\\p{L}\\p{N}_])\\s*(.*)$', 'iu').exec(s))) { word = m[1]; rest = m[2]; }
+  else if ((m = new RegExp('^' + TBL_WORD + '\\s+(?:yap|olu[sş]tur|kur)(?![\\p{L}\\p{N}_])\\s*(.*)$', 'iu').exec(s))) { word = 'tablo yap'; rest = m[1]; }
+  else if ((m = new RegExp('^(?:(?:in|inside|into|to)\\s+)?' + TBL_WORD + '\\s+' + TBL_NAME + '\\s+(.+)$', 'iu').exec(s)) && /^(add|ekle|set|columns?|cols?|col[a-zçğıöşü]*\s*\d|kolon|s[uü]tun|header|ba[sş]l[ıi]k|[A-Za-z]{1,3}\d+\s*=|[A-Za-z]\s*=)/iu.test(m[2])) {
+    return tblBody({ kind: 'table', op: 'edit', word: 'table', name: unq(m[1]) }, m[2]);
+  }
+  if (rest == null) return null;
+  const R = { kind: 'table', op: 'make', word, name: null };
+  // ad: make table X · make table name X · make table "Satış 2026"
+  const KWS = /^(add|ekle|at|konum|columns?|cols?|with|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]klar)(?![\p{L}\p{N}_])/iu;
+  rest = rest.trim();
+  m = new RegExp('^(?:(?:name|named|ad[ıi]?|isim|called)\\s+)?' + TBL_NAME + '(?=\\s|,|$)', 'iu').exec(rest);
+  if (m && !KWS.test(rest) && !/^[^\s=]+\s*=/.test(rest)) { R.name = unq(m[1]); rest = rest.slice(m[0].length); }
+  return tblBody(R, rest);
+}
+// tablonun gövdesi: name X · at E1 · columns Ad, Soyad · column1=AD · add A1=Kerem, A2=Öztürk · add Ali, 25 (yeni satır)
+function tblBody(R, body) {
+  const errs = []; R.cols = []; R.sets = []; R.rows = []; R.at = null;
+  let s = body, mode = R.op === 'make' ? 'cols' : 'add', cur = null, i = 0;
+  // değer: virgüle, sonraki anahtar sözcüğe ya da sonraki atamaya (… A2=öztürk colom1=AD) kadar
+  const VAL = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,]*?)(?=\s*,|\s+(?:add|ekle|columns?|cols?|at)\s|\s+(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*(?:\d+|[A-Za-z])\s*[=:]|\s+[A-Za-z]{1,3}[1-9]\d{0,6}\s*[=:]|\s*$)/iu;
+  const val = x => {
+    x = x.trim(); if (/^["']/.test(x)) return { v: x.slice(1, -1), quoted: true };
+    if (/^(?:[^\s!]+!)?\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}$/.test(x)) return { v: x, ref: x };
+    const it = valItem(null, x, 0, 0); return it.kind === 'num' ? { v: it.num } : it.kind === 'date' ? { v: it.serial, date: true } : { v: x };
+  };
+  while (s.length && i++ < 500) {
+    s = s.replace(/^[\s,]+/, ''); if (!s) break;
+    let m;
+    if (!R.name && (m = new RegExp('^(?:name|named|ad[ıi]?|isim|called)\\s+' + TBL_NAME, 'iu').exec(s))) { R.name = unq(m[1]); s = s.slice(m[0].length); continue; }
+    if ((m = /^(?:at|konum|yer|to|in)\s+\$?([A-Za-z]{1,3})\$?([1-9]\d{0,6})(?![\p{L}\p{N}_])/iu.exec(s))) { R.at = { r: +m[2] - 1, c: X.colIndex(m[1].toUpperCase()) }; s = s.slice(m[0].length); continue; }
+    // atama: column1=AD · col 2 = Soyad · sütun3: Yaş · A1=Kerem · B=Soyad (B sütununun başlığı)
+    if ((m = /^(?:(col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k)\s*(\d+|[A-Za-z](?![\p{L}\p{N}_]))|([A-Za-z]{1,3})([1-9]\d{0,6})|([A-Za-z]))\s*[=:]\s*/iu.exec(s))) {
+      const rest = s.slice(m[0].length), v = VAL.exec(rest), raw = v ? v[1] : rest;
+      if (!raw.trim()) { errs.push({ msg: `\`${m[0].trim()}\` sonrasında değer gerekli (ör. column1=Ad · A1=Kerem)` }); break; }
+      if (m[1]) {
+        const n = /^\d+$/.test(m[2]) ? +m[2] - 1 : X.colIndex(m[2].toUpperCase());
+        if (n < 0 || n > 200) { errs.push({ msg: `\`${m[0].trim()}\`: sütun numarası 1'den başlar` }); break; }
+        R.sets.push({ kind: 'hdr', i: n, v: val(raw).v });
+      } else if (m[3]) R.sets.push({ kind: 'cell', i: X.colIndex(m[3].toUpperCase()), row: +m[4] - 1, val: val(raw) });
+      else R.sets.push({ kind: 'hdr', i: X.colIndex(m[5].toUpperCase()), v: val(raw).v });
+      s = rest.slice(raw.length); continue;
+    }
+    if ((m = /^(columns?|cols?|with|ile|kolonlar|s[uü]tunlar|headers?|ba[sş]l[ıi]klar)(?![\p{L}\p{N}_=])\s*/iu.exec(s))) { mode = 'cols'; s = s.slice(m[0].length); continue; }
+    if ((m = /^(add|ekle|row|sat[ıi]r|values?)(?![\p{L}\p{N}_])\s*/iu.exec(s))) { mode = 'add'; cur = null; s = s.slice(m[0].length); continue; }
+    const v = VAL.exec(s);
+    if (!v || !v[1].trim()) { errs.push({ msg: `\`${s.split(/\s/)[0]}\` anlaşılmadı (tablo: make table X · columns Ad, Soyad · column1=Ad · add A1=Kerem, A2=Öztürk · add Ali, 25)` }); break; }
+    if (mode === 'cols') R.cols.push(val(v[1]).v);
+    else { if (!cur) { cur = []; R.rows.push(cur); } cur.push(val(v[1])); }
+    s = s.slice(v[1].length);
+  }
+  return { R, errs };
+}
+function findTbl(wb, name, si) {
+  const f = fold(String(name).trim()), out = [];
+  wb.sheets.forEach((sh, k) => (sh.tables || []).forEach(t => { if (fold(t.name) === f) out.push({ si: k, t }); }));
+  return out.find(x => x.si === si) || out[0] || null;
+}
+function mustTbl(wb, name, si) {
+  const x = findTbl(wb, name, si); if (x) return x;
+  const all = []; wb.sheets.forEach(sh => (sh.tables || []).forEach(t => all.push(t.name)));
+  fail(`«${name}» adında tablo yok` + (all.length ? hint(name, all) + ' (tablolar: ' + all.join(', ') + ')' : '; kurmak için: make table ' + name));
+}
+const TBL_HDR = { b: true, bg: '#dbe9f7' }, TBL_TITLE = { b: true };
+function tblCellVal(wb, si, x) {
+  if (x.ref) {
+    const m = /^(?:([^\s!]+)!)?\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(x.ref), k = m[1] ? wb.sheetIndex(m[1]) : si;
+    if (k < 0) fail(`\`${x.ref}\`: «${m[1]}» sayfası yok`);
+    const a = parseAddrRef(m[2] + m[3]), o = wb.cell(k, a.r, a.c), v = wb.value(k, a.r, a.c);
+    return { v: v == null ? null : v, s: o && o.s && o.s.nf ? { nf: o.s.nf } : null };
+  }
+  return { v: x.v, s: x.date ? { nf: 'dd.mm.yyyy' } : null };
+}
+async function doTable(ctx, R) {
+  const wb = ctx.wb, si = ctx.si, res = ctx.res, sh = wb.sheets[si], rec = { kind: 'write', cells: [], count: 0, sheet: sh.name };
+  if (!sh.tables) sh.tables = [];
+  const put = (k, r, c, d) => { wb.setCell(k, r, c, d); if (k === si) rec.cells.push([r, c]); };
+  const area = (k, t) => { const g = tblSpan(wb.sheets[k], t); return X.addr(g.r1, g.c1) + ':' + X.addr(g.r2, g.c2); };
+  const done = () => { rec.count = rec.cells.length; res.steps.push(rec); ctx.chain = null; };
+  if (R.op === 'list') {
+    const all = []; wb.sheets.forEach((s2, k) => (s2.tables || []).forEach(t => all.push(`«${t.name}» ${s2.name}!${area(k, t)} (${t.w} sütun, ${table(wb, k, t).rows.length} satır)`)));
+    res.messages.push(all.length ? 'Tablolar: ' + all.join(' · ') : 'Adlı tablo yok. Kurmak için: make table X'); return done();
+  }
+  if (R.op === 'del') {
+    const x = mustTbl(wb, R.name, si), g = tblSpan(wb.sheets[x.si], x.t); wb.snapSheet(x.si);
+    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
+      if (r < x.t.r) { const v = wb.value(x.si, r, c); if (!(c === x.t.c && v != null && fold(String(v)) === fold(x.t.name))) continue; }   // yalnız ad hücresi
+      put(x.si, r, c, null);
+    }
+    wb.sheets[x.si].tables = wb.sheets[x.si].tables.filter(t => fold(t.name) !== fold(x.t.name));
+    res.messages.push(`«${x.t.name}» tablosu silindi (${X.addr(g.r1, g.c1)}:${X.addr(g.r2, g.c2)}).`); return done();
+  }
+  if (R.op === 'rename') {
+    const x = mustTbl(wb, R.name, si);
+    if (fold(R.to) !== fold(x.t.name) && findTbl(wb, R.to, x.si)) fail(`«${R.to}» adında tablo zaten var`);
+    wb.snapSheet(x.si); const t = wb.sheets[x.si].tables.find(q => fold(q.name) === fold(x.t.name)), old = t.name;
+    const v = t.r > 0 ? wb.value(x.si, t.r - 1, t.c) : null;
+    if (v != null && fold(String(v)) === fold(old)) put(x.si, t.r - 1, t.c, { v: R.to, s: TBL_TITLE });
+    t.name = R.to; res.messages.push(`«${old}» tablosunun adı «${R.to}» oldu.`); return done();
+  }
+  // make / edit
+  let k = si, t;
+  const need = () => Math.max(R.cols.length, ...R.sets.map(q => q.i + 1), ...R.rows.map(r => r.length), 0);
+  if (R.op === 'make') {
+    if (!R.name) fail('Tablonun adı gerekli: make table Kişiler (ya da make table name Kişiler)');
+    if (/^[A-Za-z]{1,3}[1-9]\d*$/.test(R.name)) fail(`«${R.name}» hücre adresine benziyor; tablo adı olarak başka bir ad yazın (ör. make table Liste)`);
+    const ex = findTbl(wb, R.name, si); if (ex) fail(`«${R.name}» adında tablo zaten var (${wb.sheets[ex.si].name}!${area(ex.si, ex.t)}). Eklemek için: table ${R.name} add …`);
+    const w = need() || 3, dataN = Math.max(R.rows.length, ...R.sets.filter(q => q.kind === 'cell').map(q => q.row + 1), 0);
+    let tr, tc;   // ad hücresi
+    if (R.at) { tr = R.at.r; tc = R.at.c; }
+    else {
+      // var olan her şeyin sağına, bir boş sütun bırakarak (aynı sayfada ayrı tablo); sayfa boşsa A1
+      let maxC = -1, minR = Infinity; for (const [kk, cl] of sh.cells) if (filled(cl)) { maxC = Math.max(maxC, kc(kk)); minR = Math.min(minR, kr(kk)); }
+      for (const q of sh.tables) maxC = Math.max(maxC, q.c + q.w - 1);
+      tc = maxC < 0 ? 0 : maxC + 2; tr = minR === Infinity ? 0 : minR;
+    }
+    if (tc + w > KC) fail('Tablo sayfanın sağ sınırını aşıyor; at ile başka yer yazın');
+    const busy = []; for (let r = tr; r <= tr + 1 + dataN; r++) for (let c = tc; c < tc + w; c++) if (filled(wb.cell(si, r, c))) busy.push(X.addr(r, c));
+    if (busy.length) fail(`«${R.name}» tablosunun yeri dolu (${busy.slice(0, 4).join(', ')}${busy.length > 4 ? '…' : ''}); boş bir yer yazın: make table ${R.name} at ${X.addr(tr, tc + w + 1)}`);
+    for (const q of sh.tables) { const g = tblSpan(sh, q); if (!(tc + w - 1 < g.c1 || tc > g.c2 || tr + 1 + dataN < g.r1 || tr > g.r2 + 1)) fail(`Bu yer «${q.name}» tablosuyla çakışıyor; at ile başka yer yazın`); }
+    wb.snapSheet(si);
+    t = { name: R.name, r: tr + 1, c: tc, w }; wb.sheets[si].tables.push(t);
+    put(si, tr, tc, { v: R.name, s: TBL_TITLE });
+    for (let j = 0; j < w; j++) put(si, t.r, tc + j, { v: R.cols[j] != null && R.cols[j] !== '' ? R.cols[j] : 'Sütun' + (j + 1), s: TBL_HDR });
+  } else {
+    if (R.last && !R.name) {
+      // column1=AD tek başına: son kullanılan adlı tablo; sayfada adlı tablo yoksa ana tablonun başlığı
+      const nts = sh.tables || [];
+      if (!nts.length) {
+        const T0 = table(wb, si); if (T0.hr < 0 || !T0.cols.length) fail('`' + R.word + '`: bu sayfada başlıklı tablo yok; önce tablo kurun (make table X columns Ad, Soyad)');
+        if (R.sets.some(q => q.kind !== 'hdr')) fail('Hücre yazmak için tabloyu belirtin: table X add A1=…');
+        wb.snapSheet(si);
+        for (const q of R.sets) { const c = T0.c0 + q.i; if (c > T0.c1 + 1) fail(`Tabloda ${q.i + 1}. sütun yok (${T0.cols.length} sütun var)`); const o = wb.cell(si, T0.hr, c); put(si, T0.hr, c, { v: q.v, s: (o && o.s) || { b: true } }); }
+        res.messages.push('Başlık değişti: ' + R.sets.map(q => `${X.colName(T0.c0 + q.i)} = ${q.v}`).join(', ') + '.'); return done();
+      }
+      R.name = (nts.find(q => sh.lastTbl && fold(q.name) === fold(sh.lastTbl)) || nts[nts.length - 1]).name;
+    }
+    const x = mustTbl(wb, R.name, si); k = x.si; wb.snapSheet(k); t = wb.sheets[k].tables.find(q => fold(q.name) === fold(x.t.name));
+    R.cols.forEach((h, j) => R.sets.push({ kind: 'hdr', i: j, v: h }));   // table X columns Ad, Soyad: başlıklar sırayla
+  }
+  const wsh = wb.sheets[k];
+  // tabloyu sağa genişletme (başlık / hücre / satır yeni sütuna giderse)
+  const grow = n => {
+    if (n <= t.w) return;
+    const g = tblSpan(wsh, t);
+    for (let j = t.w; j < n; j++) for (let r = t.r; r <= Math.max(g.r2, t.r); r++) if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosu sağa genişleyemiyor: ${X.addr(r, t.c + j)} dolu`);
+    for (let j = t.w; j < n; j++) put(k, t.r, t.c + j, { v: 'Sütun' + (j + 1), s: TBL_HDR });
+    t.w = n;
+  };
+  for (const q of R.sets) if (q.kind === 'hdr') { grow(q.i + 1); put(k, t.r, t.c + q.i, { v: q.v, s: TBL_HDR }); }
+  for (const q of R.sets) if (q.kind === 'cell') { grow(q.i + 1); const d = tblCellVal(wb, si, q.val); put(k, t.r + 1 + q.row, t.c + q.i, { v: d.v, s: d.s }); }
+  let added = 0;
+  for (const row of R.rows) {
+    grow(row.length); const r = table(wb, k, t).last + 1;
+    for (let j = 0; j < t.w; j++) if (filled(wb.cell(k, r, t.c + j))) fail(`«${t.name}» tablosunun altı dolu (${X.addr(r, t.c + j)}); satır eklenemiyor`);
+    row.forEach((x, j) => { const d = tblCellVal(wb, si, x); put(k, r, t.c + j, { v: d.v, s: d.s }); });
+    added++;
+  }
+  const T3 = table(wb, k, t), span = X.addr(t.r - 1, t.c) + ':' + X.addr(Math.max(T3.last, t.r), t.c + t.w - 1), heads = T3.cols.map(c => c.header).join(', ');
+  let msg = R.op === 'make'
+    ? `«${t.name}» tablosu kuruldu (${span}): ${heads}.` + (T3.rows.length ? ` ${T3.rows.length} satır.` : '') + ` Eklemek için: table ${t.name} add A1=…, B1=… · add … to table ${t.name}`
+    : `«${t.name}» tablosu güncellendi (${span})` + (added ? `: ${added} satır eklendi` : '') + '.';
+  if (k !== si) msg += ` (sayfa: ${wsh.name})`;
+  wsh.lastTbl = t.name;   // tek başına column1=AD bu tabloya
+  res.messages.push(msg); done();
+}
+// adımın içinde: `to table X` (hedef) · `and table X` (ek hedef) · `from table X` / `in table X` (kaynak) · `list table X` (= list all from table X)
+function extractTblRefs(src) {
+  const mask = x => x.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, q => '_'.repeat(q.length));
+  let out = src, toT = null, fromT = null, m;
+  const blank = (a, b) => { out = out.slice(0, a) + ' '.repeat(b - a) + out.slice(b); };
+  const NM = '([\\p{L}_][\\p{L}\\p{N}_.\\-]*|_+)';
+  const nameAt = (a, b) => unq(src.slice(a, b).trim());
+  let re = new RegExp('(\\s+(?:and|ve)\\s+(?:to\\s+)?|\\s*,\\s*(?:to\\s+)?|(?:^|\\s)(?:to|into)\\s+(?:the\\s+)?)' + TBL_WORD + '\\s+' + NM + '(?=\\s|$)', 'iu');
+  if ((m = re.exec(mask(out)))) { const ns = m.index + m[0].length - m[2].length; toT = { name: nameAt(ns, ns + m[2].length), s: m.index, e: m.index + m[0].length }; blank(m.index, m.index + m[0].length); }
+  re = new RegExp('(?:^|\\s)(?:from|in|of|içinden|icinden)\\s+(?:the\\s+)?' + TBL_WORD + '\\s+' + NM + '(?=\\s|$)', 'iu');
+  if ((m = re.exec(mask(out)))) { const ns = m.index + m[0].length - m[1].length; fromT = { name: nameAt(ns, ns + m[1].length), s: m.index, e: m.index + m[0].length }; blank(m.index, m.index + m[0].length); }
+  else {
+    re = new RegExp('^(\\s*(?:list|get|copy|sum|avg|average|count|min|max|show|göster|goster|listele)\\s+)' + TBL_WORD + '\\s+' + NM + '(?=\\s|$)', 'iu');
+    if ((m = re.exec(mask(out)))) { const a = m[1].length, ns = m[0].length - m[2].length; fromT = { name: nameAt(ns, ns + m[2].length), s: a, e: m[0].length, bare: true }; blank(a, m[0].length); }
+  }
+  if (!toT && !fromT) return null;
+  if (fromT && fromT.bare && /^\s*\S+\s*(?:$|to\s|->|then\s|if\s|where\s)/i.test(out.replace(/\s+/g, ' '))) out = out.replace(/^(\s*\S+)/, '$1 all');
+  return { rest: out, toT, fromT };
+}
+async function tblTo(ctx, st) {
+  const wb = ctx.wb, x = mustTbl(wb, st.toTbl.name, ctx.si), base = Object.assign({}, st, { toTbl: null });
+  if (st.to != null || st.new) await execStepMain(ctx, base);   // asıl hedef (to H) önce: add A5, B5, C3 to H and table X
+  else if (!st.values && !(st.list || st.copySrc || (st.src && st.src.length) || st.all)) fail('`to table ' + x.t.name + '`: tabloya ne yazılacak? (ör. add Ali, 25 to table ' + x.t.name + ' · list Ad, Yaş if Yaş > 30 to table ' + x.t.name + ')');
+  if (st.values) {
+    const row = st.values.items.map(v => v.quoted ? { v: v.v, quoted: true } : v.kind === 'num' ? { v: v.num } : v.kind === 'date' ? { v: v.serial, date: true } : /^(?:[^\s!]+!)?\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}$/.test(v.v) ? { v: v.v, ref: v.v } : { v: v.v });
+    return doTable(ctx, { kind: 'table', op: 'edit', name: x.t.name, cols: [], sets: [], rows: [row] });
+  }
+  // liste / kopya: tablonun altındaki ilk boş satırdan, tablonun 1. sütunundan (başlıksız, yalnız veri)
+  const r = table(wb, x.si, x.t).last + 1, a = X.addr(r, x.t.c);
+  const st2 = x.si === ctx.si ? Object.assign({}, base, { to: a, toRef: null, toMode: null, names: null }) : Object.assign({}, base, { to: wb.sheets[x.si].name, toRef: a, toMode: null, names: null });
+  await execStepMain(ctx, st2);
+  const T3 = table(wb, x.si, x.t); let lastC = x.t.c + x.t.w - 1;
+  for (const rr of T3.rows) for (let c = lastC + 1; c < lastC + 30 && filled(wb.cell(x.si, rr, c)); c++) lastC = c;
+  if (lastC > x.t.c + x.t.w - 1) {
+    wb.snapSheet(x.si); const t = wb.sheets[x.si].tables.find(q => fold(q.name) === fold(x.t.name));
+    for (let j = t.w; j <= lastC - t.c; j++) if (!filled(wb.cell(x.si, t.r, t.c + j))) wb.setCell(x.si, t.r, t.c + j, { v: 'Sütun' + (j + 1), s: TBL_HDR });
+    t.w = lastC - t.c + 1;
+  }
+  ctx.res.messages.push(`«${x.t.name}» tablosuna yazıldı (${a}'dan aşağı).`);
+}
+async function tblFrom(ctx, st) {
+  const wb = ctx.wb, x = mustTbl(wb, st.fromTbl.name, ctx.si), prev = TBL_OV;
+  const st2 = Object.assign({}, st, { fromTbl: null });
+  if (x.si !== ctx.si && !st2.from) st2.from = { sheet: wb.sheets[x.si].name };
+  TBL_OV = { si: x.si, sheet: wb.sheets[x.si], t: x.t };
+  try { return await execStepMain(ctx, st2); } finally { TBL_OV = prev; }
+}
 function parseRule(src) {
   let tk; try { tk = lex(src, true); } catch (e) { return null; }
   if (!tk.length) return null;
@@ -5460,6 +5732,16 @@ function rewriteRandNum(src) {
   return { src: lead + 'list ' + Array(cols).fill(expr).join(', ') + rest, count, expr };
 }
 function parseStep(src, off, index, errors) {
+  // adlı tablo komutu (make table X · table X add … · del table X · tables): kendi çözümleyicisi
+  const TB = parseTable(src);
+  if (TB) {
+    for (const e of TB.errs) errors.push({ step: index, msg: e.msg, s: off, e: off + src.length });
+    const st = emptyStep(index, src, off);
+    st.extras = [Object.assign(TB.R, { s: off, e: off + src.length })]; st.core = false; st.text = src;
+    st.blocks.push({ kw: 'table', word: TB.R.word || 'table', s: off + (src.length - src.trimStart().length), e: off + src.trimEnd().length, extra: true });
+    st.spans.push({ s: off + (src.length - src.trimStart().length), e: off + (src.length - src.trimStart().length) + String(TB.R.word || 'table').length, type: 'kw' });
+    return st;
+  }
   if (/\bmath\./.test(src)) src = mathPy(src);
   if (/\bimport\s+random\b|\brandom\.\w/.test(src)) src = src.replace(/\brandom\.(random|randint|uniform|randrange|choice)\b/g, '$1');   // random.randint(1, 100) = randint(1, 100)
   const RN = /^\s*(?:(?:list|get)\s+)?(?:random|rastgele|rand)(?![\p{L}\p{N}_(])/iu.test(src) ? rewriteRandNum(src) : null; if (RN) src = RN.src;
@@ -5469,6 +5751,12 @@ function parseStep(src, off, index, errors) {
   { const m = /^(\s*)(?:(?:list|get)\s+)?([\p{L}_][\p{L}\p{N}_]*\(\s*\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}(?:\s*,\s*\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})*\s*\))(\s+to\s.*)$/u.exec(src); if (m) src = m[1] + 'list (' + m[2] + ')' + m[3]; }
   const SR = extractSameRow(src); const src0 = src; if (SR) src = SR.rest;
   const EX = extractExcept(src); if (EX) src = EX.rest;
+  // here / buraya / burada (= to <tıklanan hücre>): yer çalışırken bilinir (seçili hücre); tırnak içindekiler sayılmaz
+  let HR = null;
+  { const masked = src.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/g, m => '_'.repeat(m.length)), m = /(^|\s)(here|buraya|burada|bura)(?=\s|$)/iu.exec(masked);
+    if (m) { const s0 = m.index + m[1].length; HR = { word: m[2], s: s0, e: s0 + m[2].length }; src = src.slice(0, s0) + ' '.repeat(m[2].length) + src.slice(HR.e); } }
+  // to table X · and table X · from table X · list table X (adlı tablo)
+  const TR = /(^|[\s,])(table|tablo|tabloyu|tablosu|tablosuna)\s/iu.test(src) ? extractTblRefs(src) : null; if (TR) src = TR.rest;
   const LV = /^\s*(rule|kural|copy\s+rules?|kopyala\s+kural|lives|canl[ıi]lar|(del|delete|sil|remove|kald[ıi]r)\s+(live|canl[ıi]|lives|canl[ıi]lar))(?![\p{L}\p{N}_])/iu.test(src) ? null : extractLive(src); if (LV) src = LV.rest;
   const VL = extractValues(src);
   const st = parseStepX(rewriteSet(VL ? VL.rest : src), off, index, errors);
@@ -5502,6 +5790,15 @@ function parseStep(src, off, index, errors) {
     st.spans.sort((a, b) => a.s - b.s);
   }
   if (RN) st.rnd = { count: RN.count, expr: RN.expr };
+  if (HR) {
+    st.here = HR; st.spans.push({ s: off + HR.s, e: off + HR.e, type: 'kw' }); st.spans.sort((a, b) => a.s - b.s);
+    st.blocks.push({ kw: 'to', word: HR.word, s: off + HR.s, e: off + HR.e, here: true, extra: true }); st.blocks.sort((a, b) => a.s - b.s);
+  }
+  if (TR) {
+    if (TR.toT) { st.toTbl = TR.toT; st.spans.push({ s: off + TR.toT.s, e: off + TR.toT.e, type: 'kw' }); st.blocks.push({ kw: 'to', word: 'table', s: off + TR.toT.s, e: off + TR.toT.e, extra: true }); }
+    if (TR.fromT) { st.fromTbl = TR.fromT; st.spans.push({ s: off + TR.fromT.s, e: off + TR.fromT.e, type: 'kw' }); st.blocks.push({ kw: 'from', word: 'table', s: off + TR.fromT.s, e: off + TR.fromT.e, extra: true }); }
+    st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
+  }
   st.text = src0; return st;
 }
 // `Sayfa2!Fiyat` (sütun adının başında sayfa) = `from Sayfa2`. Hedef (`to Sayfa2!E`) ve hücre / aralık (`Sayfa2!B2:B10`) başvurusu
@@ -5865,7 +6162,9 @@ async function execValues(ctx, st) {
     const hs = headerNames(T).filter(hh => { const b = norm(hh); return b !== a0 && b !== own && (lev(a0, b) === 1 || swapped(a0, b)); }).sort((p, q) => q.length - p.length);
     if (hs.length) fail(`\`${x.v}\` tablonun sütunu değil; \`${hs[0]}\` mı? Değer olarak yazmak için tırnak içine alın: ${word} "${x.v}" …`);
   }
-  const data = vals.map(x => [x.kind === 'num' ? { v: x.num, s: {} } : x.kind === 'date' ? { v: x.serial, s: { nf: 'dd.mm.yyyy' } } : { v: x.v, s: {} }]);
+  // tırnaksız hücre adresi (add A5, B5, C3 to H): o hücrenin değeri (tırnakla yazılırsa metin: "A5")
+  const refV = x => { if (x.quoted || x.kind !== 'word' || !/^(?:[^\s!]+!)?\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}$/.test(x.v)) return null; const d = tblCellVal(wb, ti, { ref: x.v }); return { v: d.v, s: d.s || {} }; };
+  const data = vals.map(x => [refV(x) || (x.kind === 'num' ? { v: x.num, s: {} } : x.kind === 'date' ? { v: x.serial, s: { nf: 'dd.mm.yyyy' } } : { v: x.v, s: {} })]);
   const names = st.names ? st.names.map(g => g.v) : null;
   if (names && names.length > 1) fail(`\`name\`: değer listesi tek sütuna yazılır; tek başlık yazın (ör. name ${names[0]})`);
   const n0 = res.messages.length;
@@ -6040,6 +6339,17 @@ async function execStep(ctx, st) {
   if (addr && Array.isArray(keep) && !st.del && !st.move) ctx.chain = keep;
 }
 async function execStepMain(ctx, st) {
+  const tb = st.extras && st.extras.find(x => x.kind === 'table');
+  if (tb) return doTable(ctx, tb);
+  // here: sonuç tıklanan hücreye (list D when > 7 color green here)
+  if (st.here) {
+    const a = ctx.home != null ? ctx.homeActive : ctx.opts.active, w = '`' + st.here.word + '`';
+    if (st.to != null || st.new) fail(w + ' ile `to` / `new` birlikte yazılmaz; biri yeter (here = tıkladığınız hücre)');
+    if (!a || a.r == null) fail(w + ': önce sonucun yazılacağı boş hücreye tıklayın (ya da to K1 yazın)');
+    st = Object.assign({}, st, { to: X.addr(a.r, a.c), toRef: null, toMode: null, here: null });
+  }
+  if (st.fromTbl) return tblFrom(ctx, st);   // list Ad from table X
+  if (st.toTbl) return tblTo(ctx, st);       // add A5, B5, C3 to H and table X
   const ru =st.extras && st.extras.find(x => ['rule', 'rules', 'delrule', 'lives', 'dellive', 'copyrule'].includes(x.kind));
   if (ru) return ru.kind === 'rule' ? doRuleMulti(ctx, ru) : ru.kind === 'rules' ? doRules(ctx, ru) : ru.kind === 'delrule' ? doDelRule(ctx, ru) : ru.kind === 'lives' ? doLives(ctx, ru) : ru.kind === 'dellive' ? doDelLive(ctx, ru) : doCopyRule(ctx, ru);
   if (st.live && (st.values || (st.extras && st.extras.length) || st.append)) fail('`live`: canlı liste (list … to Sayfa2!A1 live) ya da canlı boyama (color red if Fiyat > 3000 live) olur; değer listesi, grafik / görsel ve append Sayfa ile olmaz');
@@ -6711,6 +7021,7 @@ function buildCards() {
   W('fn-to', SD, 'Fonksiyon() to', '', 'Tanımlı fonksiyonu hesaplar ama sonucu kendi sütununa değil, yazdığınız hedefe yazar.', 'Tutar() to K name Toplam');
   W('apply', SD, 'apply', 'with, uygula', 'Listelenen sütunun her değerine bir fonksiyon uygular.', 'list Fiyat apply KDV() to K name Vergi');
   W('to', SH, 'to', '', 'Hedef: sütun (to K ya da to Net), hücre (to K5: oradan aşağı), sayfa (to Rapor) ya da sayfadaki hücre (to Sayfa2!B3). Dolu hücre varsa önce sorar.', 'list Ürün to K', { ex2: 'to K5 · to Rapor · to Sayfa2!B3 · to Sayfa2 to D · to D in Sayfa2 · to column K · to sheet Rapor' });
+  W('here', SH, 'here', 'buraya, burada', 'Sonucu TIKLADIĞINIZ hücreye yazar (oradan aşağı). Renk, koşul, name ile birleşir; to ile birlikte yazılmaz.', 'list D when > 7 color green here', { ex2: 'list Ürün, Puan if Puan > 7 buraya · add Kerem, Ali here' });
   W('append', SH, 'append to', 'add to, ekle', 'Altına ekler: hedef sütunda son dolu hücrenin ALTINA yazar (üzerine yazmaz). Baştan yazmak için set / to. to yazmadan da olur: append K (K bir sayfa adı değilse sütundur). Değer listesi: add gemi, uçak to F.', 'list Ürün choose 1,3 append to K name GEREKLİ');
   W('same', SH, 'same row', 'same rows, aynı, aynı satır, karşısına, yanına, beside', 'Karşısına yazar: kaynak satır kaçsa hedefte de o satıra (uymayan satırlar boş kalır, eski değerleri silinmez). Hedef sütun olmalı (to K · to Sayfa2!K: aynı satır numarası); sort / top / unique / choose 1,3 ve append to ile birlikte olmaz.', 'list Ürün, Fiyat if Fiyat > 500 same row to K name Kalem, Pahalı');
   W('when', SB, 'when', 'olunca', 'Önünde color yoksa if ile aynıdır (süzgeç): list A when > 10. color cümlesinden sonra renk koşuludur: color red Pahalı when Fiyat > 800 → yalnız koşula uyan satırların o hücreleri boyanır (koşul kaynak satırın değerleriyle; value da olur). Adımda ikinci bir if, color cümlesinin hemen ardındaysa o da renk koşuludur; tek if her zaman süzgeçtir.', 'list Ürün, Fiyat if Fiyat > 500 to K name Kalem, Pahalı color green Kalem color red Pahalı when Fiyat > 800');
@@ -6730,6 +7041,7 @@ function buildCards() {
   W('graph-type', SG, 'Grafik türü · size', 'sütun çubuk çizgi pasta alan dağılım', 'Tür: column bar line pie area scatter doughnut stacked. Boyut: size 8x15 (hücre) ya da size 480x300 (piksel).', 'add pie graph to K1 x Ürün y Tutar size 6x14');
   W('pic', SG, 'pic', 'picture, image, resim, görsel', 'Hücreye görsel ekler; dosya penceresi açılır. size 300x200, size 4x6 (hücre), fit (sığdır), from clipboard (panodan).', 'add pic to K2', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
   W('pic-edit', SG, 'Görseli düzenleme', 'sürükle, boyutla', 'Görseli sürükleyip taşıyın; seçip sağ alt tutamaçtan boyutlayın (Shift: serbest oran); Delete siler. Sağ tık: Kes · Kopyala · Öne getir · Arkaya gönder · Hücreye sığdır · Özgün boyut · Değiştir… · Sil. Ctrl+V ya da dosyayı sayfaya bırakmak da ekler; modern görünümde "Görsel" düğmesi ve "Görseller" şeridi vardır. Asistan sekmesi açıkken yapıştırılan görsel asistana, değilken tabloya gider.', 'add pic to K2 size 300x200', { need: 'file', ex2: 'add pic from clipboard to K2 fit' });
+  W('table', SL, 'make table', 'tablo yap, create table, table X add, column1=, add … to table X, from table X, del table, rename table, tables', 'AYNI sayfada adlı, ayrı bir tablo kurar (yeni sayfa için new). X = tablonun adı. Var olan her şeyin sağına bir boş sütun bırakarak kurulur (yer için: at E1). Başlık: columns Ad, Soyad ya da column1=Ad (tek başına column1=Ad son tabloya). Hücre: add A1=Kerem, A2=Öztürk (tablonun 1. sütunu, 1. ve 2. veri satırı). Satır: add Ali, 25 to table X; add A5, B5, C3 to H and table X (sayfanın A5, B5, C3 değerleri H sütununa alt alta, X tablosuna yan yana tek satır). Okuma: list Ad from table X to K · list table X to K.', 'make table Kişiler add A1=Kerem, A2=Öztürk column1=Ad', { ex2: 'make table X columns Ad, Soyad, Yaş · table X add Ali, Veli, 30 · add A5, B5, C3 to H and table X · list Ad from table X to K · rename table X to Y · del table X · tables' });
   W('lookup', SL, 'lookup', 'bul', 'Bir hücreyi arama kutusu yapar: o hücreye yazdığınız değer başka sayfada (in yazılmazsa aynı sayfada) aranır, istediğiniz sütunlar yanına canlı formülle gelir. Hücre yerine sütun yazarsanız her satır için arar (DÜŞEYARA gibi).', 'lookup P1 in Sayfa2 get Fiyat, Kategori to Q1', { ex2: 'lookup B19 get Müşteri and Fiyat to C19 and D19 (her sütun kendi hücresine; by yazılmazsa B19\'un altındaki / değerin bulunduğu sütunda arar) · lookup P1 in Sayfa2 get all' });
   W('lookup-col', SL, 'lookup Sütun … to Sütun', 'bul', 'Sütun boyu arama: etkin tablonun her satırındaki değer kaynakta aranır, getirilen sütun hedef sütunun aynı satırına canlı formülle (EĞERHATA(İNDİS(…;KAÇINCI(…)))) yazılır. Çok sütun yan yana; name başlık; dolu hedefte onay sorulur. in yazılmazsa aynı sayfada aranır.', 'lookup Ürün in Sayfa2 get Kategori to K', { ex2: 'bul Ürün in Sayfa2 getir Fiyat, Kategori to K name Birim, Tür · lookup Ürün get Fiyat to G (aynı sayfada)' });
   W('get', SK, 'get', 'al, getir', 'Hücre / aralık değerini alır ve hedefe yazar (get = list): get E2:E5 to K1 · get Sayfa2!B2 to K1 (başka sayfadan) · get D2:E4 to K1 (çok sütun yan yana). lookup içinde getirilecek sütunlardır (get all = hepsi).', 'get E2:E5 to K1', { ex2: 'get Sayfa2!B2:B4 to K1 · lookup P1 in Sayfa2 get Kategori' });

@@ -343,6 +343,7 @@ async function readExcelJS(buf) {
   if (meta && meta.sheets) meta.sheets.forEach(ms => {
     const s = wb.sheets.find(x => x.name === ms.name); if (!s) return;
     s.charts = ms.charts || []; if (ms.cf && !s.cf.length) s.cf = ms.cf;
+    if (Array.isArray(ms.tables)) s.tables = ms.tables.filter(t => t && typeof t.name === 'string' && t.r >= 0 && t.c >= 0 && t.w >= 1).map(t => ({ name: t.name, r: t.r, c: t.c, w: t.w }));
     if (Array.isArray(ms.lives)) s.lives = ms.lives.filter(L => L && typeof L.f === 'string' && typeof L.cmd === 'string' && typeof L.src === 'string' && L.r >= 0 && L.c >= 0);
     // kural sırası ve türleri tutuyorsa komut metni geri konur (Excel'de kural eklenip silindiyse dokunulmaz)
     // kural üstverisi (kaynak komut metni · canlı): Excel kaydederken kuralları alana göre yeniden sıralar → tür + alanla eşlenir,
@@ -631,10 +632,11 @@ async function writeExcelJS(wb, fmt) {
     if (s.cf.some(ru => ru.src || ru.live)) ms.cfx = s.cf.map(ru => ru.src || ru.live ? Object.assign({ t: ru.type, g: [ru.range.r1, ru.range.c1, ru.range.r2, ru.range.c2].join(','), src: ru.src || null, live: !!ru.live }, ru.liveOf ? { lo: ru.liveOf } : {}, ru.followLive ? { fl: ru.followLive } : {}) : null);
     // canlı listeler (list … to Sayfa2!A1 live): formül Excel'de de canlıdır; kayıt, Excello'da tablo büyüyünce formülü yeniden kurmak için
     if (s.lives && s.lives.length) ms.lives = s.lives.map(L => { const o = Object.assign({}, L); delete o.off; return o; });
+    if (s.tables && s.tables.length) ms.tables = s.tables.map(t => ({ name: t.name, r: t.r, c: t.c, w: t.w }));   // adlı tablolar (make table X)
     meta.sheets.push(ms);
   }
   if (wb.code && String(wb.code).trim()) meta.code = String(wb.code);
-  if (meta.code || meta.sheets.some(m => (m.charts && m.charts.length) || m.images || m.cfx || m.lives)) {
+  if (meta.code || meta.sheets.some(m => (m.charts && m.charts.length) || m.images || m.cfx || m.lives || m.tables)) {
     // gizli (veryHidden) sayfa: yalnız düz metin, formül yok; hücre başına en çok 32 000 karakter
     const ms = ewb.addWorksheet('_excello', { state: 'veryHidden' });
     const j = JSON.stringify(meta); for (let i = 0, n = 1; i < j.length && n <= 400; i += 32000, n++) ms.getCell('A' + n).value = j.slice(i, i + 32000);
