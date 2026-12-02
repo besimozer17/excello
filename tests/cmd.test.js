@@ -1586,6 +1586,13 @@ test('sütun sütun renk: color yellow Pahalı · color yellow K · birden çok 
   // değer listesinde sütun rengi olur, koşullu renk olmaz
   wb = urun(); await mustOk(wb, 'add gemi, uçak to K name UZAK color yellow UZAK'); ok(bg(wb, 'K2') && bg(wb, 'K3'));
   r = await run(urun(), 'add gemi to K color red when Fiyat > 5'); ok(!r.ok); has(r.error, 'koşullu renk');
+  // önünde color yoksa when / olunca = if (süzgeç): kullanıcının cümlesi `list A when > 10`
+  for (const [w, f] of [['list B when > 10', 'list B if > 10'], ['list Fiyat when > 2000 to K', 'list Fiyat if > 2000 to K'], ['list Ürün when Fiyat > 2000 to K', 'list Ürün if Fiyat > 2000 to K'],
+    ['get Ürün olunca Fiyat > 2000 to K', 'get Ürün if Fiyat > 2000 to K'], ['list Ürün, Fiyat when Fiyat > 2000 to K color red', 'list Ürün, Fiyat if Fiyat > 2000 to K color red'],
+    ['list Fiyat when > 2000 to K then color them red', 'list Fiyat if > 2000 to K then color them red'], ['list Ürün when Fiyat > 2000 and Adet < 2 to K', 'list Ürün if Fiyat > 2000 and Adet < 2 to K']]) {
+    const a = urun(), b = urun(); ok(XCMD.isCommand(w, a), 'komut: ' + w); await mustOk(a, w); await mustOk(b, f); eq(J(a.toJSON()), J(b.toJSON()), w);
+  }
+  wb = urun(); await mustOk(wb, 'list Ürün when Fiyat > 2000 to K'); eq([val(wb, 'K2'), val(wb, 'K4'), val(wb, 'K5')], ['Çanta', 'Saat', null], 'when = süzgeç');
   const P = XCMD.parse(U + ' color green Kalem color red Pahalı when Fiyat > 3000'); eq(P.errors, []); eq(P.steps[0].colorRules.map(c => [c.value, c.cols, c.cond && c.cond.src]), [['green', ['Kalem'], null], ['red', ['Pahalı'], 'Fiyat > 3000']]);
 });
 
@@ -1669,6 +1676,25 @@ test('lookup kutusu tabloya bitişik: H2 get B,D,F → I2:K2; büyük / küçük
   // by yazılınca yalnız o sütun
   wb = mk({ Sayfa1: rows() }); await mustOk(wb, 'lookup H2 by Ad_Soyad get B,D,F'); put(wb, 'uşak'); eq(row2(wb), ['', '', '']); put(wb, 'şule öz'); eq(row2(wb), ['Şule Öz', 30, 3]);
 });
+test('without / wot / except / hariç: hücre = o satır, değer = o değerin satırı, sütun listeden çıkar (02.12 kullanıcı: list A without A8,A7 · without kalemlik)', async () => {
+  const K = wb => [2, 3, 4, 5, 6, 7].map(r => val(wb, 'K' + r));
+  // urun: 2 Kalem · 3 Çanta · 4 Defter · 5 Laptop · 6 Saat
+  for (const w of ['without', 'wot', 'except', 'hariç']) {
+    let wb = urun(); await mustOk(wb, `list A to K ${w} A5, A3`); eq(K(wb), ['Kalem', 'Defter', 'Saat', null, null, null], w + ' hücre');
+    wb = urun(); await mustOk(wb, `list A to K ${w} laptop`); eq(K(wb), ['Kalem', 'Çanta', 'Defter', 'Saat', null, null], w + ' değer (büyük / küçük harf)');
+    wb = urun(); await mustOk(wb, `list Ürün, Fiyat to K ${w} Fiyat`); eq([val(wb, 'K2'), val(wb, 'L1'), val(wb, 'L2')], ['Kalem', null, null], w + ' açık listeden sütun');
+  }
+  let wb = urun(); await mustOk(wb, 'list A without A6,A5 to K'); eq(K(wb), ['Kalem', 'Çanta', 'Defter', null, null, null], 'kullanıcının yazımı (virgül bitişik)');
+  wb = urun(); await mustOk(wb, 'list A to K without "Çanta", Saat'); eq(K(wb), ['Kalem', 'Defter', 'Laptop', null, null, null], 'tırnaklı + çıplak değer');
+  wb = urun(); await mustOk(wb, 'list A to K without 2500'); eq(K(wb), ['Kalem', 'Defter', 'Laptop', 'Saat', null, null], 'sayı değeri');
+  wb = urun(); await mustOk(wb, 'list all to K without A3:A4'); eq([val(wb, 'K2'), val(wb, 'K3'), val(wb, 'L3')], ['Kalem', 'Laptop', 3500], 'list all + aralık');
+  wb = urun(); await mustOk(wb, 'list all to K wot Fiyat, Saat'); eq([val(wb, 'K1'), val(wb, 'L1'), val(wb, 'K5'), val(wb, 'K6')], ['Ürün', 'Adet', 'Laptop', null], 'list all: sütun + değer');
+  wb = urun(); await mustOk(wb, 'list A to K if Fiyat > 100 without Saat'); eq(K(wb), ['Çanta', 'Laptop', null, null, null, null], 'if ile');
+  wb = urun(); await mustOk(wb, 'list A to K without Kalem then color them red'); ok(val(wb, 'K2') === 'Çanta' && bg(wb, 'K2'), 'then them');
+  wb = urun(); await mustOk(wb, 'all color green without laptop'); ok(!bg(wb, 'A5') && bg(wb, 'B5') && bg(wb, 'A4'), 'yerinde: değerli hücre değişmez');
+  let r = await run(urun(), 'list A to K without laptp'); ok(!r.ok); has(r.error, '«Laptop» mı?');
+  r = await run(urun(), 'list A, B to K without A, B'); ok(!r.ok); has(r.error, 'hepsi dışarıda');
+});
 test('hesap + them / also / except / hücreye hesap (30.11 kullanıcı)', async () => {
   const rows = () => [['Kod', 'Ürün', 'Adet', 'Fiyat', 'Renk', 'Oran'], ['K1', 'Kalem', 3, 10, 'Mavi', 2], ['K2', 'Defter', 5, 25, 'Sarı', 4], ['K3', 'Silgi', 2, 5, 'Ak', 10]];
   const W = () => mk({ Sayfa1: rows() }, 'def Carp(a, b, c): return a * b * c');
@@ -1697,7 +1723,7 @@ test('hesap + them / also / except / hücreye hesap (30.11 kullanıcı)', async 
   // except: listede sütun / satır çıkar; tek hücre açık hata
   w = W(); await mustOk(w, 'list all to H except B'); eq([val(w, 'H1'), val(w, 'I1'), val(w, 'L1'), val(w, 'M1')], ['Kod', 'Adet', 'Oran', null]);
   w = W(); await mustOk(w, 'list A, D to H except rows 3'); eq([val(w, 'H2'), val(w, 'H3'), val(w, 'H4')], ['K1', 'K3', null]);
-  const b = await run(W(), 'list A to H except A3'); ok(!b.ok); has(b.error, 'except rows 3');
+  w = W(); await mustOk(w, 'list A to H except A3'); eq([val(w, 'H2'), val(w, 'H3'), val(w, 'H4')], ['K1', 'K3', null], 'listede hücre = o satır');
   // wot A (eski anlam) bozulmadı
   w = W(); await mustOk(w, 'list all wot B to H'); eq([val(w, 'H1'), val(w, 'I1')], ['Kod', 'Adet']);
 });

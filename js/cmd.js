@@ -1493,6 +1493,13 @@ function segment(tk, src, errs) {
     const isCol = y => !!y && (y.t === 'hex' || (y.t === 'id' && Object.prototype.hasOwnProperty.call(COLORS, fold(y.v))));
     if (isCol(a) && b.t === 'id' && kwOf(b) === 'color' && !isCol(c) && !(tk[k - 1] && kwOf(tk[k - 1]) === 'color')) { tk[k] = b; tk[k + 1] = a; k++; }
   }
+  // `when` / `olunca` önünde (aynı adımda) color yoksa süzgeçtir = if (list A when > 10 · get B olunca B < 5); color'dan sonra renk koşulu kalır
+  { let colorSeen = false;
+    for (let k = 0; k < tk.length; k++) {
+      const x = tk[k];
+      if (x.t === 'id' && kwOf(x) === 'color') colorSeen = true;
+      else if (!colorSeen && x.t === 'id' && WHEN_W.has(fold(x.v))) tk[k] = Object.assign({}, x, { v: 'if', whenAsIf: x.v });
+    } }
   // örtük `if`: adımda `if` yoksa ve bir karşılaştırma varsa (list Tarih > "30.11.2026"), sol işlenenin önüne `if` konur
   if (!tk.some(x => kwOf(x) === 'if')) {
     let depth = 0;
@@ -5348,48 +5355,79 @@ function extractExcept(src) {
   const stopW = n => { const f = fold(n); return Object.prototype.hasOwnProperty.call(KW, f) || IT_W.has(f) || Object.prototype.hasOwnProperty.call(COLORS, f) || NAMEW.has(f) || LOGIC.has(n) || THEN_RE.test(n) || LOOKUP_W.has(f); };
   const re = new RegExp(EXC_RE.source, 'giu'); let m;
   while ((m = re.exec(masked))) {
-    const ws = m.index + m[1].length, native = /^(without|wot|hari[çc])$/i.test(m[2]);
+    const ws = m.index + m[1].length, native = /^wot$/i.test(m[2]);
     let p = re.lastIndex; const items = [];
     for (;;) {
-      const sp = /^\s*/.exec(masked.slice(p))[0].length, x = EXC_ITEM.exec(masked.slice(p + sp)); if (!x) break;
+      const sp = /^\s*/.exec(masked.slice(p))[0].length;
+      // değer: "Kalem Kutusu" · 'x' · 15 → o değeri taşıyan satır (listede) / hücre (yerinde işte) dışarıda kalır
+      const q = /^(["'])((?:\\.|(?!\1)[^\\])*)\1/.exec(src.slice(p + sp)), nm = !q && /^-?\d+(?:[.,]\d+)?(?![\p{L}\p{N}_:.])/u.exec(masked.slice(p + sp));
+      const x = q || nm ? null : EXC_ITEM.exec(masked.slice(p + sp)); if (!x && !q && !nm) break;
       let it;
-      if (x[1]) it = { kind: 'rows', a: +x[1], b: +(x[2] || x[1]) };
+      if (q) it = { kind: 'val', v: q[2], quoted: true };
+      else if (nm) it = { kind: 'val', v: +nm[0].replace(',', '.') };
+      else if (x[1]) it = { kind: 'rows', a: +x[1], b: +(x[2] || x[1]) };
       else if (x[3]) it = { kind: 'ref', a: x[3].replace(/\$/g, '').toUpperCase(), b: (x[4] || x[3]).replace(/\$/g, '').toUpperCase() };
       else { const n = x[5] || x[6]; if (!x[5] && stopW(n)) break; it = { kind: 'col', v: n }; }
-      it.text = x[0]; items.push(it); p += sp + x[0].length;
+      const tx = (q || nm || x)[0]; it.text = tx; it.s = p + sp; it.e = p + sp + tx.length; items.push(it); p += sp + tx.length;
       const sep = /^\s*(?:,|(?:and|ve)(?=\s))\s*/i.exec(masked.slice(p)); if (!sep) break;
-      const nx = EXC_ITEM.exec(masked.slice(p + sep[0].length)); if (!nx || (nx[6] && stopW(nx[6]))) break;   // and color … : adımın kalanı
+      const rest2 = masked.slice(p + sep[0].length), nx = EXC_ITEM.exec(rest2); if (!/^(?:["'_]|-?\d)/.test(src.slice(p + sep[0].length)) && (!nx || (nx[6] && stopW(nx[6])))) break;   // and color … : adımın kalanı
       p += sep[0].length;
     }
     if (!items.length) continue;
-    if (native && items.every(i => i.kind === 'col')) continue;   // wot A, B: listeden sütun çıkarır (eski anlam)
+    // wot / without / hariç / except hepsi burada: sütun (listeden çıkar), hücre / satır (o satır), değer (o değerin satırı)
     return { rest: src.slice(0, ws) + ' '.repeat(p - ws) + src.slice(p), items, word: m[2], s: ws, e: p };
   }
   return null;
 }
 function exceptApply(ctx, st) {
   const wb = ctx.wb, si = ctx.si, EX = st.except, T = table(wb, si), w = '`' + EX.word + '`';
-  const cells = [], rowsEx = new Set(), colsEx = [];
+  const cells = [], rowsEx = new Set(), colsEx = [], vals = [];
   for (const it of EX.items) {
+    // sütun değilse değer: without kalemlik (sütun adı / harfi kazanır; tırnaklı ve sayı her zaman değer)
+    if (it.kind === 'val' || (it.kind === 'col' && resolveIn(wb, T, it.v) < 0 && !isLetterRef(it.v, wb, T) && T.hr >= 0)) { vals.push(it.v); continue; }
     if (it.kind === 'rows') { for (let r = Math.min(it.a, it.b); r <= Math.max(it.a, it.b) && rowsEx.size < 100000; r++) rowsEx.add(r - 1); }
     else if (it.kind === 'ref') { const a = parseAddrRef(it.a), b = parseAddrRef(it.b); for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) { cells.push([r, c]); if (cells.length > 50000) fail(w + ': aralık çok büyük'); } }
     else colsEx.push(mustCol(wb, T, it.v, w));
   }
   const inPlace = st.paint || st.erase;
+  const eqv = (v, w) => v != null && v !== '' && (typeof w === 'number' ? Number(v) === w : fold(String(v).trim()) === fold(String(w).trim()));
+  const tcols = T.cols.map(c => c.index), isVal = (r, c) => vals.some(w => eqv(wb.value(si, r, c), w));
   const target = !inPlace && (st.to != null || st.new || st.append || st.appendTo || (st.agg && st.agg.length) || (st.list && !st.color));
   const structural = !inPlace && ((st.del && !st.erase) || st.move);
+  if (vals.length && (target || structural)) {
+    const hit = T.rows.filter(r => tcols.some(c => isVal(r, c)));
+    if (!hit.length) {
+      const pool = new Set(); for (const r of T.rows.slice(0, 5000)) for (const c of tcols) { const v = wb.value(si, r, c); if (typeof v === 'string' && v.trim()) pool.add(v.trim()); }
+      const v0 = fold(String(vals[0]).trim()); let sg = null, bd = Math.max(2, Math.floor(v0.length / 3)) + 1;
+      for (const c of pool) { const d = lev(v0, fold(c)); if (d < bd) { bd = d; sg = c; } }
+      fail(w + ': ' + vals.map(v => '«' + v + '»').join(', ') + ' değeri tabloda yok (sütun adı da değil)' + (sg ? `; «${sg}» mı?` : hint(String(vals[0]), headerNames(T))));
+    }
+    hit.forEach(r => rowsEx.add(r));
+  }
   if (target || structural) {
-    if (cells.length) fail(w + ': tek hücre (' + EX.items.filter(x => x.kind === 'ref').map(x => x.text).join(', ') + ') yalnız yerinde yapılan işlerde dışarıda tutulur (color, clear, hesap). Listeden / silmeden çıkarmak için satır ya da sütun yazın (ör. ' + EX.word + ' rows ' + (cells[0][0] + 1) + ' · ' + EX.word + ' ' + X.colName(cells[0][1]) + ')');
+    cells.forEach(x => rowsEx.add(x[0]));   // listede / silmede hücre = o satır (list A without A8, A7)
     if (colsEx.length) {
       if (structural) fail(w + ': satır silme / taşımada sütun dışarıda tutulamaz; satır yazın (ör. ' + EX.word + ' rows 3)');
-      const nt = EX.rest + ' wot ' + colsEx.map(c => X.colName(c)).join(', '), errs = [], s2 = parseStep(cleanText(nt), 0, st.index, errs);
-      if (errs.length) fail(w + ': ' + errs[0].msg); s2.lineText = nt; s2.except = EX; st = s2;
+      // açık yazılmış listeden (list A, B without B) sütun çıkar; list all / new all için wot
+      const ex = new Set(colsEx), sc = (st.src || []).filter(x => x.kind === 'col');
+      if (sc.length) {
+        const keep = st.src.filter(x => !(x.kind === 'col' && ex.has(resolveIn(wb, T, x.v))));
+        if (!keep.length) fail(w + ': yazılan sütunların hepsi dışarıda kaldı; listelenecek sütun yok');
+        st = Object.assign({}, st, { src: keep }); if (st.list && st.list.cols) st.list = Object.assign({}, st.list, { cols: keep.filter(x => x.kind === 'col').map(x => x.v) });
+      } else st = Object.assign({}, st, { wot: (st.wot || []).concat(colsEx.map(c => X.colName(c))) });
     }
-    if (rowsEx.size) { const base = Array.isArray(ctx.chain) ? ctx.chain : T.rows; ctx.chain = base.filter(r => !rowsEx.has(r)); }
+    // satır / hücre / değer: kalan satırlar adımın satır seçimi olur (list all ve zincir de uyar)
+    if (rowsEx.size) {
+      const base = st.rows ? applyRows(T, st.rows) : !st.all && Array.isArray(ctx.chain) ? ctx.chain.filter(r => T.rowSet.has(r)) : T.rows;
+      const kept = base.filter(r => !rowsEx.has(r));
+      if (!kept.length) fail(w + ': bütün satırlar dışarıda kaldı');
+      st = Object.assign({}, st, { rows: kept.map(r => ({ type: 'range', a: r + 1, b: r + 1 })) });
+    }
     return { st, keep: null };
   }
   const d = wb.dims(si), lastC = Math.max((d && d.cols ? d.cols : 1) - 1, T.c1), keys = new Map(), add = (r, c) => keys.set(r + ':' + c, [r, c]);
   cells.forEach(x => add(x[0], x[1]));
+  if (vals.length) { let n = 0; for (const r of T.rows) for (const c of tcols) if (isVal(r, c)) { add(r, c); n++; } if (!n) fail(w + ': ' + vals.map(v => '«' + v + '»').join(', ') + ' değeri tabloda yok (sütun adı da değil)'); }
   for (const r of rowsEx) for (let c = 0; c <= lastC; c++) add(r, c);
   const r0 = T.hr >= 0 ? T.hr : T.start, r1 = Math.max(T.last, d && d.rows ? d.rows - 1 : 0);
   for (const c of colsEx) for (let r = r0; r <= r1; r++) add(r, c);
@@ -5453,7 +5491,16 @@ function parseStep(src, off, index, errors) {
     st.blocks.push({ kw: 'same', word: SR.word, s: off + SR.s, e: off + SR.e, extra: true }); st.spans.push({ s: off + SR.s, e: off + SR.e, type: 'kw' });
     st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
   }
-  if (EX) { st.except = EX; st.spans.push({ s: off + EX.s, e: off + EX.s + EX.word.length, type: 'kw' }); st.spans.sort((a, b) => a.s - b.s); }
+  if (EX) {
+    st.except = EX; st.spans.push({ s: off + EX.s, e: off + EX.s + EX.word.length, type: 'kw' });
+    // yalnız sütun yazılmışsa (wot Müşteri, Tarih) blok görünümünde `wot` kutusu olur
+    if (EX.items.every(x => x.kind === 'col')) {
+      st.blocks.push({ kw: 'wot', word: EX.word, s: off + EX.s, e: off + EX.e, items: EX.items.map(x => ({ v: x.v, s: off + x.s, e: off + x.e })) });
+      EX.items.forEach(x => st.spans.push({ s: off + x.s, e: off + x.e, type: 'col' }));
+      st.blocks.sort((a, b) => a.s - b.s);
+    }
+    st.spans.sort((a, b) => a.s - b.s);
+  }
   if (RN) st.rnd = { count: RN.count, expr: RN.expr };
   st.text = src0; return st;
 }
@@ -6581,7 +6628,7 @@ function buildCards() {
   const AK = 'Aktarma';
   K('c-new', AK, 'new D()', 'Fonksiyonu çalıştırır; yalnız değeri DEĞİŞEN satırları otomatik açılan yeni sayfaya aktarır (değerler + renkler).', 'new Tutar()');
   K('c-new-all', AK, 'new … all', 'Değişsin değişmesin tüm satırları yeni sayfaya aktarır.', 'new Tutar() all');
-  K('c-wot', AK, 'wot (hariç)', 'Yeni sayfaya aktarırken verilen sütunları dışarıda bırakır.', 'new all wot Müşteri, Tarih');
+  K('c-wot', AK, 'wot / without (hariç)', 'Verilen sütunları, hücrelerin satırlarını ya da değeri taşıyan satırları dışarıda bırakır (without A8, A7 · without kalemlik).', 'new all wot Müşteri, Tarih');
   K('c-only', AK, 'only (yalnız)', 'Yalnız verilen sütunları aktarır.', 'new all only Ürün, Tutar');
   K('c-to', AK, 'to Sayfa', 'Yeni sayfa açmak yerine var olan sayfanın altına ekler (yoksa başlıkla açar).', 'to Rapor if Durum == "Aktif"');
   K('c-copy', AK, 'copy all to', 'Etkin sayfanın tamamını (formül, biçim, genişlik dahil) hedef sayfaya birebir kopyalar.', 'copy all to Yedek');
@@ -6666,13 +6713,13 @@ function buildCards() {
   W('to', SH, 'to', '', 'Hedef: sütun (to K ya da to Net), hücre (to K5: oradan aşağı), sayfa (to Rapor) ya da sayfadaki hücre (to Sayfa2!B3). Dolu hücre varsa önce sorar.', 'list Ürün to K', { ex2: 'to K5 · to Rapor · to Sayfa2!B3 · to Sayfa2 to D · to D in Sayfa2 · to column K · to sheet Rapor' });
   W('append', SH, 'append to', 'add to, ekle', 'Altına ekler: hedef sütunda son dolu hücrenin ALTINA yazar (üzerine yazmaz). Baştan yazmak için set / to. to yazmadan da olur: append K (K bir sayfa adı değilse sütundur). Değer listesi: add gemi, uçak to F.', 'list Ürün choose 1,3 append to K name GEREKLİ');
   W('same', SH, 'same row', 'same rows, aynı, aynı satır, karşısına, yanına, beside', 'Karşısına yazar: kaynak satır kaçsa hedefte de o satıra (uymayan satırlar boş kalır, eski değerleri silinmez). Hedef sütun olmalı (to K · to Sayfa2!K: aynı satır numarası); sort / top / unique / choose 1,3 ve append to ile birlikte olmaz.', 'list Ürün, Fiyat if Fiyat > 500 same row to K name Kalem, Pahalı');
-  W('when', SB, 'when', 'olunca', 'Renk koşulu: color red Pahalı when Fiyat > 800 → yalnız koşula uyan satırların o hücreleri boyanır (koşul kaynak satırın değerleriyle; value da olur). Adımda ikinci bir if, color cümlesinin hemen ardındaysa o da renk koşuludur; tek if her zaman süzgeçtir.', 'list Ürün, Fiyat if Fiyat > 500 to K name Kalem, Pahalı color green Kalem color red Pahalı when Fiyat > 800');
+  W('when', SB, 'when', 'olunca', 'Önünde color yoksa if ile aynıdır (süzgeç): list A when > 10. color cümlesinden sonra renk koşuludur: color red Pahalı when Fiyat > 800 → yalnız koşula uyan satırların o hücreleri boyanır (koşul kaynak satırın değerleriyle; value da olur). Adımda ikinci bir if, color cümlesinin hemen ardındaysa o da renk koşuludur; tek if her zaman süzgeçtir.', 'list Ürün, Fiyat if Fiyat > 500 to K name Kalem, Pahalı color green Kalem color red Pahalı when Fiyat > 800');
   W('set', SH, 'set', 'yerleştir, koy', 'Yerine koyar: hedefin BAŞINDAN yazar (to ile aynı; dolu hücre varsa önce sorar). add / append ise var olanın altına ekler.', 'list Ürün choose 1,3 set K name GEREKLİ', { ex2: 'set to K · set K5 · set Sayfa2!B3' });
   W('add', SH, 'add to', 'ekle, append', 'Altına ekler: hedef sütunda son dolu hücrenin altına yazar (append to ile aynı). set ise baştan yazar. Sabit değerler: add gemi, uçak, vapur to F name UZAK. add graph / add pic nesne ekler.', 'list Ürün choose 1,3 add to K name GEREKLİ');
   W('new', SH, 'new', 'yeni', 'Sonucu otomatik açılan yeni sayfaya yazar.', 'new list Ürün, Tutar if Tutar > 2000', { ex2: 'new Tutar() all' });
   W('name', SH, 'name', 'ad, başlık', 'Hedef sütunun başlığını yazar. Tırnak gerekmez; birden çok sütun için virgül.', 'copy Ürün to K name Dikkatli OL', { ex2: 'name Ad Bir, Ad İki' });
   W('link', SH, 'link', 'bağla', 'Değer yerine canlı bağlantı formülü yazar (=A2, başka sayfadan =Sayfa1!A2); kaynak değişince hedef de değişir. Hücre de bağlanır: link E2:E5 to K1 · link Sayfa2!B2 to K1; hesap formül olarak gider (link E2:E5 * 2 to K1).', 'link E2:E5 to K1', { ex2: 'list Ürün to K link · link Sayfa2!B2 to K1' });
-  W('wot', SH, 'wot', 'without, hariç', 'Aktarırken yazdığınız sütunları DIŞARIDA bırakır.', 'new all wot Müşteri, Tarih');
+  W('wot', SH, 'wot', 'without, except, hariç, dışında', 'DIŞARIDA bırakır. Sütun (Müşteri / B) listeden çıkar; hücre (A8, A3:A5) o satırı çıkarır; değer (kalemlik, "Kalem Kutusu", 2500) o değeri taşıyan satırları çıkarır. Boyama / silme gibi yerinde işlerde yazılan hücreler değişmeden kalır.', 'new all wot Müşteri, Tarih', { ex2: 'list A without A8, A7 · list A to K without kalemlik · list Ürün, Fiyat to K except Fiyat · all color green hariç Laptop' });
   W('only', SH, 'only', 'sadece, yalnız', 'Aktarırken YALNIZ yazdığınız sütunları alır.', 'new all only Ürün, Tutar');
   W('active', SH, 'Boş hücreye yazma', '', 'Hedef yazmazsanız ve tablonun dışında boş bir hücre seçiliyse sonuç o hücreden aşağı yazılır. Renk yazarsanız seçili hücreye yazılmaz, tablodaki uyan satırlar boyanır; yazdırmak için hedefi açık yazın (… get them to K1 · to K color green).', 'list Ürün choose 1,3');
   W('color', SB, 'color', 'renk, boya, make, paint', 'Boyar. Hedef varsa YAZILAN hücreleri (color yellow Pahalı / color yellow K: yalnız o hedef sütun; birden çok color olur; when Fiyat > 3000 ile koşullu), hedef yoksa uyan satırları. color none rengi kaldırır.', 'color green if Durum == "Ödendi"', { ex2: 'renkler: red green blue yellow orange purple pink gray white · #ffcc00' });
