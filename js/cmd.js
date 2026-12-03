@@ -1792,6 +1792,7 @@ function segment(tk, src, errs) {
   }
   return blocks;
 }
+let FMT_ONLY = false;   // parseStep → parseStepCore: biçim tek başına adım (renksiz boyama)
 function emptyStep(index, src, s) { return { index, src, s, fns: [], rows: null, wot: null, only: null, all: false, conds: [], new: false, to: null, copy: false, duplicate: false, choose: null, append: null, color: null, del: false, move: false, list: null, agg: [], spans: [], blocks: [], src: [] }; }
 function parseStepCore(src, off, index, errors) {
   const st = emptyStep(index, src, off);
@@ -1923,6 +1924,8 @@ function parseStepCore(src, off, index, errors) {
   if (st.shuffle && (st.src.length || st.to != null || st.new || st.appendTo || st.names || st.explicitList || st.fns.length || st.agg.length || st.del || st.move)) { st.random = st.random || { n: null, word: 'shuffle' }; st.shuffle = false; }
   else if (st.shuffle && st.random) push('`shuffle` (yerinde karıştır) ile `random` birlikte yazılmış; birini yazın (rastgele 3 satır için: random 3)', 0, src.length);
   if (st.random && st.random.viaSort && st.random.n == null && !st.shuffle && !(st.src.length || st.to != null || st.new || st.appendTo || st.names || st.explicitList || st.fns.length || st.agg.length || st.del || st.move || st.color || st.list)) { st.shuffle = true; st.random = null; }
+  // biçim tek başına (center B): renk yazılmamış boyama gibi çözülür; renk değişmez (keep), hücreler biçimlenir
+  if (FMT_ONLY && !st.colorRules && !st.color) st.color = { value: 'none', hex: null, keep: true };
   // renk cümleleri: hedefli gönderimde (to / append to / new) sütun sütun ve koşullu renk; hedefsizde eskisi gibi tek renk
   // (renkten sonra yazılan sütunlar boyanacak kaynak olur: color yellow F2:F4 · boya sarı Tarih, Ad; when koşulu süzgeç olur)
   if (st.colorRules) {
@@ -2040,7 +2043,8 @@ function isCommand(text, ctx) {
   let alt = null; try { alt = speak(t, ctx); } catch (e) { alt = null; }
   return !!alt && isCommandCore(alt.replace(/(^|\s)__next__(?=\s|$)/g, '$1ZZ1'), ctx);
 }
-function isCommandCore(text, ctx) {
+function isCommandCore(text, ctx) { return fmtWithHeadsSync(ctx, text, () => isCommandCoreX(text, ctx)); }
+function isCommandCoreX(text, ctx) {
   if (typeof text !== 'string') return false;
   let t = cleanText(text).trim();
   if (!t || t[0] === '=' || t[0] === "'" || /^def\s/i.test(t) || /^[+\-]?[\d.,\s%₺$€:/-]+$/.test(t)) return false;
@@ -2113,6 +2117,7 @@ function isCommandCore(text, ctx) {
     if (st.impliedStart) { const a = st.conds[0] && st.conds[0].ast; const L = a && a.k === 'cmp' ? a.items[0] : null; if (!L || L.k !== 'name' || !strictCol(L.v)) return false; strong++; }
     for (const b of st.blocks) {
       if (b.kw === 'fn') continue;
+      if (b.kw === 'fmt') { if (!st.fmtOnly || st.src.length || st.conds.length || st.rows || (st.fmt && st.fmt.header) || st.here || itSpots(st.text || '').length) strong++; continue; }   // hedefsiz «Ortala» / «Bold» hücre metnidir
       if (b.extra) { if (b.kw !== 'same') strong++; continue; }   // same row tek başına komut yapmaz
       if (b.implied) {
         if (b.kw === 'list') {
@@ -2474,7 +2479,8 @@ function doColor(ctx, si, st, fis, rows, cc) {
     }
     ctx.res.messages.push(`${onSheet(ctx, si)}Renk: ${parts.join('; ')}.`); return;
   }
-  for (const r of rows) for (const c of cols) wb.setStyle(si, r, c, { bg: st.color.hex });
+  if (!st.color.keep) for (const r of rows) for (const c of cols) wb.setStyle(si, r, c, { bg: st.color.hex });
+  if (ctx.fmtCells) { const T = table(wb, si), cells = []; for (const r of rows) for (const c of cols) cells.push([r, c]); fmtCollect(ctx, si, T, cells, cols, rows.length !== T.rows.length || !!st.rows); }
   ctx.res.messages.push(rows.length ? `${onSheet(ctx, si)}${rows.length} satır ${st.color.hex ? 'boyandı (' + st.color.value + ')' : 'rengi kaldırıldı'}${mode === 'cell' ? ' — yalnız ' + cols.map(c => X.colName(c)).join(', ') + ' hücreleri' : ''}.` : 'Boyanacak satır yok.');
 }
 // yalnız yazılan sütun / hücre boyanır: F (sütunun veri hücreleri) · F2 · F2:F5 · B2:D4 · B:D · Tarih
@@ -2508,15 +2514,16 @@ async function paintCells(ctx, si, st, T, rec) {
   const own = fr => readCell(wb, si, fr.r, fr.c); env.virt = new Map(ALIASW.filter(k => !T.byKey.has(k)).map(k => [k, own]));
   const conds = st.conds.map(c => compileRowExpr(env, c.ast, '`if`').f);
   const R = st.paintMulti ? st.paintMulti.rules.map(rl => ({ rl, f: rl.cond ? compileRowExpr(env, rl.cond.ast, '`' + rl.cond.word + '`').f : null, n: 0 }))
-    : [{ rl: { value: st.color.value, hex: st.color.hex }, f: null, n: 0 }];
+    : [{ rl: { value: st.color.value, hex: st.color.hex, keep: st.color.keep }, f: null, n: 0 }];
   const test = (fs, r, c) => { env.ops = 0; try { for (const f of fs) if (!truthy(f({ r, c, depth: 0 }))) return false; return true; } catch (e) { if (e instanceof RtErr) return false; throw e; } };
   const cells = [], done = new Set();
   for (const [r, c] of cands) {
     if (!test(conds, r, c)) continue;
-    for (const q of R) { if (q.f && !test([q.f], r, c)) continue; wb.setStyle(si, r, c, { bg: q.rl.hex }); q.n++; const k = r + ',' + c; if (!done.has(k)) { done.add(k); cells.push([r, c]); } }
+    for (const q of R) { if (q.f && !test([q.f], r, c)) continue; if (!q.rl.keep) wb.setStyle(si, r, c, { bg: q.rl.hex }); q.n++; const k = r + ',' + c; if (!done.has(k)) { done.add(k); cells.push([r, c]); } }
   }
   const rws = [...new Set(cells.map(x => x[0]))].sort((a, b) => a - b);
   rec.kind = 'color'; rec.rows = rws.map(r => r + 1); rec.count = cells.length; rec.cells = cells;
+  fmtCollect(ctx, si, T, cells, [], true);
   ctx.chain = rws.filter(r => T.rowSet.has(r));
   const say = q => `${q.n} hücre ${q.rl.hex ? 'boyandı (' + q.rl.value + ')' : 'rengi kaldırıldı'}`;
   ctx.res.messages.push(cells.length ? `${onSheet(ctx, si)}${parts.join(', ')}: ${R.length > 1 ? 'boyandı → ' + R.filter(q => q.n).map(q => (q.rl.hex ? q.rl.value : 'renksiz') + ' ' + q.n).join(', ') + ' hücre' : say(R[0])}.` : 'Boyanacak hücre yok (koşula uyan hücre yok).');
@@ -2549,7 +2556,11 @@ async function doPaint(ctx, si, st, T, rec) {
     }
     parts.push(x.v);
   }
-  for (const [r, c] of cells) wb.setStyle(si, r, c, { bg: st.color.hex });
+  if (!st.color.keep) for (const [r, c] of cells) wb.setStyle(si, r, c, { bg: st.color.hex });
+  if (ctx.fmtCells) {
+    // biçimde başlık yalnız bütün satırlar seçiliyse girer: önceki adımın zinciri bütün satırlarsa (bold B then not bold B) kapsam daralmamıştır
+    const fs = !!(st.rows || st.conds.length || st.choose || st.unique || st.sort || st.top || st.random || st.pick || st.pickAsk || st.except) || rows.length !== T.rows.length;
+    const cols = []; for (const x of st.src) { if (x.kind === 'ref' && !(x.ref.r1 === x.ref.r2 && x.ref.c1 === x.ref.c2 && T.byKey.has(norm(x.v)))) { if (x.ref.r1 == null) for (let c = x.ref.c1; c <= x.ref.c2; c++) cols.push(c); } else { const c = resolveIn(wb, T, x.v); if (c >= 0) cols.push(c); } } fmtCollect(ctx, si, T, cells, cols, fs); }
   const rws = [...new Set(cells.map(x => x[0]))].sort((a, b) => a - b);
   rec.kind = 'color'; rec.rows = rws.map(r => r + 1); rec.count = cells.length; rec.cells = cells;
   ctx.chain = rws.filter(r => T.rowSet.has(r));
@@ -4516,9 +4527,10 @@ function preTbl(s, wb, si, notes, virt) {
     const preT = pre.trim();
     if (edits.length && /^\s*rename\s/iu.test(s)) continue;   // rename Tablo1 to Tablo2: yeni ad tablo sözcüğü almaz
     if (PRE_REF.test(pre) || PRE_LISTV.test(preT)) { edits.push({ a, e, txt: 'table ' + N }); continue; }   // to / from / list Tablo1 → table Tablo1
-    if (subjDone || !(preT === '' || PRE_SUBJV.test(preT) || PRE_DELV.test(preT))) continue;
+    const fLead = preFmtLead(preT);   // center Tablo1 · align Tablo1 right · kalın italik Tablo1
+    if (subjDone || !(preT === '' || PRE_SUBJV.test(preT) || PRE_DELV.test(preT) || fLead)) continue;
     subjDone = true;
-    const r = preTblSubj(wb, si, x, N, fold(preT), s.slice(e).trim(), notes, name);
+    const r = preTblSubj(wb, si, x, N, fLead ? '' : fold(preT), (fLead ? preT + ' ' : '') + s.slice(e).trim(), notes, name);
     if (r && r.err) return r;
     if (r != null) { out = r; break; }
   }
@@ -4541,6 +4553,13 @@ function preTblSubj(wb, si, x, N, verb, P, notes, typed) {
   if (/^(sort|s[ıi]rala|order)$/.test(verb)) return 'table ' + N + ' sort ' + P;
   if (/^(filter|filtre|s[üu]zge[çc])$/.test(verb) && !P) return 'table ' + N + ' filter';
   if (!P) return null;
+  // biçim: Tablo1 center · make Tablo1 bold italic · Tablo1 header center · Tablo1 Puan right · Tablo1 A3 italic · Tablo1 green center
+  if (!/^(?:list|get|getir|show|g[öo]ster|listele|sum|topla|avg|average|ortalama|count|say|min|max|copy|kopyala|sort|s[ıi]rala|order|add|ekle|filter|filtre|size|resize)(?![\p{L}\p{N}_])/iu.test(P) && !PRE_COND.test(P)) {
+    // adlı tablonun kendi metni: sayfanın başlık adları (Right adlı sütun) burada biçim / sütun ayrımına girmez
+    const h0 = FMT_HEADS; let FM; FMT_HEADS = null; try { FM = extractFmt(P); } finally { FMT_HEADS = h0; }
+    if (FM && FM.err) return { err: FM.err };
+    if (FM) return preTblFmt(wb, si, x, N, FM, notes);
+  }
   if (/^(?:sort|s[ıi]rala|order)(?![\p{L}\p{N}_])/iu.test(P)) return 'table ' + N + ' ' + P.replace(/^(?:order)\s+by/iu, 'sort');
   if (/^(?:list|get|getir|show|g[öo]ster|listele|sum|topla|avg|average|ortalama|count|say|min|max|copy|kopyala)(?![\p{L}\p{N}_])/iu.test(P)) return P + ' from table ' + N;
   if (/^(?:(?:no|without)\s+)?(?:filter|filtre|filtreli|filtresiz|s[üu]zge[çc]|s[üu]zgeci|s[üu]zge[çc]siz|autofilter)(?![\p{L}\p{N}_])/iu.test(P)) return 'table ' + N + ' ' + P;
@@ -4554,6 +4573,35 @@ function preTblSubj(wb, si, x, N, verb, P, notes, typed) {
   if ((/^\d+\s*[x×*]\s*\d+/u.test(P) || TBL_EDIT_RE.test(P)) && !(hasCol && /^\d+\s*\.?\s*(?:sat[ıi]r[ıi]?|rows?)\s+\S+$/iu.test(P))) return 'table ' + N + ' ' + P;
   if (hasCol) return 'table ' + N + ' paint ' + P;
   return null;
+}
+// tablo öznesinin önündeki biçim sözcükleri (center Tablo1 · align Tablo1 right · kalın yap Tablo1): yalnız biçim / fiil sözcükleri
+function preFmtLead(preT) {
+  if (!preT) return false; const W = fmtToks(preMaskQ(preT));
+  return W.length > 0 && W.some(t => t.t === 'w' && fmtIsWord(t.f)) && W.every(t => (t.t === 'w' && (fmtIsWord(t.f) || FMT_LEAD.has(t.f) || FMT_TRAIL.has(t.f) || FMT_HEAD.has(t.f) || t.f === 'and' || t.f === 've')) || (t.t === 'o' && t.v === ','));
+}
+// adlı tabloya biçim: alan sayfa adresine çevrilir (başlık + veri; sütun = başlığıyla; A3 = 3. veri satırı; header = başlık satırı)
+function preTblFmt(wb, si, x, N, FM, notes) {
+  const t = x.t, sh = wb.sheets[x.si], pre = x.si !== si ? (/^[\p{L}_][\p{L}\p{N}_]*$/u.test(sh.name) ? sh.name : "'" + sh.name + "'") + '!' : '';
+  const rest = FM.rest.replace(/\s+/g, ' ').trim().replace(/^(?:(?:make|do|set|yap)\s+)+/iu, '').replace(/(?:\s+(?:yap|yap[ıi]n|et|olsun))+$/iu, '').trim();
+  const g = tblSpan(sh, t), r2 = Math.max(g.r2, t.r), A = (r, c) => X.addr(r, c);
+  const tg = preTblTarget(wb, x, rest); let color = null;
+  if (tg.rest) {
+    const c = preColorOf(tg.rest);
+    if (!c || c.rest) { const w = (/^(`[^`]+`|\S+)/.exec(tg.rest) || [tg.rest])[0]; return { err: `«${t.name}»: \`${w}\` anlaşılmadı` + (tblColor(w) === undefined && /^[\p{L}_]/u.test(w) && !tg.items.length ? ' (tabloda böyle sütun yok)' : '') + `. Biçim yazımı: ${t.name} center · ${t.name} header bold · ${t.name} Puan right · ${t.name} A3 italic · ${t.name} green center` }; }
+    color = c.color;
+  }
+  if (FM.header && tg.items.length) return { err: `«${t.name}»: başlık satırı ile ${tg.items.map(q => q.txt).join(', ')} birlikte yazılmış; birini yazın (${t.name} header center · ${t.name} ${tg.items[0].txt} center)` };
+  let ranges = [];
+  if (FM.header) ranges = [pre + A(t.r, t.c) + ':' + A(t.r, t.c + t.w - 1)];
+  else if (tg.items.length) {
+    const cols = color ? [] : tg.items.filter(q => q.kind === 'cols'), other = tg.items.filter(q => !cols.includes(q));
+    if (other.length) { const abs = preTblAbs(wb, si, x, other); if (abs.err) return abs; ranges.push(...abs.txt); }
+    for (const q of cols) { const c1 = Math.min(q.c1, q.c2), c2 = Math.max(q.c1, q.c2); if (c1 < 0 || c2 >= t.w) return { err: `«${t.name}» tablosunda ${X.colName(Math.max(c2, 0))} sütunu yok: tablo ${t.w} sütunlu (A–${X.colName(t.w - 1)})` }; ranges.push(pre + A(t.r, t.c + c1) + ':' + A(r2, t.c + c2)); }
+  } else ranges = [pre + A(t.r, t.c) + ':' + A(r2, t.c + t.w - 1)];
+  notes.push(`${t.name}${FM.header ? ' başlık' : tg.items.length ? ' ' + tg.items.map(z => z.txt).join(', ') : ''} (${ranges.map(r => r.replace(/^.*!/, '')).join(', ')})`);
+  if (color && !tg.items.length && !FM.header) return 'table ' + N + ' color ' + color + ' then ' + FM.words + ' ' + ranges.join(', ');
+  if (color) return 'color ' + ranges.join(', ') + ' ' + color + ' ' + FM.words;
+  return FM.words + ' ' + ranges.join(', ');
 }
 // table Tablo1 paint … (çalışırken): koşullu ya da göreli hedefli boyama komutuna çevrilir; { line, notes } ya da { err }
 function preTblPaint(wb, si, x, P) {
@@ -4742,6 +4790,7 @@ function parseRule(src) {
     return { R, errs };
   }
   if (!RULE_W.has(f0)) return null;
+  { const fe = fmtRuleErr(src, tk); if (fe) return { R: { kind: 'rule', word: tk[0].v, src: src.trim() }, errs: [fe] }; }
   const R = { kind: 'rule', word: tk[0].v, src: src.trim(), sheet: null, sheets: null, inRange: null, rows: null, as: null, style: null, row: false, apply: null, pred: null, target: null };
   // serbest yazım: rule [live] if KOŞUL [HEDEF] color … · rule HEDEF color … if | when KOŞUL  →  rule KOŞUL [HEDEF] color …
   {
@@ -6154,6 +6203,337 @@ function extractLive(src) {
 }
 // ================= except / hariç: `all color green except A5` · `clear C except rows 3` · `list all to K except A` =================
 // Öğeler: hücre (A5) · aralık (A5:B7) · satır (rows 3 · rows 3:5) · sütun (A · Fiyat); virgül / and / ve ile çoğaltılır.
+// ================= Biçim sözcükleri: hizalama + yazı biçimi (03.12.2026) =================
+// Yatay: center / left / right (ortala · sola yasla · sağa yasla) · dikey: middle / top / bottom (dikey ortala · üste / alta yasla) · ikisi: center both / tam ortala
+// Yazı: bold / italic / underline (kalın · italik · altı çizili); kaldırma: unbold · not bold · no italic · kalın kaldır · italiği kaldır · altı çizgisini kaldır
+// normal = hizalama + kalın / italik / altı çizgi temizlenir (renk, sayı biçimi, kenarlık yerinde) · plain / regular = yalnız kalın / italik / altı çizgi
+// align B auto / default / normal = yalnız hizalama otomatik (vertical auto: yalnız dikey).
+// Sözcükler adımın neresinde yazılırsa yazılsın ayıklanır (aynı uzunlukta boşlukla örtülür, konumlar korunur); kalan olağan komut çözülür ve biçim
+// o adımın yazdığı / boyadığı hücrelere uygulanır. Yalnız hedef kaldıysa (center B · make A1:C5 right · başlıkları ortala) biçim tek başına iştir.
+const FMT_H = { center: 'center', centre: 'center', centered: 'center', centred: 'center', ortala: 'center', ortalayin: 'center', ortali: 'center', ortalanmis: 'center', ortalansin: 'center', ortaya: 'center', left: 'left', sola: 'left', right: 'right', saga: 'right' };
+const FMT_H2 = { sag: 'right', sol: 'left', orta: 'center' };   // yalnız yasla / hizala ile: sağ yasla
+const FMT_V = { middle: 'middle', vcenter: 'middle', vmiddle: 'middle', top: 'top', uste: 'top', bottom: 'bottom', alta: 'bottom' };
+const FMT_F = { bold: ['b', 1], bolded: ['b', 1], kalin: ['b', 1], italic: ['i', 1], italics: ['i', 1], italicize: ['i', 1], italicized: ['i', 1], italik: ['i', 1], egik: ['i', 1],
+  underline: ['u', 1], underlined: ['u', 1], unbold: ['b', 0], unbolded: ['b', 0], unitalic: ['i', 0], ununderline: ['u', 0], ununderlined: ['u', 0] };
+const FMT_FACC = { kalini: 'b', kalinligi: 'b', kalinligini: 'b', italigi: 'i', italigini: 'i', italikligi: 'i', italikligini: 'i', egikligi: 'i', egikligini: 'i' };   // yalnız «kaldır» ile: kalını kaldır
+const FMT_PRENEG = new Set(['not', 'no', 'non', 'remove']), FMT_POSTNEG = new Set(['kaldir', 'degil', 'olmasin', 'off']);
+const FMT_ALIGNV = new Set(['align', 'aligned', 'alignment', 'hizala', 'hizalayin', 'hizali', 'hizalanmis', 'hizalansin', 'yasla', 'yaslayin', 'yasli', 'yaslanmis', 'yaslansin', 'dayali', 'dayala']);
+const FMT_DIR = { vertical: 'v', vertically: 'v', dikey: 'v', dikeyde: 'v', horizontal: 'h', horizontally: 'h', yatay: 'h', yatayda: 'h' };
+const FMT_RESET = { normal: 'normal', normale: 'normal', plain: 'plain', regular: 'plain' };
+const FMT_AUTO = new Set(['auto', 'automatic', 'default', 'general', 'otomatik', 'varsayilan', 'genel']);
+const FMT_HEAD = new Set(['header', 'headers', 'basliklar', 'basliklari', 'basliklarini', 'basligi', 'basligini']);
+const FMT_FILL = new Set(['text', 'texts', 'font', 'yazi', 'yaziyi', 'yazilari', 'yazilarini', 'metin', 'metni', 'metinleri', 'icerik', 'icerigi', 'column', 'columns', 'col', 'sutun', 'sutunu', 'sutununu', 'sutunlari', 'sutunlarini', 'kolon', 'kolonu', 'kolonunu', 'cell', 'cells', 'hucre', 'hucreyi', 'hucreleri', 'hucrelerini', 'range', 'aralik', 'araligi', 'araligini']);
+const FMT_LEAD = new Set(['make', 'do', 'set', 'turn', 'format', 'please', 'yap', 'bicimle', 'bicimlendir']), FMT_TRAIL = new Set(['yap', 'yapin', 'yapiniz', 'et', 'olsun', 'olsunlar', 'dondur']);
+const FMT_JUST = new Set(['justify', 'justified', 'justification']);
+const FMT_BLOCKPREV = new Set(['to', 'into', 'onto', 'from', 'in', 'on', 'at', 'kaynak', 'name', 'named', 'called', 'ad', 'adi', 'isim', 'baslik', 'list', 'get', 'getir', 'al', 'copy', 'kopyala', 'sum', 'topla', 'avg', 'average', 'ortalama', 'count', 'say', 'min', 'max', 'sort', 'sirala', 'by', 'if', 'eger', 'when', 'olunca', 'listele', 'goster', 'show', 'unique', 'apply', 'with', 'link', 'as', 'olarak']);
+const FMT_ALLOWKW = new Set(['if', 'rows', 'all', 'wot']);   // biçim tek başına işken kalan parçada olabilecek anahtar kelimeler (koşul, satır, hariç)
+const FMT_TR = { ha: { center: 'ortalandı', left: 'sola yaslandı', right: 'sağa yaslandı' }, va: { middle: 'dikeyde ortalandı', top: 'üste yaslandı', bottom: 'alta yaslandı' } };
+const hasP = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const fmtIsWord = f => hasP(FMT_H, f) || hasP(FMT_V, f) || hasP(FMT_F, f) || FMT_ALIGNV.has(f) || hasP(FMT_DIR, f) || hasP(FMT_RESET, f) || FMT_JUST.has(f) || f === 'alti' || f === 'altini' || f === 'alt' || hasP(FMT_FACC, f) || hasP(FMT_H2, f);
+function fmtToks(m) {
+  const out = []; const re = /([\p{L}_][\p{L}\p{N}_]*)|(\d+(?:[.,]\d+)?)|(==|!=|<>|<=|>=|->|[^\s\p{L}\p{N}_])/gu; let x;
+  while ((x = re.exec(m))) out.push({ t: x[1] ? 'w' : x[2] ? 'n' : 'o', v: x[0], f: x[1] ? fold(x[1]) : x[0], s: x.index, e: x.index + x[0].length });
+  return out;
+}
+// çalışırken (run / isCommand) sayfalardaki tek sözcüklü başlık adları + satırda `name X` ile verilen adlar (fold): biçim sözcüğüyle aynı adlı sütun
+// (Right · Top · Normal · Ad) biçim sayılmaz. Önce başlık adı olan bütün sözcükler sütun sayılır; hiç biçim kalmazsa yalnız zayıf (yön / normal)
+// sözcükler sütun sayılır (Bold adlı sütunda «bold B» yine kalın yapar). Parse kitapsız çağrılınca (yazım rengi) null.
+let FMT_HEADS = null;
+const FMT_WEAK = new Set(['left', 'right', 'top', 'bottom', 'middle', 'normal', 'normale', 'plain', 'regular', 'auto', 'automatic', 'default', 'general', 'otomatik', 'varsayilan', 'genel', 'sol', 'sag', 'orta', 'sola', 'saga', 'uste', 'alta']);
+const FMT_NAMEW = new Set(['name', 'named', 'called', 'ad', 'adi', 'isim', 'baslik']);
+function fmtHeads(wb, line) {
+  // biçim sözcüğü (ya da başlık / yazı dolgusu) geçmeyen satırda başlıklar okunmaz (hücreye her yazışta isCommand çağrılır)
+  if (!fmtToks(String(line || '')).some(t => t.t === 'w' && (fmtIsWord(t.f) || FMT_HEAD.has(t.f) || FMT_FILL.has(t.f) || FMT_AUTO.has(t.f) || t.f === 'baslik'))) return null;
+  const H = new Set();
+  try {
+    for (let i = 0; i < wb.sheets.length; i++) { const T = table(wb, i); for (const c of T.cols) { const h = c.header != null ? String(c.header).trim() : ''; if (h && !/\s/.test(h)) H.add(fold(h)); } }
+    // name / named / called her yerde; Türkçe ad / isim / başlık yalnız hedeften sonra (… to K ad Right; «Ad right» = Ad sütununu sağa yasla)
+    const L = String(line || ''), re = /(?:^|\s)(name|named|called|ad|ad[ıi]|isim|ba[sş]l[ıi]k)\s+([\p{L}_][\p{L}\p{N}_]*)/giu; let m;
+    while ((m = re.exec(L))) if (/^(name|named|called)$/i.test(m[1]) || /(^|\s)(to|into)\s/i.test(L.slice(0, m.index))) H.add(fold(m[2]));
+  } catch (e) { /* başlık okunamazsa ayrım yapılmaz */ }
+  return H;
+}
+async function fmtWithHeads(wb, line, fn) { const prev = FMT_HEADS; FMT_HEADS = wb && wb.sheets ? fmtHeads(wb, line) : null; try { return await fn(); } finally { FMT_HEADS = prev; } }
+function fmtWithHeadsSync(wb, line, fn) { const prev = FMT_HEADS; FMT_HEADS = wb && wb.sheets ? fmtHeads(wb, line) : null; try { return fn(); } finally { FMT_HEADS = prev; } }
+// metindeki biçim sözcükleri: null (yok) · { err, es, ee } · { rest, patch, header, only, items, words, s, e }
+// opt.table: adlı tablo komutu (make table X … headers …): başlık sözcüğü yalnız biçim sözcüğünün yanındaysa ayıklanır (header bold), biçim tek başına iş olmaz
+function extractFmt(src, opt) {
+  const H = FMT_HEADS;
+  if (!H || !H.size || !fmtToks(src).some(t => t.t === 'w' && H.has(t.f))) return extractFmtX(src, opt, null);
+  const r0 = extractFmtX(src, opt, 0); if (r0 && !r0.err) return r0;
+  const r1 = extractFmtX(src, opt, 1); if (r1 && !r1.err) return r1;
+  return r0 || r1;
+}
+function extractFmtX(src, opt, mode) {
+  opt = opt || {};
+  let m0 = src.replace(/"(?:\\.|[^"\\])*"|`[^`]*`/g, x => '_'.repeat(x.length));
+  if (!fmtToks(m0).some(t => t.t === 'w' && (fmtIsWord(t.f) || FMT_HEAD.has(t.f)))) return null;
+  // Türkçe ek: B'yi ortala · A1:C5'i sağa yasla · Tutar'ı kalın yap (kesme işaretinden sonraki ek boşlukla örtülür)
+  let s1 = src;
+  m0 = m0.replace(/([\p{L}\p{N}_:$])'(y?[ıiuü]|n[ıiuü]n?|y?[ae]|[dt][ae]|n[ıiuü])(?![\p{L}\p{N}_'])/gu, (x, a, sfx, i) => { s1 = s1.slice(0, i + 1) + ' '.repeat(x.length - 1) + s1.slice(i + x.length); return a + ' '.repeat(x.length - 1); });
+  const M = m0.replace(/'(?:\\.|[^'\\])*'/g, x => '_'.repeat(x.length));
+  const W = fmtToks(M), n = W.length;
+  const wf = k => W[k] && W[k].t === 'w' ? W[k].f : '';
+  const hasMove = W.some(t => t.t === 'w' && KW[t.f] === 'move'), hasAlignV = W.some(t => t.t === 'w' && FMT_ALIGNV.has(t.f)), hasDir = W.some(t => t.t === 'w' && FMT_DIR[t.f]);
+  const lastW = [...W].reverse().find(t => t.t === 'w'), lead = !!W[0] && FMT_LEAD.has(wf(0)), trail = !!lastW && FMT_TRAIL.has(lastW.f);
+  const CMPV = /^(==|!=|<>|<=|>=|<|>|=)$/;
+  // başlık adı olan sözcük (mode 0: hepsi · mode 1: yalnız zayıf yön / normal sözcükleri) biçim değil sütundur
+  // ad metninin içindeki sözcük (list A to K name X right) sütun başvurusu olamaz: orada ayrım yapılmaz
+  const nameTail = k => { for (let j = k - 1; j >= 0; j--) { const t = W[j]; if (t.t !== 'w') return false; if (t.f === 'name' || t.f === 'named' || t.f === 'called') return true; if (KW[t.f] || t.f === 'to') return false; } return false; };
+  const hdrSkip = k => mode != null && !!W[k] && W[k].t === 'w' && FMT_HEADS.has(W[k].f) && (mode === 0 || FMT_WEAK.has(W[k].f)) && !nameTail(k);
+  // adımın ilk sözcüğü mü (önünde yalnız make / please / yap)
+  const firstAt = k => { for (let j = 0; j < k; j++) if (!(W[j].t === 'w' && FMT_LEAD.has(W[j].f))) return false; return true; };
+  const blocked = k => {
+    const p = W[k - 1], q = W[k + 1];
+    // ad / name / başlık: ardından gelen başlık metnidir (… to K name Right). Adımın başındaysa (Ad center · başlık ortala) ya da
+    // sütun adıysa ve önünde hedef yoksa (color green Ad center · count Ad center) ad sözcüğü değildir
+    if (p && p.t === 'w' && FMT_BLOCKPREV.has(p.f)) {
+      if (!FMT_NAMEW.has(p.f)) return true;
+      const tgtBefore = W.slice(0, k - 1).some(t => (t.t === 'w' && (t.f === 'to' || t.f === 'into' || t.f === 'new')) || (t.t === 'o' && t.v === '->'));
+      if (!(firstAt(k - 1) || (FMT_HEADS && FMT_HEADS.has(p.f) && !tgtBefore))) return true;
+    }
+    if (p && p.t === 'o' && (CMPV.test(p.v) || p.v === '!' || p.v === '.')) return true;
+    if (q && q.t === 'o' && (CMPV.test(q.v) || ['(', '!', ':', '.', '['].includes(q.v))) return true;
+    return false;
+  };
+  const items = [], used = new Set();
+  const push = (k1, k2, it) => { for (let j = k1; j <= k2; j++) used.add(j); items.push(Object.assign(it, { s: W[k1].s, e: W[k2].e, k1, k2 })); return it; };
+  // yazı biçimi + olumsuz: not bold · no italic · remove underline · kalın değil · kalın kaldır · bold off
+  const fontAt = (k, key, on, k2) => {
+    let a = k, b = k2 == null ? k : k2;
+    if (on && W[a - 1] && W[a - 1].t === 'w' && FMT_PRENEG.has(W[a - 1].f) && !used.has(a - 1)) { a--; on = 0; }
+    if (on && W[b + 1] && W[b + 1].t === 'w' && FMT_POSTNEG.has(W[b + 1].f)) { b++; on = 0; }
+    return push(a, b, { k: 'f', key, on });
+  };
+  // 1. kesin sözcükler
+  for (let k = 0; k < n; k++) {
+    const t = W[k]; if (t.t !== 'w' || used.has(k) || hdrSkip(k)) continue;
+    const f = t.f, f1 = wf(k + 1), f2 = wf(k + 2);
+    if ((f === 'alti' || f === 'alt' || f === 'altini') && (f1 === 'cizgisini' || f1 === 'cizgiyi' || f1 === 'cizgileri' || f1 === 'cizgisi') && f2 === 'kaldir') { push(k, k + 2, { k: 'f', key: 'u', on: 0 }); continue; }
+    if ((f === 'alti' || f === 'alt') && f1 === 'cizgisiz') { push(k, k + 1, { k: 'f', key: 'u', on: 0 }); continue; }
+    if ((f === 'alti' && (f1 === 'cizili' || f1 === 'cizgili')) || (f === 'altini' && (f1 === 'ciz' || f1 === 'cizin' || f1 === 'cizgili'))) { if (!blocked(k)) fontAt(k, 'u', 1, k + 1); continue; }
+    if (hasP(FMT_FACC, f) && f1 === 'kaldir') { push(k, k + 1, { k: 'f', key: FMT_FACC[f], on: 0 }); continue; }
+    if (f === 'tam' && FMT_H[f1] === 'center') { push(k, k + 1, { k: 'both' }); continue; }
+    if (hasP(FMT_H2, f) && FMT_ALIGNV.has(f1) && !hasMove) { push(k, k, { k: 'h', v: FMT_H2[f] }); continue; }
+    // align B to the center · align text to the left (to / at hizalama fiiliyle hedef değil yöndür)
+    if ((f === 'to' || f === 'at') && hasAlignV && !hasMove) { const j = f1 === 'the' ? k + 2 : k + 1, g = wf(j); if (FMT_H[g] || FMT_V[g]) { push(k, j, FMT_H[g] ? { k: 'h', v: FMT_H[g] } : { k: 'v', v: FMT_V[g] }); k = j; continue; } }
+    if (blocked(k)) continue;
+    if (hasP(FMT_F, f)) { fontAt(k, FMT_F[f][0], FMT_F[f][1]); continue; }
+    if (FMT_H[f] === 'center' || (FMT_H[f] && f !== 'left' && f !== 'right' && !hasMove)) {
+      const it = push(k, k, { k: 'h', v: FMT_H[f] });
+      if (FMT_H[f] === 'center' && f1 === 'both') { it.k = 'both'; used.add(k + 1); it.e = W[k + 1].e; it.k2 = k + 1; }
+      else if (FMT_H[f] === 'center' && wf(k - 1) === 'both' && !used.has(k - 1)) { it.k = 'both'; used.add(k - 1); it.s = W[k - 1].s; it.k1 = k - 1; }
+      continue;
+    }
+    if (FMT_V[f] === 'middle') { push(k, k, { k: 'v', v: 'middle' }); continue; }
+    if (FMT_JUST.has(f)) { push(k, k, { k: 'just' }); continue; }
+  }
+  const ctxOk = items.length > 0 || hasAlignV || hasDir || lead || trail;
+  // komutsuz adım (top B · B bottom · normal B · plain A1:C5 if …): yanında başka sözcük / hedef var, komut sözcüğü (list, color, renk …) yok
+  const free = k => W.some((t, j) => j !== k && t.t !== 'o') && !W.some((t, j) => j !== k && t.t === 'w' && !fmtIsWord(t.f) && !FMT_LEAD.has(t.f) && !FMT_TRAIL.has(t.f)
+    && !(FMT_HEADS && FMT_HEADS.has(t.f)) && ((KW[t.f] && !FMT_ALLOWKW.has(KW[t.f])) || hasP(COLORS, t.f) || (W[j + 1] && W[j + 1].t === 'o' && W[j + 1].v === '(')));
+  const numAt = j => !!W[j] && (W[j].t === 'n' || (W[j].t === 'o' && W[j].v === '%'));
+  // 2. bağlama göre: left / right (move'da yön) · top / bottom (sayıyla süzgeç: top 3) · üste / alta · normal / plain · auto
+  for (let k = 0; k < n; k++) {
+    const t = W[k]; if (t.t !== 'w' || used.has(k) || blocked(k) || hdrSkip(k)) continue;
+    const f = t.f, q = W[k + 1], pv = wf(k - 1);
+    if ((f === 'left' || f === 'right') && !hasMove) { push(k, k, { k: 'h', v: f }); continue; }
+    if ((f === 'top' || f === 'bottom') && !hasMove && !numAt(k + 1) && pv !== 'the' && (ctxOk || (free(k) && !numAt(k + 2) && !numAt(k - 1)))) { push(k, k, { k: 'v', v: f }); continue; }
+    if ((f === 'uste' || f === 'alta') && !hasMove && (hasAlignV || hasDir)) { push(k, k, { k: 'v', v: FMT_V[f] }); continue; }
+    if (hasP(FMT_RESET, f) && (ctxOk || (q && q.t === 'w' && FMT_TRAIL.has(q.f)) || free(k))) { push(k, k, { k: 'reset', v: FMT_RESET[f] }); continue; }
+    if (FMT_AUTO.has(f) && (hasAlignV || hasDir)) { push(k, k, { k: 'auto' }); continue; }
+  }
+  const E = (msg, it) => ({ err: msg, es: it ? it.s : 0, ee: it ? it.e : src.length });
+  const word = it => src.slice(it.s, it.e);
+  const askDir = it => E(`\`${word(it)}\`: hangi yöne? Yatay: left · center · right (sola yasla · ortala · sağa yasla), dikey: top · middle · bottom, ya da auto (ör. align B center · align A1:C5 right · align B middle)`, it);
+  if (!items.length) {
+    const k = W.findIndex(t => t.t === 'w' && FMT_ALIGNV.has(t.f)), kd = W.findIndex(t => t.t === 'w' && FMT_DIR[t.f]);
+    if (k >= 0 && !blocked(k) && !hasMove && !opt.table && W.filter(t => t.t === 'w').length <= 6) return askDir(W[k]);
+    if (kd >= 0 && !blocked(kd) && !hasMove && !opt.table && W.filter(t => t.t === 'w').length <= 6) return E(`\`${src.slice(W[kd].s, W[kd].e)}\`: hangi hizalama? ${FMT_DIR[W[kd].f] === 'v' ? 'dikey: top · middle · bottom (ör. align B vertical center · dikey ortala B)' : 'yatay: left · center · right (ör. yatay ortala B)'}`, W[kd]);
+    return null;
+  }
+  // 3. dolgu: align / hizala / yasla · vertical / dikey · text / yazı · column / sütun · başlık (satırı)
+  for (let k = 0; k < n; k++) {
+    const t = W[k]; if (t.t !== 'w' || used.has(k)) continue;
+    const f = t.f, pv = wf(k - 1);
+    if (FMT_ALIGNV.has(f)) { push(k, k, { k: 'verb' }); continue; }
+    if (FMT_DIR[f]) { push(k, k, { k: 'dir', v: FMT_DIR[f] }); continue; }
+    if (hdrSkip(k)) continue;
+    // adlı tablo kurarken / düzenlerken başlık: yalnız biçim sözcüğünün yanında (make table X 3x3 header bold · bold header); header red = tablonun başlık rengi
+    if (opt.table) {
+      const fmtAt = j => items.some(x => x.k1 <= j && j <= x.k2 && x.k !== 'verb' && x.k !== 'fill' && x.k !== 'head');
+      const colW = g => hasP(COLORS, g) || /^(colou?r|renk|rengi)$/.test(g);
+      if ((FMT_HEAD.has(f) || f === 'baslik') && (fmtAt(k + 1) || (fmtAt(k - 1) && !colW(wf(k + 1))))) push(k, k, { k: 'head' });
+      continue;
+    }
+    if (blocked(k) || hasP(COLORS, pv)) continue;
+    if ((f === 'baslik' || f === 'title' || f === 'header') && /^(satiri|satirini|satir|row)$/.test(wf(k + 1))) { push(k, k + 1, { k: 'head' }); continue; }
+    if (FMT_HEAD.has(f)) { push(k, k, { k: 'head' }); continue; }
+    if (f === 'baslik' && firstAt(k)) { push(k, k, { k: 'head' }); continue; }   // başlık ortala · başlık kalın yap
+    if (FMT_FILL.has(f)) { push(k, k, { k: 'fill' }); continue; }
+    if ((f === 'in' || f === 'of' || f === 'on' || f === 'for') && items.some(x => x.k === 'fill' && x.k2 === k - 1)) { push(k, k, { k: 'fill' }); continue; }   // text in B
+  }
+  items.sort((a, b) => a.s - b.s);
+  const real = items.filter(x => x.k !== 'verb' && x.k !== 'fill' && x.k !== 'head');
+  if (!real.length) { const v = items.find(x => x.k === 'verb'); return v && !hasMove && !opt.table ? askDir(v) : null; }
+  // yön sözcüğü (vertical / dikey · horizontal / yatay) en yakın hizalamaya bağlanır (önce sonraki, yoksa önceki)
+  const AL = x => x.k === 'h' || x.k === 'v' || x.k === 'auto' || x.k === 'both' || x.k === 'reset';
+  for (const d of real.filter(x => x.k === 'dir')) {
+    const ix = real.indexOf(d), nx = real.slice(ix + 1).find(AL), pv = real.slice(0, ix).reverse().find(AL);
+    const tg = nx && !nx.dir ? nx : pv && !pv.dir ? pv : null;
+    if (!tg) return E(`\`${word(d)}\`: hangi hizalama? ${d.v === 'v' ? 'dikey: top · middle · bottom (ör. align B vertical center · dikey ortala B)' : 'yatay: left · center · right (ör. align B horizontal center · yatay ortala B)'}`, d);
+    tg.dir = d.v;
+  }
+  const P = {}, seen = {}, hasFont = real.some(x => x.k === 'f');
+  const put = (key, v, it) => { if (seen[key] && seen[key].v !== v) return E(`\`${word(seen[key].it)}\` ile \`${word(it)}\` birlikte yazılmış; ${key === 'ha' ? 'tek yatay hizalama seçin (left · center · right)' : key === 'va' ? 'tek dikey hizalama seçin (top · middle · bottom)' : 'ikisinden birini yazın'}`, it); seen[key] = { v, it }; P[key] = v; return null; };
+  const reset = real.find(x => x.k === 'reset');
+  if (reset) { if (reset.v === 'plain') Object.assign(P, { b: null, i: null, u: null }); else if (hasAlignV && !hasFont) Object.assign(P, { ha: null, va: null }); else Object.assign(P, { ha: null, va: null, b: null, i: null, u: null }); }
+  for (const it of real) {
+    let e = null;
+    if (it.k === 'just') return E(`\`${word(it)}\` (iki yana yaslama) yok; yatay hizalama left · center · right olur`, it);
+    if (it.k === 'h') {
+      if (it.dir === 'v') { if (it.v !== 'center') return E(`\`${word(it)}\` dikey hizalama değil; dikey: top · middle · bottom (ör. align B vertical top)`, it); e = put('va', 'middle', it); }
+      else e = put('ha', it.v, it);
+    } else if (it.k === 'v') {
+      if (it.dir === 'h') { if (it.v !== 'middle') return E(`\`${word(it)}\` yatay hizalama değil; yatay: left · center · right`, it); e = put('ha', 'center', it); }
+      else e = put('va', it.v, it);
+    } else if (it.k === 'both') e = put('ha', 'center', it) || put('va', 'middle', it);
+    else if (it.k === 'auto') { if (it.dir !== 'v') e = put('ha', null, it); if (!e && it.dir !== 'h') e = put('va', null, it); }
+    else if (it.k === 'f') e = put(it.key, it.on ? 1 : null, it);
+    if (e) return e;
+  }
+  // ayıklanan parçalar + aralarındaki ayraçlar (bold, italic and center · kalın ve italik) boşlukla örtülür
+  const blank = items.map(x => [x.s, x.e]);
+  const fmtK = new Set(); items.forEach(x => { for (let j = x.k1; j <= x.k2; j++) fmtK.add(j); });
+  const isSep = k => !!W[k] && ((W[k].t === 'o' && (W[k].v === ',' || W[k].v === '&' || W[k].v === '+')) || (W[k].t === 'w' && (W[k].f === 'and' || W[k].f === 've' || W[k].f === 'ile')));
+  const allFmtAfter = k => { for (let j = k + 1; j < n; j++) if (!fmtK.has(j) && !(W[j].t === 'w' && FMT_TRAIL.has(W[j].f))) return false; return true; };
+  for (let k = 0; k < n; k++) {
+    if (!isSep(k) || fmtK.has(k)) continue;
+    const a = fmtK.has(k - 1), b = fmtK.has(k + 1);
+    if ((a && b) || (a && allFmtAfter(k)) || (b && allFmtAfter(k))) { blank.push([W[k].s, W[k].e]); fmtK.add(k); }
+  }
+  // biçim tek başına mı (center B · make A2 left · ortala B · başlıkları ortala · them · if …)
+  const restIdx = []; for (let k = 0; k < n; k++) if (!fmtK.has(k)) restIdx.push(k);
+  let a0 = 0, b0 = restIdx.length;
+  while (a0 < b0 && W[restIdx[a0]].t === 'w' && FMT_LEAD.has(W[restIdx[a0]].f)) a0++;
+  while (b0 > a0 && W[restIdx[b0 - 1]].t === 'w' && FMT_TRAIL.has(W[restIdx[b0 - 1]].f)) b0--;
+  const only = !opt.table && !restIdx.slice(a0, b0).some(k => { const t = W[k]; if (t.t === 'o' && t.v === '#') return true; if (t.t !== 'w') return false; const call = !!(W[k + 1] && W[k + 1].t === 'o' && W[k + 1].v === '('); if (FMT_HEADS && FMT_HEADS.has(t.f) && !call) return false; const kw = KW[t.f]; if (kw && !FMT_ALLOWKW.has(kw)) return true; if (hasP(COLORS, t.f) || NAMEW.has(t.f) || GRAPH_W.has(t.f) || PIC_W.has(t.f) || LIVE_W.has(t.f) || LOOKUP_W.has(t.f)) return true; return !!(W[k + 1] && W[k + 1].t === 'o' && W[k + 1].v === '('); });
+  if (only) { for (let j = 0; j < a0; j++) blank.push([W[restIdx[j]].s, W[restIdx[j]].e]); for (let j = b0; j < restIdx.length; j++) blank.push([W[restIdx[j]].s, W[restIdx[j]].e]); }
+  let rest = s1; for (const [a, b] of blank) rest = rest.slice(0, a) + ' '.repeat(b - a) + rest.slice(b);
+  const header = items.some(x => x.k === 'head');
+  if (only) {
+    // satır: row 3 · 3. satır · satır 2-4 → rows 3 · rows 2:4 (tırnak dışında; konum en çok bir iki harf kayar)
+    const mk = rest.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/g, x => '_'.repeat(x.length)), reps = [];
+    for (const re of [/(^|\s)(?:rows?|lines?|sat[ıi]r(?:lar)?[ıi]?(?:n[ıi])?)\s+(\d+)(?:\s*(?:-|:|to|ile)\s*(\d+))?(?![\p{L}\p{N}_.:])/giu, /(^|\s)(\d+)(?:\s*\.|st|nd|rd|th)?\s*(?:rows?|lines?|sat[ıi]r(?:lar)?[ıi]?(?:n[ıi])?)(?![\p{L}\p{N}_])/giu]) {
+      let x; while ((x = re.exec(mk))) reps.push({ a: x.index + x[1].length, b: x.index + x[0].length, txt: 'rows ' + x[2] + (x[3] ? ':' + x[3] : '') });
+    }
+    reps.sort((p, q) => q.a - p.a).forEach(r => { const old = r.b - r.a; rest = rest.slice(0, r.a) + (r.txt.length <= old ? r.txt.padEnd(old) : r.txt) + rest.slice(r.b); });
+  }
+  const show = items.filter(x => x.k !== 'fill' && x.k !== 'head');
+  return { rest, patch: P, header, only, items: items.map(x => ({ k: x.k, s: x.s, e: x.e, word: word(x) })), words: show.map(word).join(' '), s: items[0].s, e: items[items.length - 1].e };
+}
+// biçim yaması → Türkçe açıklama (ileti için)
+function fmtDesc(P0) {
+  let P = P0;
+  const out = [], has = k => hasP(P, k), K5 = ['ha', 'va', 'b', 'i', 'u'];
+  if (K5.every(k => has(k) && P[k] == null)) return 'normale döndü (hizalama, kalın, italik, altı çizgi kaldırıldı; renk yerinde)';
+  if (K5.every(has)) { out.push('normale döndü'); P = Object.fromEntries(Object.entries(P).filter(([, v]) => v != null)); }
+  if (has('ha') && has('va') && P.ha == null && P.va == null) out.push('hizalama otomatik');
+  else { if (has('ha')) out.push(P.ha ? FMT_TR.ha[P.ha] : 'yatay hizalama otomatik'); if (has('va')) out.push(P.va ? FMT_TR.va[P.va] : 'dikey hizalama varsayılan'); }
+  if (has('b')) out.push(P.b ? 'kalın' : 'kalın kaldırıldı');
+  if (has('i')) out.push(P.i ? 'italik' : 'italik kaldırıldı');
+  if (has('u')) out.push(P.u ? 'altı çizili' : 'altı çizgi kaldırıldı');
+  return out.join(', ');
+}
+// sütunun dolu hücrelerinin satır aralığı (tablonun dışındaki yazılmış liste için): { r1, r2 } | null
+function colFilled(wb, si, c) {
+  let r1 = Infinity, r2 = -1; for (const [k, cell] of wb.sheets[si].cells) { if (kc(k) !== c || !filled(cell)) continue; const r = kr(k); if (r < r1) r1 = r; if (r > r2) r2 = r; }
+  return r2 < 0 ? null : { r1, r2 };
+}
+// boyama işinin hücreleri biçim için toplanır (ctx.fmtCells: [si, r, c]); kapsamsız sütun hedefinde başlık da (tablonun dışındaki sütunda dolu kısmı) girer
+function fmtCollect(ctx, si, T, cells, cols, scoped) {
+  if (!ctx.fmtCells) return;
+  for (const [r, c] of cells) ctx.fmtCells.push([si, r, c]);
+  if (scoped || !T.cols.length) return;
+  for (const c of cols) {
+    if (c >= T.c0 && c <= T.c1) { if (T.hr >= 0) ctx.fmtCells.push([si, T.hr, c]); continue; }
+    const g = colFilled(ctx.wb, si, c); if (g) for (let r = g.r1; r <= g.r2; r++) ctx.fmtCells.push([si, r, c]);
+  }
+}
+// adımdan sonra biçimi uygula: boyanan (ctx.fmtCells) + yazılan hücreler (kayıtlar; yazılan başlık da) · adlı tablo işinde tablonun tamamı
+function fmtAfter(ctx, st, F, itFmt) {
+  const wb = ctx.wb, fm = st.fmt, map = new Map();
+  const add = (si, r, c) => { if (si < 0 || r < 0 || c < 0) return; const k = si + ':' + r + ':' + c; if (!map.has(k)) map.set(k, [si, r, c]); };
+  for (const [si, r, c] of ctx.fmtCells || []) add(si, r, c);
+  ctx.fmtCells = null;
+  const recs = ctx.res.steps.slice(F.nRec);
+  if (st.fmtTbl) {
+    const R = st.extras && st.extras.find(x => x.kind === 'table');
+    let x = null; try { x = R && R.name ? findTbl(wb, R.name, ctx.si) : null; } catch (e) { x = null; }
+    if (!x) { const k = ctx.si, nm = wb.sheets[k].lastTbl; const t = nm && (wb.sheets[k].tables || []).find(q => q.name === nm); if (t) x = { si: k, t }; }
+    if (x) { const g = tblSpan(wb.sheets[x.si], x.t), r2 = fm.header ? x.t.r : Math.max(g.r2, x.t.r); for (let r = x.t.r; r <= r2; r++) for (let c = x.t.c; c < x.t.c + x.t.w; c++) add(x.si, r, c); }   // header bold: yalnız başlık satırı
+  } else for (const rec of recs) {
+    if (!Array.isArray(rec.cells) || !rec.cells.length || !Array.isArray(rec.cells[0])) continue;
+    const si = wb.sheetIndex(rec.target || rec.sheet); if (si < 0) continue;
+    for (const [r, c] of rec.cells) add(si, r, c);
+    // yazılan listenin başlığı da biçimlenir (list A to K center); var olan sütunun altına ekleme (add 5 to B center) başlığa dokunmaz
+    if (rec.header != null && rec.kind !== 'color' && !st.appendTo) for (const c of new Set(rec.cells.map(q => q[1]))) add(si, rec.header - 1, c);
+  }
+  // them = önceki adımın yazdığı liste: başlığı da biçimlenir (then center them)
+  if (itFmt && ctx.last && ctx.last.header != null) { const si = wb.sheetIndex(ctx.last.sheet), cs = new Set(ctx.last.cells.map(q => q[1])); for (const [s2, , c] of [...map.values()]) if (s2 === si && cs.has(c)) add(si, ctx.last.header - 1, c); }
+  const cells = [...map.values()], desc = fmtDesc(fm.patch);
+  // biçim tek başına işse boyamanın «N hücre rengi kaldırıldı» iletisi biçim iletisiyle değişir
+  if (st.fmtOnly) for (let k = ctx.res.messages.length - 1; k >= F.nMsg; k--) if (/(?:boyandı|rengi kaldırıldı|Boyanacak (?:hücre|satır) yok)/.test(ctx.res.messages[k])) ctx.res.messages.splice(k, 1);
+  if (!cells.length) {
+    const sc = [...new Set((st.src || []).filter(x => x.kind === 'col' || x.kind === 'ref').map(x => x.v).concat(Array.isArray(st.sort) ? st.sort.map(x => x.v) : [], st.unique && st.unique.cols ? st.unique.cols : []))].filter(Boolean).join(', ');
+    ctx.res.messages.push(st.fmtOnly ? 'Biçimlenecek hücre yok (koşula / satıra uyan hücre yok).' : `Biçim (${desc}) uygulanmadı: bu adım sayfaya hücre yazmadı (sonuç pencerede ya da satır işi). Hedef yazın: … to K ${fm.words}${sc ? ` · ya da ayrı adımda: … then ${fm.words} ${sc}` : ''}`); return;
+  }
+  if (cells.length > 200000) fail('Biçim için çok fazla hücre (' + cells.length + '); daha küçük bir alan yazın');
+  for (const [si, r, c] of cells) wb.setStyle(si, r, c, Object.assign({}, fm.patch));
+  const bySheet = new Map(); for (const [si, r, c] of cells) { if (!bySheet.has(si)) bySheet.set(si, []); bySheet.get(si).push([r, c]); }
+  const parts = [...bySheet.entries()].map(([si, cs]) => { const t = cellsText(cs, '').split(', '); return (si !== ctx.si ? '«' + wb.sheets[si].name + '» ' : '') + (t.length > 4 ? t.slice(0, 4).join(', ') + ' …' : t.join(', ')); });
+  ctx.res.messages.push(`${parts.join(' · ')}: ${cells.length} hücre ${desc}.`);
+  if (st.fmtOnly) { const rec = recs.find(q => q.kind === 'color'); if (rec) { const si = wb.sheetIndex(rec.sheet), own = cells.filter(q => q[0] === si).map(q => [q[1], q[2]]); if (own.length) { rec.cells = own; rec.count = own.length; rec.rows = [...new Set(own.map(q => q[0] + 1))]; } rec.format = fm.patch; } }
+}
+// başlık satırı (make header center · başlıkları ortala) ya da tıklanan hücre (center here): boyama makinesi olmadan
+function fmtDirect(ctx, st) {
+  const wb = ctx.wb; let si = ctx.si; const cells = [];
+  if (st.from) { si = wb.sheetIndex(String(st.from.sheet).trim()); if (si < 0) fail('`from`: «' + st.from.sheet + '» sayfası yok' + hint(st.from.sheet, sheetNames(wb))); }
+  if (st.fmt.header) {
+    const T = table(wb, si);
+    if (!T.cols.length || T.hr < 0) fail(`${onSheet(ctx, si)}başlık satırı bulunamadı; alanı açık yazın (ör. center A1:F1)`);
+    for (const c of T.cols) cells.push([T.hr, c.index]);
+  } else {
+    const a = ctx.home != null ? ctx.homeActive : ctx.opts.active, w = '`' + st.here.word + '`';
+    if (!a || a.r == null) fail(w + ': önce biçimlenecek hücreye tıklayın (ya da hücreyi yazın: center B2)');
+    cells.push([a.r, a.c]);
+  }
+  for (const [r, c] of cells) wb.setStyle(si, r, c, Object.assign({}, st.fmt.patch));
+  ctx.res.messages.push(`${onSheet(ctx, si)}${cellsText(cells, '')}: ${cells.length} hücre ${fmtDesc(st.fmt.patch)}.`);
+  ctx.res.steps.push({ kind: 'color', cells, count: cells.length, rows: [...new Set(cells.map(q => q[0] + 1))], sheet: wb.sheets[si].name, format: st.fmt.patch });
+  ctx.chain = null;
+}
+// kural (canlı koşullu biçim) hizalama / italik / altı çizgi taşımaz: anlaşılır hata + öneri (sözcükler sondaysa: rule … then center Fiyat)
+function fmtRuleErr(src, tk) {
+  const bad = [];
+  for (let k = 1; k < tk.length; k++) {
+    const t = tk[k]; if (t.t !== 'id') continue; const f = fold(t.v), nx = tk[k + 1], f1 = nx && nx.t === 'id' ? fold(nx.v) : '';
+    if (nx && nx.t === 'op' && nx.v === '(') continue;
+    if ((f === 'alti' && (f1 === 'cizili' || f1 === 'cizgili')) || (f === 'altini' && f1 === 'ciz')) { bad.push({ kind: 'font', s: t.s, e: nx.e }); k++; continue; }
+    if (FMT_H[f] || FMT_V[f] === 'middle' || FMT_ALIGNV.has(f) || FMT_DIR[f]) { bad.push({ kind: 'align', s: t.s, e: t.e }); continue; }
+    if (FMT_F[f] && FMT_F[f][0] !== 'b') bad.push({ kind: 'font', s: t.s, e: t.e });
+  }
+  if (!bad.length) return null;
+  const s = bad[0].s, e = bad[bad.length - 1].e, words = src.slice(s, e).replace(/\s+/g, ' ').trim(), al = bad.some(b => b.kind === 'align');
+  // konu: karşılaştırmanın solundaki sütun (rule Fiyat > 500 …)
+  let subj = null; for (let k = 1; k + 1 < tk.length; k++) if (tk[k].t === 'id' && tk[k + 1].t === 'op' && /^(==|!=|<>|<=|>=|<|>|=)$/.test(tk[k + 1].v) && !KW[fold(tk[k].v)]) { subj = tk[k].v; break; }
+  const tailOk = !src.slice(e).trim(), ex = subj ? src.slice(0, s).trim() + ' then ' + words + ' ' + subj : 'rule Fiyat > 500 color red then ' + words + ' Fiyat';
+  const msg = al ? `\`${words}\`: renk kuralı (canlı koşullu biçim) hizalama taşımaz; Excel'in koşullu biçiminde de hizalama yoktur. Kuralı yazın, hizalamayı ayrı adımda verin: ${ex}`
+    : `\`${words}\`: renk kuralı yalnız dolgu rengi (color), yazı rengi (text) ve kalın (bold) taşır; italik / altı çizgi kuralda olmaz (Excel dosyasına da yazılmaz). Sabit biçim için ayrı adım: ${ex}`;
+  const out = { msg, s, e };
+  if (tailOk && subj) { out.fix = 'then ' + words + ' ' + subj; out.word = src.slice(s, e); }
+  return out;
+}
 const EXC_RE = /(^|\s)(except|excluding|but\s+not|other\s+than|apart\s+from|without|wot|hari[çc]|d[ıi][şs][ıi]nda)(?=\s)/giu;
 const EXC_ITEM = /^(?:(?:rows?|lines?|sat[ıi]r(?:lar)?)\s+(\d+)(?:\s*(?::|-|to\s)\s*(\d+))?|(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6})(?::(\$?[A-Za-z]{1,3}\$?[1-9]\d{0,6}))?|`([^`]+)`|([\p{L}_][\p{L}\p{N}_]*))/iu;
 function extractExcept(src) {
@@ -6265,7 +6645,37 @@ function rewriteRandNum(src) {
   });
   return { src: lead + 'list ' + Array(cols).fill(expr).join(', ') + rest, count, expr };
 }
+// başlık adı = biçim sözcüğü (Right adlı sütun varken «right B» · «list A to K right»): önce sütun okunur; adım hata verirse biçim okunuşu denenir,
+// o hatasızsa (ya da hatası biçimin kendi hatasıysa: make B left right → «birlikte yazılmış») o alınır
 function parseStep(src, off, index, errors) {
+  const H = FMT_HEADS;
+  if (!H || !H.size) return parseStepY(src, off, index, errors);
+  const e1 = [], st1 = parseStepY(src, off, index, e1);
+  if (!e1.length) return st1;
+  const e2 = []; let st2; FMT_HEADS = null; try { st2 = parseStepY(src, off, index, e2); } finally { FMT_HEADS = H; }
+  if ((!e2.length && st2.fmt) || (e2.length && e2.some(e => e.fmt))) { errors.push(...e2); return st2; }
+  errors.push(...e1); return st1;
+}
+function parseStepY(src, off, index, errors) {
+  // biçim sözcükleri (center / left / right · middle / top / bottom · bold / italic / underline · normal): ayıklanır, kalan olağan çözülür
+  // (kural kendi denetler: hizalama kurala bağlanmaz · grafik / görsel / lookup / formül adımına dokunulmaz)
+  let FM = null; const fsrc = src;
+  if (!/^\s*(?:=|def\s|(?:rule|kural|rules|kurallar|lives|canl[ıi]lar|lookup|bul)(?![\p{L}\p{N}_])|(?:copy|kopyala)\s+(?:rules?|kurallar?)(?![\p{L}\p{N}_])|(?:del|delete|sil|remove|kald[ıi]r)\s+(?:rules?|kurallar?|live|lives|canl[ıi])(?![\p{L}\p{N}_]))/iu.test(src)
+    && !/(^|\s)(?:graph|chart|grafik|pic|picture|image|img|g[öo]rsel|resim)(?![\p{L}\p{N}_])/iu.test(src)) {
+    FM = extractFmt(src, { table: /(^|[\s,])(?:table|tablo|tabloyu|tablosu|tablosuna|tablosunun|tablonun|tables|tablolar)(?![\p{L}\p{N}_])/iu.test(src) || /^\s*(?:col[a-zçğıöşü]*|kolon[a-zçğıöşü]*|s[uü]tun[a-zçğıöşü]*|header|ba[sş]l[ıi]k|row|sat[ıi]r)\s*\d+\s*[=:]/iu.test(src) });
+    if (FM && FM.err) { errors.push({ step: index, msg: FM.err, s: off + FM.es, e: off + FM.ee, fmt: true }); return emptyStep(index, src, off); }
+    if (FM) src = FM.rest;
+  }
+  const fmtTag = st => {
+    if (!FM) return st;
+    st.fmt = { patch: FM.patch, header: FM.header, words: FM.words, s: off + FM.s, e: off + FM.e }; st.fmtOnly = !!FM.only;
+    for (const it of FM.items) st.spans.push({ s: off + it.s, e: off + it.e, type: 'kw' });
+    // blok görünümü: ardışık biçim sözcükleri tek kutu
+    let g = null; for (const it of FM.items) { if (g && !fsrc.slice(g.e, it.s).replace(/[\s,&+]|\b(?:and|ve|ile)\b/giu, '')) { g.e = it.s + (it.e - it.s); continue; } g = { s: it.s, e: it.e }; st.blocks.push(Object.assign(g, { kw: 'fmt', word: it.word, extra: true, fmt: true })); }
+    for (const b of st.blocks) if (b.fmt) { b.s += off; b.e += off; delete b.fmt; }
+    st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
+    return st;
+  };
   // adlı tablo komutu (make table X · table X add … · del table X · tables): kendi çözümleyicisi
   const TB = parseTable(src);
   if (TB) {
@@ -6274,6 +6684,7 @@ function parseStep(src, off, index, errors) {
     st.extras = [Object.assign(TB.R, { s: off, e: off + src.length })]; st.core = false; st.text = src;
     st.blocks.push({ kw: 'table', word: TB.R.word || 'table', s: off + (src.length - src.trimStart().length), e: off + src.trimEnd().length, extra: true });
     st.spans.push({ s: off + (src.length - src.trimStart().length), e: off + (src.length - src.trimStart().length) + String(TB.R.word || 'table').length, type: 'kw' });
+    if (FM) { if (!['make', 'edit'].includes(TB.R.op)) errors.push({ step: index, msg: `\`${FM.words}\`: biçim yalnız tablo kurarken / düzenlerken yazılır (ör. make table Liste 3x4 center · Tablo1 center)`, s: off + FM.s, e: off + FM.e }); fmtTag(st); st.fmtOnly = false; st.fmtTbl = true; st.text = fsrc; }
     return st;
   }
   if (/\bmath\./.test(src)) src = mathPy(src);
@@ -6293,7 +6704,11 @@ function parseStep(src, off, index, errors) {
   const TR = /(^|[\s,])(table|tablo|tabloyu|tablosu|tablosuna)\s/iu.test(src) ? extractTblRefs(src) : null; if (TR) src = TR.rest;
   const LV = /^\s*(rule|kural|copy\s+rules?|kopyala\s+kural|lives|canl[ıi]lar|(del|delete|sil|remove|kald[ıi]r)\s+(live|canl[ıi]|lives|canl[ıi]lar))(?![\p{L}\p{N}_])/iu.test(src) ? null : extractLive(src); if (LV) src = LV.rest;
   const VL = extractValues(src);
-  const st = parseStepX(rewriteSet(VL ? VL.rest : src), off, index, errors);
+  // biçim tek başına (center B · make A2 left · them · if …): boyama adımı gibi çözülür, renk korunur (FMT_ONLY → st.color.keep)
+  if (FM && FM.only && (FM.header || HR) && src.trim()) { errors.push({ step: index, msg: `${FM.header ? 'başlık satırı' : '`' + HR.word + '`'} ile başka hedef birlikte yazılmaz; ör. ${FM.header ? 'center header · center A1:F1' : 'center here · center B2'}`, s: off + FM.s, e: off + FM.e }); }
+  let st;
+  if (FM && FM.only && (FM.header || HR) && !src.trim()) st = emptyStep(index, src, off);
+  else { FMT_ONLY = !!(FM && FM.only); try { st = parseStepX(rewriteSet(VL ? VL.rest : src), off, index, errors); } finally { FMT_ONLY = false; } }
   if (VL) {
     st.values = { head: VL.head, word: VL.word, items: VL.items.map(x => Object.assign({}, x, { s: off + x.s, e: off + x.e })) };
     if (VL.sheet != null) { st.valSheet = VL.sheet; st.blocks.push({ kw: 'from', word: VL.inSpan.word, s: off + VL.inSpan.s, e: off + VL.inSpan.e, extra: true }); st.spans.push({ s: off + VL.inSpan.s, e: off + VL.inSpan.s + VL.inSpan.word.length, type: 'kw' }); }
@@ -6333,7 +6748,7 @@ function parseStep(src, off, index, errors) {
     if (TR.fromT) { st.fromTbl = TR.fromT; st.spans.push({ s: off + TR.fromT.s, e: off + TR.fromT.e, type: 'kw' }); st.blocks.push({ kw: 'from', word: 'table', s: off + TR.fromT.s, e: off + TR.fromT.e, extra: true }); }
     st.blocks.sort((a, b) => a.s - b.s); st.spans.sort((a, b) => a.s - b.s);
   }
-  st.text = src0; return st;
+  st.text = FM ? fsrc : src0; return fmtTag(st);
 }
 // `Sayfa2!Fiyat` (sütun adının başında sayfa) = `from Sayfa2`. Hedef (`to Sayfa2!E`) ve hücre / aralık (`Sayfa2!B2:B10`) başvurusu
 // sayılmaz. Dönen: null ya da { rest (önekler boşlukla örtülmüş; konumlar korunur), hits: [{ sheet, s, e }] }
@@ -6358,7 +6773,7 @@ const MIXMSG = (a, b) => 'bir adımda tek kaynak sayfa olur: «' + a + '» ve «
 function parseStepX(src, off, index, errors) {
   const RU = parseRule(src);
   if (RU) {
-    for (const e of RU.errs) errors.push({ step: index, msg: e.msg, s: off + e.s, e: off + e.e });
+    for (const e of RU.errs) errors.push(Object.assign({ step: index, msg: e.msg, s: off + e.s, e: off + e.e }, e.fix ? { fix: e.fix, word: e.word } : {}));
     const st = emptyStep(index, src, off);
     st.extras = [Object.assign(RU.R, { s: off, e: off + src.length })]; st.core = false;
     st.blocks.push({ kw: RU.R.kind, word: RU.R.word, s: off + (src.length - src.trimStart().length), e: off + src.trimEnd().length, extra: true });
@@ -6816,9 +7231,12 @@ function multiTarget(st) {
 }
 async function execStep(ctx, st) {
   const keep = ctx.chain; ctx.itAddr = false; ctx.afterClear = null;
+  const itFmt = !!(st.fmt && itSpots(st.text || '').length);   // center them: önceki adımın yazdığı listenin başlığı da
   fixTwoTarget(st, ctx.wb);
   st = itStep(ctx, nextStep(ctx, st));
   if (!st) { ctx.chain = []; return; }   // them boş (uyan satır yok): adım atlanır, zincir boş kalır
+  if (st.fmt && st.fmtOnly && st.live) fail('`live`: hizalama / yazı biçimi canlı kurala bağlanmaz (Excel koşullu biçiminde de yok); live yazmadan çalıştırın');
+  if (st.fmt && st.fmtOnly && (st.fmt.header || st.here)) return fmtDirect(ctx, st);
   if (st.toMore && st.toMore.length) {
     const parts = multiTarget(st);
     if (parts.length === 1) st = parts[0];
@@ -6857,7 +7275,10 @@ async function execStep(ctx, st) {
   // except / hariç: dışarıda tutulan hücreler işten önce saklanır, sonra geri konur (yerinde işler); listede satır / sütun çıkarılır
   let exc = null; const nSteps = ctx.res.steps.length;
   if (st.except) { const P = exceptApply(ctx, st); st = P.st; exc = P.keep; }
+  const FMt = st.fmt ? { nRec: ctx.res.steps.length, nMsg: ctx.res.messages.length } : null;
+  ctx.fmtCells = FMt ? [] : null;
   await execStepMain(ctx, st);
+  if (FMt && exc && exc.length) { const ex = new Set(exc.map(x => ctx.si + ':' + x[0] + ':' + x[1])); ctx.fmtCells = (ctx.fmtCells || []).filter(q => !ex.has(q.join(':'))); }
   if (exc && exc.length) {
     const set = new Set(exc.map(x => x[0] + ':' + x[1]));
     for (const [r, c, o] of exc) ctx.wb.setCell(ctx.si, r, c, o);
@@ -6870,6 +7291,7 @@ async function execStep(ctx, st) {
     const cs = parseStep('clear ' + cellsText(clr, ''), 0, st.index, errs); if (errs.length) fail(errs[0].msg);
     await execStepMain(ctx, cs); ctx.res.steps.length = n; ctx.res.messages.length = nm; ctx.chain = ch;
   }
+  if (FMt) fmtAfter(ctx, st, FMt, itFmt);
   if (addr && Array.isArray(keep) && !st.del && !st.move) ctx.chain = keep;
 }
 async function execStepMain(ctx, st) {
@@ -7057,7 +7479,10 @@ function speakElse(t) {
     if (first) {
       // koşul son adımdaki son if (Kdvli() if Tutar > 50 to I then color them red if > 100 else green → «> 100»)
       let k = -1; const ps = splitSteps(s), lp = ps[ps.length - 1], re = /\sif\s/gi; let m2; while ((m2 = re.exec(lp.src))) k = lp.s + m2.index;
-      if (k < 0) k = s.search(/\sif\s/i); if (k < 0) return null; return { pre: true, cond: s.slice(k).replace(/^\s*if\s+/i, '').trim(), act: s.slice(0, k).trim() }; }
+      if (k < 0) k = s.search(/\sif\s/i);
+      // if yoksa when (center Tutar when Tutar > 10 otherwise left · color B green when B > 10 else red)
+      if (k < 0 && !splitSteps(s).some(p => /(^|\s)(?:color|colou?r|paint|renk|boya)(\s|$)/i.test(p.src))) k = s.search(/\swhen\s/i);
+      if (k < 0) return null; return { pre: true, cond: s.slice(k).replace(/^\s*(?:if|when)\s+/i, '').trim(), act: s.slice(0, k).trim() }; }
     return { cond: null, act: s };
   };
   const B = segs.map((s, i) => cut(s, !i)); if (B.some(b => !b) || !B[0].cond) return null;
@@ -7068,6 +7493,11 @@ function speakElse(t) {
     const a = B[i].act, w = a.split(/\s+/);
     if (w.length === 1 && isColor(w[0])) { const k = a0.split(/\s+/).findIndex(isColor); if (k < 0) return null; const z = a0.split(/\s+/); z[k] = w[0]; B[i].act = z.join(' '); }
     else if (/^to\s+\S+$/i.test(a)) { if (!/\bto\s+\S+/i.test(a0)) return null; B[i].act = a0.replace(/\bto\s+\S+/i, a); }
+    else {
+      // yalnız biçim dalı (center B if B > 10 else right): hedef ilk daldan (right B)
+      const fa = extractFmt(a), f0 = extractFmt(a0);
+      if (fa && !fa.err && fa.only && !fa.rest.trim() && f0 && !f0.err && f0.only && f0.rest.trim()) B[i].act = a + ' ' + f0.rest.replace(/\s+/g, ' ').trim();
+    }
   }
   // dalların işi yalnız rengi farklı aynı boyama (… then color them red if > 100 else green) ya da hedefli yazma (Kdvli() to I color red if > 100 else green):
   // tek adımda renk zinciri (color them red when (> 100) color green when not (> 100)) → them bir kez çözülür, koşul hücre hücre (value = hücrenin değeri)
@@ -7205,7 +7635,8 @@ async function run(wb, line, opts) {
   if (/(^|\bthen\s+)rule\s+\S+\s+(?:bar|scale)\b/i.test(alt)) { r2.understood = alt; r2.error = 'Şöyle anlaşıldı: ' + alt + '\n' + r2.error; return r2; }   // make bar A …: hata çubuk / ölçek kuralınınki olsun
   return r;
 }
-async function runCore(wb, line, opts) {
+function runCore(wb, line, opts) { return fmtWithHeads(wb, line, () => runCoreX(wb, line, opts)); }
+async function runCoreX(wb, line, opts) {
   opts = opts || {};
   const res = { ok: true, messages: [], steps: [] };
   const bad = (msg, extra) => Object.assign({ ok: false, error: msg, messages: [], steps: [] }, extra || {});
@@ -7238,7 +7669,7 @@ async function runCore(wb, line, opts) {
       for (let k = n0; k < res.steps.length; k++) res.steps[k].step = i;
       // sonraki adımın `it`i: bu adımın yazdığı / boyadığı hücreler (son kayıttan)
       const own = res.steps.slice(n0).reverse().find(s => Array.isArray(s.cells) && s.cells.length && Array.isArray(s.cells[0]));
-      ctx.last = own ? { sheet: own.target || own.sheet, cells: own.cells } : null;
+      ctx.last = own ? { sheet: own.target || own.sheet, cells: own.cells, header: own.header != null && own.kind !== 'color' ? own.header : null } : null;
       if (own && own.kind === 'write' && own.cells.length > 1) ctx.block = { sheet: own.target || own.sheet, cells: own.cells, header: own.header != null ? own.header : null };
       // yazılan sütunların başlıkları: tablonun bitişiğinde olmasa da sonraki adımlarda adıyla çözülür (Kdvli() to I name KDVli then color KDVli red if KDVli > 100)
       if (own && own.header != null && (own.kind === 'write' || own.kind === 'agg')) {
@@ -7574,6 +8005,20 @@ function buildCards() {
   W('only', SH, 'only', 'sadece, yalnız', 'Aktarırken YALNIZ yazdığınız sütunları alır.', 'new all only Ürün, Tutar');
   W('active', SH, 'Boş hücreye yazma', '', 'Hedef yazmazsanız ve tablonun dışında boş bir hücre seçiliyse sonuç o hücreden aşağı yazılır. Renk yazarsanız seçili hücreye yazılmaz, tablodaki uyan satırlar boyanır; yazdırmak için hedefi açık yazın (… get them to K1 · to K color green).', 'list Ürün choose 1,3');
   W('color', SB, 'color', 'renk, boya, make, paint', 'Boyar. Hedef varsa YAZILAN hücreleri (color yellow Pahalı / color yellow K: yalnız o hedef sütun; birden çok color olur; when Fiyat > 3000 ile koşullu), hedef yoksa uyan satırları. color none rengi kaldırır.', 'color green if Durum == "Ödendi"', { ex2: 'renkler: red green blue yellow orange purple pink gray white · #ffcc00' });
+  W('align', SB, 'center · left · right (hizalama)', 'ortala, align, hizala, hizalama, yasla, left, right, middle, top, bottom, sola yasla, sağa yasla, dikey ortala, tam ortala, center both, üste yasla, alta yasla', 'Hücrelerin yazısını hizalar. Yatay: center (ortala) · left (sola yasla) · right (sağa yasla); dikey: middle (dikey ortala) · top (üste) · bottom (alta); ikisi birden: center both / tam ortala. auto = otomatik (sayı sağa, yazı sola). Tek başına yazılırsa yerinde biçimler (sütun = başlık + veri; aralık, satır, header, here, all, except olur); başka komutun arkasına yazılırsa o adımın YAZDIĞI hücreleri biçimler (list … to K center · Fonk() to I center · then center them). if / when ile yalnız uyan hücreler. Renk ve sayı biçimi yerinde kalır; Ctrl+Z tek adımda geri alır. Excel dosyasına da yazılır.', 'center Müşteri', { uses: [
+    ['center Müşteri', 'sütun ortalanır (başlık + veri)'], ['make Müşteri center', 'make ile; sıra serbest'], ["Müşteri'yi ortala", 'Türkçe ek'], ['Müşteri sütununu ortala', 'Türkçe'], ["A1:C5'i sağa yasla", 'aralık'],
+    ['center B, D and F', 'çok hedef'], ['right Fiyat, Tutar', 'sağa yasla'], ['left rows 3:5', 'yalnız 3–5. satırlar'], ['3. satırı ortala', 'Türkçe satır'], ['center header', 'başlık satırı'], ['başlıkları ortala', 'aynı (Türkçe)'],
+    ['center all except Müşteri', 'Müşteri dışındaki her şey'], ['align Adet middle', 'dikey ortala'], ['align Adet vertical center', 'aynı'], ['dikey ortala Adet', 'aynı (Türkçe)'], ['center both Ürün', 'yatay + dikey ortala'],
+    ['tam ortala Ürün', 'aynı (Türkçe)'], ['top Ürün', 'üste yasla'], ['Fiyat bottom', 'alta yasla'], ["Ürün'ü üste yasla", 'Türkçe'], ['align Fiyat auto', 'hizalama otomatiğe döner'], ['align Fiyat to the right', 'konuşur gibi'],
+    ['center Adet if Adet > 10', 'yalnız uyan hücreler'], ['make Adet center when Adet > 10', 'when = if'], ['center Adet if Adet > 10 else right', 'uymayanlar sağa'], ['color green center Durum', 'boya + ortala'],
+    ['list Ürün, Adet to K center bold', 'yazılan liste (başlık dahil) ortalı + kalın'], ['get Ürün to K name Liste center', 'başlık adıyla'], ['Tutar() to K center', 'fonksiyonun yazdığı sütun'], ['list Ürün to K then center them', 'them = önceki adımın yazdığı'],
+    ['list Ürün to K -> right them', '-> = then'], ['sum Adet to K1 center bold', 'özet hücresi'], ['center Fiyat from Sayfa1', 'sayfa adıyla'], ['make table Liste 3x4 at P1 center', 'tablo kurarken'], ['make table Liste 3x4 at P1 header center', 'yalnız tablonun başlığı']] });
+  W('fontstyle', SB, 'bold · italic · underline (yazı biçimi)', 'italic, underline, kalın, italik, eğik, altı çizili, unbold, not bold, no italic, kalın kaldır, normal, plain', 'Yazıyı kalın (bold), italik (italic) ya da altı çizili (underline) yapar; birlikte yazılabilir (bold italic). Kaldırmak: unbold · not bold · no italic · remove underline · kalın kaldır · italiği kaldır · altı çizgisini kaldır. normal = hizalama + kalın / italik / altı çizgi temizlenir (renk yerinde); plain = yalnız kalın / italik / altı çizgi. Hedef, koşul ve zincir hizalamadaki gibidir (bold B · list … to K bold · then bold them · bold B if …). Canlı renk kuralı (rule) yalnız bold taşır.', 'bold Ürün', { uses: [
+    ['bold Ürün', 'kalın'], ['italic Müşteri', 'italik'], ['underline Tutar', 'altı çizili'], ['make Ürün bold and italic', 'ikisi birden'], ["Ürün'ü kalın yap", 'Türkçe'], ['Müşteri italik yap', 'Türkçe'], ["Tutar'ın altını çiz", 'Türkçe'],
+    ['not bold Ürün', 'kalın kaldırılır'], ['no italic Müşteri', 'italik kaldırılır'], ['unbold Ürün', 'aynı'], ['kalın kaldır Ürün', 'Türkçe'], ['italiği kaldır Müşteri', 'Türkçe'], ['remove underline Tutar', 'altı çizgi kaldırılır'],
+    ['normal Ürün', 'hizalama + kalın / italik / altı çizgi temizlenir'], ['plain Ürün', 'yalnız kalın / italik / altı çizgi'], ['make header bold', 'başlık satırı'], ['başlıkları kalın yap', 'Türkçe'], ['bold rows 2:4', 'satırlar'],
+    ['bold Adet if Adet > 50', 'yalnız uyan hücreler'], ['list Ürün to K bold', 'yazılan liste'], ['get Ürün, Fiyat to K name Ad, Fiyat italic', 'başlık + italik'], ['Tutar() to K bold', 'fonksiyon sonucu'], ['list Ürün to K then italic them', 'them'],
+    ['color yellow bold Durum', 'boya + kalın'], ['bold Ürün then center it', 'it = aynı hücreler'], ['make table Liste 3x4 at P1 header italic', 'yalnız tablonun başlığı']] });
   W('graph', SG, 'graph', 'chart, grafik', 'Grafik ekler. Hücre adresi konumdur; "add" ve "to" yazmasanız da olur.', 'graph x Ürün, y Tutar to K1', { ex2: 'add graph  (ilk metin sütunu x, sayısallar y)' });
   W('graph-xy', SG, 'x / y', '', 'x = yatay eksen, y = değerler. Sütun harfi, başlık, satır numarası (x 1) ya da aralık (y D2:D15) yazılır.', 'graph K1 x A y D');
   W('graph-n', SG, 'x1 y1 · y D, F', '', 'Çoklu seri: y D, F ya da y D y1 F y2 G. Her seriye kendi x\'i: x1 … y1 … Dağılım (scatter) türünde her seri kendi x-y çiftiyle çizilir; sütun, çubuk ve pastada yatay eksen ilk x\'tir.', 'graph K1 x Ürün y Adet, Tutar name Satışlar', { ex2: 'graph K1 x Adet y Tutar x1 Fiyat y1 Adet scatter' });

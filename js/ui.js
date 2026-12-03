@@ -47,7 +47,7 @@ const P = {
   eraser: '<path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21M22 21H7M5 11l9 9"/>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>', check: '<path d="M20 6 9 17l-5-5"/>',
-  down: '<path d="m6 9 6 6 6-6"/>', left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m6 15 6-6 6 6"/>', left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>',
   wand: '<path d="m21.6 2.4-1.4-1.4M3 21l12-12M14 4V2M14 12v-2M8 6H6M20 6h-2M17.4 8.6 19 10.2M10.6 3.4 9 1.8M17.4 3.4 19 1.8"/><path d="m15 9-2-2"/>',
   share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/>',
   print: '<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
@@ -66,6 +66,7 @@ const P = {
   calc: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h4"/>',
   tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><path d="M7.5 7.5h.01"/>',
   hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
+  columns: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/>',
 };
 function icon(n, cls) { return `<svg class="i ${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n] || ''}</svg>`; }
 
@@ -988,6 +989,61 @@ function tblFilter(anchor, wb, si, name, c, o) {
     onApply: vals => setCrit(vals),
     onColor: (kind, val) => commit(F => { F.colors = F.colors || {}; if (F.crit) delete F.crit[off]; if (val === undefined) delete F.colors[off]; else F.colors[off] = { kind, val: val || null }; }) });
 }
+// ---------- Sütunlar penceresi: hangi sütunlar görünsün (gizle / göster) ----------
+// Görünümden bağımsız (klasik kullanır; modern de kullanabilir): sütun listesini ve gizli kümeyi kitaptan okur, her değişikliği
+// o.apply(yeniGizliKüme) ile ANINDA bildirir (false dönerse reddedildi: ör. hepsi gizlenemez). o: { wb, si, apply(Set) → bool, onClose? }
+// Liste: sayfadaki dolu sütunlar + gizli sütunlar; her satırda harf + başlık satırındaki ad (tablo başlığı / ilk metin hücresi).
+function colList(wb, si) {
+  const sh = wb.sheets[si], d = wb.dims(si), filled = new Set(), names = new Map();
+  for (const [k, c] of sh.cells) if (c.f != null || (c.v != null && c.v !== '')) filled.add(k % G.XF.MAXC);
+  try { for (const x of tableInfo(wb, si).cols) names.set(x.c, x.name); } catch (e) { }
+  let last = d.cols - 1; for (const c of sh.hiddenC) last = Math.max(last, c);
+  const out = [];
+  for (let c = 0; c <= last; c++) {
+    if (!filled.has(c) && !sh.hiddenC.has(c)) continue;
+    let name = names.get(c) || '';
+    if (!name) for (let r = 0; r < Math.min(d.rows, 60); r++) { const v = wb.value(si, r, c); if (typeof v === 'string' && v.trim()) { name = v.trim(); break; } }
+    out.push({ c, letter: G.XF.colName(c), name: name.replace(/\s+/g, ' ').slice(0, 80) });
+  }
+  return out;
+}
+function colChooser(o) {
+  const wb = o.wb, si = o.si, cols = colList(wb, si);
+  const hid = () => wb.sheets[si].hiddenC;
+  const q = h('input', { class: 'inp cc-q', type: 'search', placeholder: 'Ara: sütun adı ya da harfi', 'aria-label': 'Sütun ara', autocomplete: 'off', spellcheck: 'false' });
+  const info = h('div', { class: 'cc-info' });
+  const bAll = h('button', { class: 'btn sm', type: 'button', text: 'Hepsini göster' });
+  const bInv = h('button', { class: 'btn sm', type: 'button', text: 'Ters çevir' });
+  const bOnly = h('button', { class: 'btn sm primary', type: 'button', text: 'Yalnız bulunanlar', title: 'Aramayla bulunan sütunlar görünsün, ötekiler gizlensin' });
+  const list = h('div', { class: 'cc-list', role: 'group', 'aria-label': 'Sütunlar' });
+  const rows = cols.map(x => {
+    const cb = h('input', { type: 'checkbox' });
+    const row = h('label', { class: 'cc-row', title: x.letter + (x.name ? ' · ' + x.name : '') }, cb, h('b', { class: 'cc-l', text: x.letter }), h('span', { class: 'cc-n', text: x.name || '' }));
+    cb.addEventListener('change', () => { const next = new Set(hid()); if (cb.checked) next.delete(x.c); else next.add(x.c); apply(next); });
+    list.append(row);
+    return { x, cb, row, f: foldTr(x.letter + ' ' + x.name) };
+  });
+  const listed = cols.map(x => x.c);
+  const matches = () => { const t = foldTr(q.value.trim()); if (!t) return null; return rows.filter(R => R.f.includes(t) || foldTr(R.x.letter) === t); };
+  const sync = () => {
+    const H = hid(), m = matches(), ms = m ? new Set(m) : null; let vis = 0;
+    for (const R of rows) { R.cb.checked = !H.has(R.x.c); if (R.cb.checked) vis++; R.row.style.display = !ms || ms.has(R) ? '' : 'none'; R.row.classList.toggle('off', !R.cb.checked); }
+    info.textContent = cols.length ? cols.length + ' sütundan ' + vis + ' tanesi görünüyor' + (m ? ' · ' + m.length + ' bulundu' : '') : 'Bu sayfada dolu sütun yok.';
+    bOnly.style.display = m && m.length ? '' : 'none'; bAll.disabled = !H.size;
+  };
+  const apply = next => { o.apply(next); sync(); };
+  bAll.onclick = () => apply(new Set([...hid()].filter(c => !listed.includes(c))));
+  bInv.onclick = () => { const H = hid(), next = new Set(H); for (const c of listed) { if (H.has(c)) next.delete(c); else next.add(c); } apply(next); };
+  bOnly.onclick = () => { const m = matches(); if (!m || !m.length) return; const keep = new Set(m.map(R => R.x.c)), next = new Set(hid()); for (const c of listed) { if (keep.has(c)) next.delete(c); else next.add(c); } apply(next); };
+  q.addEventListener('input', sync);
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (bOnly.style.display !== 'none') bOnly.click(); } });
+  const body = h('div', { class: 'cc' }, q, h('div', { class: 'cc-acts' }, bAll, bInv, bOnly), info, list,
+    h('p', { class: 'hint cc-hint', text: 'İşaretli sütunlar görünür; değişiklik hemen uygulanır. Hepsi tek adımda geri alınır (Ctrl+Z). Gizli sütunun yerinde başlıkta ‹› işareti olur: tıklayınca geri gelir.' }));
+  sync();
+  const d = dialog({ title: icon('columns') + ' Sütunlar', body, cls: 'colchooser', buttons: [{ text: 'Tamam', kind: 'primary', value: true }], onClose: o.onClose });
+  setTimeout(() => { if (!matchMedia('(pointer: coarse)').matches) q.focus(); }, 40);
+  return d;
+}
 // sayfanın ▾ başlıkları: { r, c1, c2, name (tablo adı; sayfa süzgecinde null), on(c): o sütunda ölçüt var mı }
 function filterHeads(sh) {
   const out = [];
@@ -995,5 +1051,5 @@ function filterHeads(sh) {
   for (const t of sh.tables || []) if (t.filter) { const F = t.filter; out.push({ r: t.r, c1: t.c, c2: t.c + t.w - 1, name: t.name, on: c => !!((F.crit && F.crit[c - t.c]) || (F.colors && F.colors[c - t.c])) }); }
   return out;
 }
-G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, autoFilter, closeAutoFilter, afSort, afYMD, tblFilter, tblSort, filterHeads, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
+G.UI = { icon, $, $$, h, esc, toast, dialog, topDialog, alert, confirm, prompt, popover, closePop, menu, colorPicker, colChooser, colList, autoFilter, closeAutoFilter, afSort, afYMD, tblFilter, tblSort, filterHeads, PALETTE, formulaAutocomplete, floatPlace, fxContext, fxTableInfo: tableInfo, foldTr, seriesDialog, growField, fxInfo, fxTipOn, fxTipSet };
 })(window);

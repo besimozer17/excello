@@ -63,6 +63,7 @@ class App {
     this.fInput = $('#fInput'); this.nameBox = $('#nameBox');
     this.applyTheme(LS.get('theme', 'auto'));
     this.grid = new G.XG.Grid(this, $('#gridWrap'));
+    this.grid.autoWrap = LS.get('k.autoWrap', true) !== false;   // Görünüm › Metni otomatik kaydır (varsayılan açık)
     this.wiz = new G.XW.Wizards(this);
     this.buildRibbon(); this.bindTop(); this.bindFbar(); this.bindKeys(); this.bindClipboardEvents();
     this.initPanel();
@@ -202,7 +203,8 @@ class App {
     const set = (a, on) => $$(`[data-a="${a}"]`).forEach(b => b.classList.toggle('on', !!on));
     set('b', st.b); set('i', st.i); set('u', st.u); set('st', st.st); set('wrap', st.wrap);
     set('alignL', st.ha === 'left'); set('alignC', st.ha === 'center'); set('alignR', st.ha === 'right');
-    set('filter', wb.sheet.filter); set('gridlines', wb.sheet.grid !== false); set('selmode', this.selectMode);
+    set('filter', wb.sheet.filter); set('gridlines', wb.sheet.grid !== false); set('selmode', this.selectMode); set('autoWrap', this.grid.autoWrap);
+    this.updateHidChip();
     set('merge', wb.mergeAt(si, s.r, s.c));
     const fs = $('#fsVal'); if (fs) fs.textContent = st.fs || 11;
     this.errHint(si, s.r, s.c);
@@ -738,10 +740,71 @@ class App {
   }
   deleteCols() { const s = this.selBounds(); this.wb.shift(this.wb.active, 'c', s.c1, -(s.c2 - s.c1 + 1)); this.setSel({ r: this.sel.r, c: s.c1, r1: this.sel.r1, c1: s.c1, r2: this.sel.r2, c2: s.c1 }); }
   hide(axis, show) {
+    if (axis !== 'r') return show ? this.showCols() : this.hideCols();
     const wb = this.wb, sh = wb.sheet, s = this.selBounds(); wb.begin(); wb.snapSheet(wb.active);
-    if (axis === 'r') { if (show) { if (s.r1 === s.r2) sh.hiddenR.clear(); else for (let r = s.r1; r <= s.r2; r++) sh.hiddenR.delete(r); } else for (let r = s.r1; r <= s.r2; r++) sh.hiddenR.add(r); }
-    else { if (show) { if (s.c1 === s.c2) sh.hiddenC.clear(); else for (let c = s.c1; c <= s.c2; c++) sh.hiddenC.delete(c); } else for (let c = s.c1; c <= s.c2; c++) sh.hiddenC.add(c); }
+    if (show) { if (s.r1 === s.r2) sh.hiddenR.clear(); else for (let r = s.r1; r <= s.r2; r++) sh.hiddenR.delete(r); } else for (let r = s.r1; r <= s.r2; r++) sh.hiddenR.add(r);
     wb.end();
+  }
+  // ---------- sütun gizle / göster (gizli küme: sh.hiddenC — modern görünüm de aynı kümeyi okur) ----------
+  // seçili sütunlar: birincil seçim + Ctrl ile eklenen parçalar (A, D, G ayrı ayrı seçilebilir)
+  selectedCols() { const set = new Set(); for (const g of this.allRanges(true)) for (let c = g.c1; c <= g.c2; c++) set.add(c); return [...set].sort((a, b) => a - b); }
+  colsText(cols) { const L = cols.map(c => X.colName(c)); return L.length > 6 ? L.slice(0, 5).join(', ') + ' … (' + L.length + ' sütun)' : L.join(', '); }
+  // gizli sütun kümesini değiştirir (geri alınabilir). En az bir dolu sütun görünür kalır (değilse false + uyarı).
+  // grp (Sütunlar penceresi): aynı pencerede art arda yapılan değişiklikler TEK geri al adımı olur (Ctrl+Z pencereden öncesine döner).
+  setHiddenCols(next, grp) {
+    const wb = this.wb, si = wb.active, sh = wb.sheet, d = wb.dims(si);
+    if (sh.hiddenC.size === next.size && [...next].every(c => sh.hiddenC.has(c))) return true;
+    if (d.cols > 0) { let vis = false; for (let c = 0; c < d.cols && !vis; c++) if (!next.has(c)) vis = true; if (!vis) { U.toast('En az bir sütun görünür kalmalı', 'warn'); return false; } }
+    const put = () => { sh.hiddenC.clear(); next.forEach(c => sh.hiddenC.add(c)); };
+    if (grp && grp.tx && grp.sh === sh && wb.undoS[wb.undoS.length - 1] === grp.tx && !wb.redoS.length) { put(); wb.dirty = true; this.markGeo(); this.onSelChange(); }
+    else { wb.begin(); wb.snapSheet(si); put(); wb.end(); if (grp) { grp.tx = wb.undoS[wb.undoS.length - 1]; grp.sh = sh; } }
+    this.selOffHidden();
+    return true;
+  }
+  // etkin hücre gizlenen sütunda kaldıysa en yakın görünen sütuna (önce sağa) geçer
+  selOffHidden() {
+    const s = this.sel, hc = this.wb.sheet.hiddenC; if (!hc.has(s.c)) return;
+    let c = s.c; while (c < X.MAXC - 1 && hc.has(c)) c++;
+    if (hc.has(c)) { c = s.c; while (c > 0 && hc.has(c)) c--; }
+    const whole = this.isWholeCol();
+    this.setSel(whole ? { r: s.r, c, r1: s.r1, r2: s.r2, c1: c, c2: c } : { r: s.r, c, r1: s.r, c1: c, r2: s.r, c2: c });
+  }
+  hideCols(cols) {
+    cols = cols || this.selectedCols(); const next = new Set(this.wb.sheet.hiddenC); cols.forEach(c => next.add(c));
+    if (this.setHiddenCols(next)) U.toast(this.colsText(cols) + ' gizlendi · başlıktaki ‹› işaretine ' + (isMobile() ? 'dokununca' : 'tıklayınca') + ' geri gelir');
+  }
+  // Gizlileri göster: tek sütun seçiliyse bütün gizliler, aralık / parçalar seçiliyse içlerindeki gizliler
+  showCols() {
+    const sh = this.wb.sheet, cols = this.selectedCols(), next = new Set(sh.hiddenC);
+    if (cols.length <= 1) next.clear(); else cols.forEach(c => next.delete(c));
+    this.setHiddenCols(next);
+  }
+  showAllCols() { this.setHiddenCols(new Set()); }
+  showGap(g) { const next = new Set(this.wb.sheet.hiddenC); for (let c = g.c1; c <= g.c2; c++) next.delete(c); this.setHiddenCols(next); }
+  // Yalnız seçili sütunları göster: seçilmeyen bütün dolu sütunlar gizlenir, çalışılacak sütunlar yan yana kalır
+  showOnlyCols() {
+    const wb = this.wb, sh = wb.sheet, keep = new Set(this.selectedCols()), d = wb.dims(wb.active);
+    let last = d.cols - 1; for (const c of keep) last = Math.max(last, c); for (const c of sh.hiddenC) last = Math.max(last, c);
+    const next = new Set(); for (let c = 0; c <= last; c++) if (!keep.has(c)) next.add(c);
+    if (this.setHiddenCols(next)) U.toast('Yalnız ' + this.colsText([...keep].sort((a, b) => a - b)) + ' görünüyor · geri getirmek: alttaki “göster” ya da Ctrl+Z');
+  }
+  colChooser() { const grp = {}; U.colChooser({ wb: this.wb, si: this.wb.active, apply: next => this.setHiddenCols(next, grp), onClose: () => this.focusGrid() }); }
+  // durum çubuğunda "N sütun gizli · göster" (gizli sütun yoksa görünmez)
+  updateHidChip() {
+    let el = this._hidChip; const n = this.wb.sheet.hiddenC.size;
+    if (!el) {
+      const st = $('#stats'); if (!st || !n) return;
+      el = h('div', { class: 'hidchip', role: 'group', 'aria-label': 'Gizli sütunlar' },
+        h('button', { class: 'hc-n', type: 'button', title: 'Sütunlar penceresini aç (hangi sütunların görüneceğini seç)', onclick: () => this.colChooser() }),
+        h('button', { class: 'hc-show', type: 'button', text: 'göster', title: 'Gizli bütün sütunları göster', onclick: () => this.showAllCols() }));
+      st.parentNode.insertBefore(el, st); this._hidChip = el;
+    }
+    el.style.display = n ? '' : 'none'; if (n) { el.firstChild.innerHTML = icon('eyeOff') + '<span>' + n + ' sütun gizli</span>'; el.firstChild.dataset.n = n; }
+  }
+  toggleAutoWrap() {
+    const g = this.grid; g.autoWrap = !g.autoWrap; LS.set('k.autoWrap', g.autoWrap);
+    g.geoKey = ''; g.render(); this.positionCharts(); this.onSelChange();
+    U.toast(g.autoWrap ? 'Metni otomatik kaydır açık: sütuna sığmayan yazı alt satıra iner, satır kendiliğinden büyür' : 'Metni otomatik kaydır kapalı: yazı tek satırda (sığmayan kısmı kesilir)');
   }
   // sütun / satır kenarına çift tık (Excel): o sütun / satır içeriğe sığar; birkaç bütün sütun (satır) seçiliyse ve tıklanan kenar
   // seçimin içindeyse seçili hepsi sığar
@@ -1620,7 +1683,10 @@ class App {
     const cell = this.wb.cell(this.wb.active, this.sel.r, this.sel.c);
     if (hit && hit.t === 'col') return U.menu(at, [
       { text: 'Sola sütun ekle', icon: 'colAdd', onClick: () => this.insertCols() }, { text: 'Sağa sütun ekle', icon: 'colAdd', onClick: () => this.insertCols(true) }, { text: 'Sütunu sil', icon: 'colDel', danger: 1, onClick: () => this.deleteCols() },
-      { sep: 1 }, { text: 'Genişliği sığdır', icon: 'fit', onClick: () => this.autoFit() }, { text: 'Sütunu gizle', icon: 'eyeOff', onClick: () => this.hide('c') }, { text: 'Gizlileri göster', icon: 'eye', onClick: () => this.hide('c', true) },
+      { sep: 1 }, { text: 'Genişliği sığdır', icon: 'fit', onClick: () => this.autoFit() },
+      { text: this.selectedCols().length > 1 ? 'Seçili sütunları gizle' : 'Sütunu gizle', icon: 'eyeOff', onClick: () => this.hide('c') },
+      { text: 'Yalnız seçili sütunları göster', icon: 'eye', onClick: () => this.showOnlyCols() },
+      { text: 'Gizlileri göster', icon: 'eye', disabled: !this.wb.sheet.hiddenC.size, onClick: () => this.hide('c', true) }, { text: 'Sütunlar…', icon: 'columns', onClick: () => this.colChooser() },
       { sep: 1 }, { text: 'A → Z sırala', icon: 'sortA', onClick: () => this.quickSort(true) }, { text: 'Z → A sırala', icon: 'sortD', onClick: () => this.quickSort(false) }, ...this.extraMenu()]);
     if (hit && hit.t === 'row') return U.menu(at, [
       { text: 'Üste satır ekle', icon: 'rowAdd', onClick: () => this.insertRows() }, { text: 'Alta satır ekle', icon: 'rowAdd', onClick: () => this.insertRows(true) }, { text: 'Satırı sil', icon: 'rowDel', danger: 1, onClick: () => this.deleteRows() },
@@ -1668,7 +1734,7 @@ class App {
       ],
       'Görünüm': [
         [B('zoomOut', 'zoomOut', 'Uzaklaş', { sm: 1 }), { a: 'zoom100', html: '<span id="zoomVal">100%</span>', t: 'Yakınlaştırma', sm: 1 }, B('zoomIn', 'zoomIn', 'Yakınlaş', { sm: 1 })],
-        [B('freeze', 'freeze', 'Dondur', { menu: 1 }), B('gridlines', 'grid', 'Kılavuz çizgileri'), B('fxtip', 'calc', 'Formül balonu'), B('selmode', 'pointer', 'Dokunarak seç'), B('fit', 'fit', 'Sütunları sığdır'), B('hideMenu', 'eyeOff', 'Gizle / göster', { menu: 1 })],
+        [B('freeze', 'freeze', 'Dondur', { menu: 1 }), B('gridlines', 'grid', 'Kılavuz çizgileri'), B('fxtip', 'calc', 'Formül balonu'), B('selmode', 'pointer', 'Dokunarak seç'), B('fit', 'fit', 'Sütunları sığdır'), B('colChooser', 'columns', 'Sütunlar'), B('hideMenu', 'eyeOff', 'Gizle / göster', { menu: 1 }), B('autoWrap', 'wrap', 'Metni otomatik kaydır')],
         [B('theme', 'moon', 'Tema', { menu: 1 }), B('print', 'print', 'Yazdır / PDF')],
       ],
     };
@@ -1746,7 +1812,12 @@ class App {
       case 'gridlines': wb.begin(); wb.snapSheet(wb.active); wb.sheet.grid = wb.sheet.grid === false; wb.end(); return;
       case 'selmode': this.selectMode = !this.selectMode; this.onSelChange(); return U.toast(this.selectMode ? 'Dokunarak seçme açık: sürükleyince hücre seçilir (kaydırmak için iki parmak)' : 'Dokunarak seçme kapalı: sürükleyince sayfa kayar');
       case 'fit': return this.autoFit();
-      case 'hideMenu': return U.menu(el, [{ text: 'Satırları gizle', onClick: () => this.hide('r') }, { text: 'Satırları göster', onClick: () => this.hide('r', true) }, { text: 'Sütunları gizle', onClick: () => this.hide('c') }, { text: 'Sütunları göster', onClick: () => this.hide('c', true) }]);
+      case 'hideMenu': return U.menu(el, [{ text: 'Sütunlar… (gizle / göster seç)', icon: 'columns', onClick: () => this.colChooser() }, { sep: 1 },
+        { text: 'Satırları gizle', icon: 'eyeOff', onClick: () => this.hide('r') }, { text: 'Satırları göster', icon: 'eye', onClick: () => this.hide('r', true) },
+        { text: 'Sütunları gizle', icon: 'eyeOff', onClick: () => this.hide('c') }, { text: 'Sütunları göster', icon: 'eye', onClick: () => this.hide('c', true) },
+        { text: 'Yalnız seçili sütunları göster', icon: 'eye', onClick: () => this.showOnlyCols() }, { text: 'Bütün sütunları göster', icon: 'eye', disabled: !wb.sheet.hiddenC.size, onClick: () => this.showAllCols() }]);
+      case 'colChooser': return this.colChooser();
+      case 'autoWrap': return this.toggleAutoWrap();
       case 'theme': return U.menu(el, [['auto', 'Sistem'], ['light', 'Açık'], ['dark', 'Koyu']].map(([k, t]) => ({ text: t, on: this.theme === k, icon: this.theme === k ? 'check' : null, onClick: () => this.applyTheme(k) })));
       case 'print': return IO.print(wb);
     }

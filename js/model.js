@@ -774,6 +774,8 @@ function tblSpan(sh, t) {
 // satır / sütun eklenince, silinince ya da satırlar taşınınca (sırala) adlı tabloları kaydırır. fn: eski satır/sütun no → yeni no (silindiyse null).
 // Başlık satırı ya da bütün sütunları silinen tablo kalkar; araya eklenen satır / sütun sabit tabloyu büyütür (Excel gibi).
 function remapTables(sh, axis, fn) {
+  // satır numaraları kaydı (ekle / sil / taşı / sırala): modern görünümün sayfa satırıyla tuttuğu kümeler ("yalnız seçililer", kart seçimi) de kaysın
+  if (remapTables.onMap) { try { remapTables.onMap(sh, axis, fn); } catch (e) { } }
   if (!sh.tables || !sh.tables.length) return;
   sh.tables = sh.tables.filter(t => {
     if (axis === 'r') {

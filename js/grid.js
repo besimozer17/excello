@@ -16,6 +16,9 @@ class Grid {
     this.extraR = 0; this.extraC = 0; this.geoKey = ''; this.colX = [0]; this.rowY = [0];
     this.editing = null; // {r,c,mode,src}
     this.imageCache = new Map();
+    // otomatik metin kaydırma (Görünüm › Metni otomatik kaydır; app açılışta ayarlar): ölçüm tuvali + önbellekler
+    this.autoWrap = false; this._autoH = null; this._ahKey = null;
+    this.mctx = document.createElement('canvas').getContext('2d'); this._mFont = ''; this._twC = new Map(); this._wcC = new Map();
     this.readTheme();
     this.scroller.addEventListener('scroll', () => { this.growIfNeeded(); this.render(); this.app.positionCharts && this.app.positionCharts(); this.placeEditor(); }, { passive: true });
     new ResizeObserver(() => { this.resize(); }).observe(wrap);
@@ -40,19 +43,88 @@ class Grid {
   hw() { return Math.round(HW * Math.min(1.3, Math.max(0.8, this.z))); }
   hh() { return Math.round(HH * Math.min(1.3, Math.max(0.8, this.z))); }
   cw(c) { return this.sh.hiddenC.has(c) ? 0 : Math.round((this.sh.colW[c] || DEF_W) * this.z); }
-  rh(r) { return this.wb.isRowHidden(this.si, r) ? 0 : Math.round((this.sh.rowH[r] || DEF_H) * this.z); }
+  // görünen satır yüksekliği: elle / dosyadan verilen (ya da varsayılan) yükseklik; otomatik kaydırma açıkken içerik daha yüksekse o
+  rh(r) {
+    if (this.wb.isRowHidden(this.si, r)) return 0;
+    const b = Math.round((this.sh.rowH[r] || DEF_H) * this.z), A = this._autoH;
+    if (A && A.size) { const a = A.get(r); if (a > b) return a; }
+    return b;
+  }
   geo() {
     const d = this.wb.dims(this.si);
     const nR = Math.max(200, d.rows + 60, this.sh.freezeR + 50) + this.extraR, nC = Math.max(30, d.cols + 10) + this.extraC;
-    const k = [this.si, this.wb.ver, this.z, nR, nC, this.app.geoVer || 0].join('|');
+    const k = [this.si, this.wb.ver, this.z, nR, nC, this.app.geoVer || 0, this.autoWrap ? 1 : 0].join('|');
     if (k === this.geoKey) return;
     this.geoKey = k; this.nR = nR; this.nC = nC;
     const cx = new Float64Array(nC + 1); for (let c = 0; c < nC; c++) cx[c + 1] = cx[c] + this.cw(c);
+    this.autoHeights();
     const ry = new Float64Array(nR + 1); for (let r = 0; r < nR; r++) ry[r + 1] = ry[r] + this.rh(r);
     this.colX = cx; this.rowY = ry;
     this.fr = Math.min(this.sh.freezeR, nR); this.fc = Math.min(this.sh.freezeC, nC);
     const w = this.hw() + cx[nC] + 40, h = this.hh() + ry[nR] + 60;
     if (this._sw !== w || this._sh !== h) { this.spacer.style.width = w + 'px'; this.spacer.style.height = h + 'px'; this._sw = w; this._sh = h; }
+  }
+  // ---------- otomatik metin kaydırma ----------
+  // Açıkken sütununa sığmayan METİN (sayı / tarih / mantıksal / hata değil) kaydırılarak çizilir ve satır yüksekliği içeriğe göre
+  // kendiliğinden büyür. Sola hizalı metin sağdaki boş hücrelere taşarak sığıyorsa eskisi gibi taşar (kaydırılmaz); Alt+Enter'lı
+  // metin her zaman satırlara bölünür; birleşik hücrede birleşik genişlik kullanılır. Yükseklikler MODELE YAZILMAZ (görünüm ayarı):
+  // sh.rowH elle / dosyadan gelen yükseklik olarak kalır, görünen = en büyüğü(rowH, gereken) → elle verilen büyük yükseklik
+  // küçülmez, içerik kısalınca otomatik büyüyen satır geri küçülür. Hesap yalnız wb.ver / sayfa / yakınlaştırma / geoVer (sütun
+  // genişliği, gizleme) değişince bir kez yapılır (kaydırırken ölçüm yok); metin genişlikleri ve satır sayıları önbellekte.
+  autoHeights() {
+    const wb = this.wb, si = this.si, sh = this.sh, z = this.z;
+    const key = this.autoWrap ? [si, wb.ver, z, this.app.geoVer || 0].join('|') : '';
+    if (key === this._ahKey && this._ahWb === wb) return;
+    this._ahKey = key; this._ahWb = wb;
+    if (!this.autoWrap) { this._autoH = null; return; }
+    const out = new Map(), pad = 4 * z, ms = sh.merges.length ? sh.merges : null, hidC = sh.hiddenC;
+    const base = r => wb.isRowHidden(si, r) ? 0 : Math.round((sh.rowH[r] || DEF_H) * z);
+    // hücre nesnesi başına ölçüm önbelleği (hücre değişince nesnesi de değişir): binlerce satırda düzenleme sonrası yeniden ölçüm yok
+    const CC = this._cellC || (this._cellC = new WeakMap());
+    const take = (r, c, v, st, spill, cell) => {
+      if (hidC.has(c) || wb.isRowHidden(si, r)) return;
+      let m = null, w = 0;
+      if (ms) { m = wb.mergeAt(si, r, c); if (m && (m.r1 !== r || m.c1 !== c)) return; }
+      if (m) { for (let q = m.c1; q <= m.c2; q++) w += this.cw(q); } else w = this.cw(c);
+      if (!w) return;
+      let e = cell ? CC.get(cell) : null;
+      if (!e || e.v !== v || e.w !== w || e.z !== z) { e = { v, w, z, txt: X.formatValue(v, st.nf), tw: -1, n: -1, need: 0 }; if (cell) CC.set(cell, e); }
+      const txt = e.txt; if (!txt) return;
+      const avail = w - pad * 2;
+      if (!st.wrap && txt.indexOf('\n') < 0) {
+        if (e.tw < 0) e.tw = this.mw(this.font(st), txt);
+        const tw = e.tw; if (tw <= avail) return;
+        if (!m && !spill && (st.ha || 'left') === 'left') {   // drawRegion'daki taşma kuralının aynısı
+          const need = tw + pad * 2; let ew = w, cc = c + 1;
+          while (ew < need && cc < this.nC && cc - c < 30) { if (wb.value(si, r, cc) != null) break; if (ms && wb.mergeAt(si, r, cc)) break; ew += this.cw(cc); cc++; }
+          if (ew >= need) return;
+        }
+      }
+      if (e.n < 0) {
+        const font = this.font(st), ck = font + '\u0001' + Math.round(avail) + '\u0001' + txt; let n = this._wcC.get(ck);
+        if (n === undefined) { n = this.wrapLines(txt, Math.max(4, avail), true, font).length; if (this._wcC.size > 50000) this._wcC.clear(); this._wcC.set(ck, n); }
+        e.n = n; e.need = Math.ceil(n * (st.fs || 11) * 1.25 * z * 1.25 + 6 * z);
+      }
+      const need = e.need;
+      if (!m || m.r1 === m.r2) { if (need > base(r) && need > (out.get(r) || 0)) out.set(r, need); return; }
+      // birden çok satırlık birleşik hücre: eksik kalan yükseklik birleşimin son görünen satırına eklenir
+      let have = 0, last = -1; for (let q = m.r1; q <= m.r2; q++) { const b = base(q); if (b) { have += b; last = q; } }
+      if (last >= 0 && need > have) { const h2 = base(last) + need - have; if (h2 > (out.get(last) || 0)) out.set(last, h2); }
+    };
+    for (const [k, cell] of sh.cells) {
+      const isF = cell.f != null; if (!isF && typeof cell.v !== 'string') continue;
+      const r = M.kr(k), c = M.kc(k), v = isF ? wb.value(si, r, c) : cell.v;
+      if (typeof v === 'string' && v !== '') take(r, c, v, cell.s || {}, false, cell);
+    }
+    if (sh._spill && sh._spillVer === wb.ver) for (const [k, sp] of sh._spill) if (typeof sp.v === 'string' && sp.v !== '' && !sh.cells.has(k)) take(M.kr(k), M.kc(k), sp.v, {}, true, null);
+    this._autoH = out;
+  }
+  // metin genişliği (ölçüm tuvali + yazı tipi başına önbellek)
+  mw(font, s) {
+    let m = this._twC.get(font); if (!m) { if (this._twC.size > 60) this._twC.clear(); m = new Map(); this._twC.set(font, m); }
+    let w = m.get(s);
+    if (w === undefined) { if (this._mFont !== font) { this.mctx.font = font; this._mFont = font; } w = this.mctx.measureText(s).width; if (m.size > 50000) m.clear(); m.set(s, w); }
+    return w;
   }
   growIfNeeded() {
     const s = this.scroller;
@@ -73,7 +145,10 @@ class Grid {
   hit(x, y, noPic) {
     this.geo(); const hw = this.hw(), hh = this.hh();
     if (x < hw && y < hh) return { t: 'corner' };
-    if (y < hh) { const c = this.colAt(x); const xr = this.xOf(c) + this.cw(c); const xl = this.xOf(c); if (Math.abs(x - xr) < 7) return { t: 'colB', c }; if (Math.abs(x - xl) < 5 && c > 0) return { t: 'colB', c: c - 1 }; return { t: 'col', c }; }
+    if (y < hh) {
+      // gizli sütun işareti: soldaki görünen sütunun kenarı (sürükle = genişlik, tık = gizlileri göster); en soldaysa yalnız göster
+      const g = this.gapAt(x); if (g) return g.c1 > 0 ? { t: 'colB', c: g.c1 - 1, gap: g } : { t: 'hidC', gap: g };
+      const c = this.colAt(x); const xr = this.xOf(c) + this.cw(c); const xl = this.xOf(c); if (Math.abs(x - xr) < 7) return { t: 'colB', c }; if (Math.abs(x - xl) < 5 && c > 0) return { t: 'colB', c: c - 1 }; return { t: 'col', c }; }
     if (x < hw) { const r = this.rowAt(y); const yb = this.yOf(r) + this.rh(r); if (Math.abs(y - yb) < 6) return { t: 'rowB', r }; return { t: 'row', r }; }
     if (!noPic) { const ph = this.picHit(x, y); if (ph) return ph; }
     const r = this.rowAt(y), c = this.colAt(x);
@@ -308,10 +383,19 @@ class Grid {
     let ha = st.ha || (isNum ? 'right' : (typeof v === 'boolean' || X.isErr(v)) ? 'center' : 'left');
     let ix = x;
     if (cf.icon) { const s = Math.min(12 * this.z, h - 6); this.drawIcon(cf.icon, x + pad, y + h / 2, s); ix += s + pad; w -= s + pad; }
-    if (st.wrap) {
-      const lines = this.wrapLines(txt, w - pad * 2); const lh = ((st.fs || 11) * 1.25 * this.z) * 1.25;
+    // otomatik kaydırma: sığmayan metin (sağdaki boş hücrelere taşarak da sığmıyorsa) ya da Alt+Enter'lı metin satırlara bölünür
+    const aw = this.autoWrap && typeof v === 'string';
+    let wrapIt = !!st.wrap, autoW = false;
+    if (aw && !wrapIt) {
+      if (txt.indexOf('\n') >= 0) autoW = true;
+      else { const t0 = ctx.measureText(txt).width; if (t0 > w - pad * 2) autoW = ha !== 'left' || !overflow || overflow(t0 + pad * 2) < t0 + pad * 2; }
+      wrapIt = autoW;
+    }
+    if (wrapIt) {
+      const lines = this.wrapLines(txt, w - pad * 2, aw); const lh = ((st.fs || 11) * 1.25 * this.z) * 1.25;
       ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-      let ty = st.va === 'middle' ? y + (h - lines.length * lh) / 2 + lh / 2 : st.va === 'bottom' ? y + h - lines.length * lh + lh / 2 - 2 : y + lh / 2 + 2;
+      const va = st.va || (autoW ? 'middle' : 'top');   // otomatik kaydırılan metin tek satırlı komşuları gibi dikeyde ortada
+      let ty = va === 'middle' ? y + (h - lines.length * lh) / 2 + lh / 2 : va === 'bottom' ? y + h - lines.length * lh + lh / 2 - 2 : y + lh / 2 + 2;
       ctx.textAlign = ha;
       for (const ln of lines) { const tx = ha === 'left' ? ix + pad : ha === 'center' ? ix + w / 2 : ix + w - pad; ctx.fillText(ln, tx, ty); ty += lh; }
       ctx.restore(); return;
@@ -344,11 +428,20 @@ class Grid {
     else { ctx.moveTo(x, cy - s / 2); ctx.lineTo(x + s, cy); ctx.lineTo(x, cy + s / 2); }
     ctx.closePath(); ctx.fill(); ctx.restore();
   }
-  wrapLines(txt, maxW) {
-    const ctx = this.ctx; const out = [];
+  // metni satırlara böl (boşluktan). breakWords: sütuna sığmayan tek sözcük harf harf bölünür (Excel gibi; otomatik kaydırma).
+  // font verilirse ölçüm tuvali + önbellek kullanılır, yoksa çizim tuvalinin o anki yazı tipi.
+  wrapLines(txt, maxW, breakWords, font) {
+    const ctx = this.ctx, meas = font ? s => this.mw(font, s) : s => ctx.measureText(s).width; const out = [];
     for (const para of String(txt).split('\n')) {
       const words = para.split(' '); let line = '';
-      for (const wd of words) { const t = line ? line + ' ' + wd : wd; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = wd; } else line = t; }
+      for (const wd of words) {
+        let t = line ? line + ' ' + wd : wd;
+        if (meas(t) > maxW && line) { out.push(line); t = wd; }
+        if (breakWords && t.length > 1 && meas(t) > maxW) {
+          while (t.length > 1 && meas(t) > maxW) { let lo = 1, hi = t.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (meas(t.slice(0, mid)) <= maxW) lo = mid; else hi = mid - 1; } out.push(t.slice(0, lo)); t = t.slice(lo); }
+        }
+        line = t;
+      }
       out.push(line);
     }
     return out;
@@ -424,6 +517,13 @@ class Grid {
         if (on) { ctx.fillStyle = col.headSel; ctx.fillRect(x, 0, w, hh); ctx.fillStyle = col.accent; ctx.fillRect(x, hh - 2, w, 2); }
         ctx.fillStyle = on ? col.accent : col.headFg; ctx.fillText(X.colName(c), x + w / 2, hh / 2 + 0.5);
         ctx.fillStyle = col.grid; ctx.fillRect(Math.round(x + w) - 1, 4, 1, hh - 8); }
+      // gizli sütunların yeri: başlıkta çift çizgi + ‹› rozeti (tık / dokunma = göster)
+      const frozenCall = this.fc > 0 && clipX < hw + fw - 0.5;
+      for (const g of this.hiddenGaps()) {
+        if ((g.c1 < this.fc && fw > 0) !== frozenCall) continue;   // donmuş bölmedeki boşluk donmuş başlıkta (donmuş sütunların hepsi gizliyse kaydırılan başlığın başında)
+        const gx = Math.round(this.xOf(g.c1)); if (gx < clipX - 8 || gx > clipX + clipW + 8) continue;
+        this.drawGap(gx, hh, clipX, clipX + clipW);
+      }
       ctx.restore();
     };
     const doRows = (r0, r1, clipY, clipH) => {
@@ -439,6 +539,37 @@ class Grid {
     ctx.fillStyle = col.head; ctx.fillRect(0, 0, hw, hh);
     ctx.fillStyle = col.headFg; ctx.beginPath(); ctx.moveTo(hw - 6, hh - 6); ctx.lineTo(hw - 6, hh - 14); ctx.lineTo(hw - 14, hh - 6); ctx.closePath(); ctx.globalAlpha = 0.5; ctx.fill(); ctx.globalAlpha = 1;
     ctx.fillStyle = col.grid; ctx.fillRect(0, hh - 1, W, 1); ctx.fillRect(hw - 1, 0, 1, H);
+  }
+
+  // gizli sütun öbekleri [{ c1, c2 }] (ardışık gizliler tek öbek); geometri anahtarı değişene kadar önbellekte
+  hiddenGaps() {
+    const hc = this.sh.hiddenC; if (!hc || !hc.size) return [];
+    if (this._gapK === this.geoKey && this._gapS === this.sh) return this._gaps;
+    const out = [];
+    for (const c of [...hc].filter(c => c < this.nC).sort((a, b) => a - b)) { const g = out[out.length - 1]; if (g && g.c2 === c - 1) g.c2 = c; else out.push({ c1: c, c2: c }); }
+    this._gapK = this.geoKey; this._gapS = this.sh; this._gaps = out; return out;
+  }
+  // başlıkta x'e yakın gizli sütun öbeği (yoksa null)
+  gapAt(x) {
+    const gs = this.hiddenGaps(); if (!gs.length) return null;
+    const tol = isTouchDev() ? 13 : 8, hw = this.hw(), fe = hw + this.colX[this.fc];
+    for (const g of gs) {
+      const bx = this.xOf(g.c1);
+      if (g.c1 >= this.fc && this.fc && bx < fe - 1) continue;   // donmuş bölmenin arkasına kaymış
+      if (Math.abs(x - Math.max(bx, hw + 7)) <= tol) return g;
+    }
+    return null;
+  }
+  drawGap(gx, hh, x0, x1) {
+    const ctx = this.ctx, col = this.col, s = Math.min(1.2, Math.max(0.85, this.z));
+    ctx.fillStyle = col.accent; ctx.fillRect(gx - 2, 2, 1.5, hh - 4); ctx.fillRect(gx + 0.5, 2, 1.5, hh - 4);
+    const bw = Math.round(16 * s), bh = Math.round(13 * s), cx = Math.max(x0 + bw / 2 + 1, Math.min(x1 - bw / 2 - 1, gx)), by = Math.round((hh - bh) / 2);
+    ctx.fillStyle = col.accent; rr(ctx, cx - bw / 2, by, bw, bh, bh / 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath();
+    const a = bh * 0.22, my = by + bh / 2;
+    ctx.moveTo(cx - 1.5, my - a); ctx.lineTo(cx - 1.5 - a, my); ctx.lineTo(cx - 1.5, my + a);
+    ctx.moveTo(cx + 1.5, my - a); ctx.lineTo(cx + 1.5 + a, my); ctx.lineTo(cx + 1.5, my + a);
+    ctx.stroke(); ctx.lineWidth = 1;
   }
 
   // ---------- seçim ----------
@@ -526,7 +657,8 @@ class Grid {
         else { e.preventDefault(); if (this.editing) this.commitEdit(); this.app.focusGrid(); this.app.selectPic(h.img); drag = this.picDragStart(h, p, e.shiftKey, 4); return; }
       }
       if (this.app.picSel) this.app.selectPic(null);
-      if (h.t === 'colB' || h.t === 'rowB') { drag = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H), had: h.t === 'colB' ? h.c in this.sh.colW : h.r in this.sh.rowH }; e.preventDefault(); return; }
+      if (h.t === 'hidC') { e.preventDefault(); if (this.editing) this.commitEdit(); this.app.showGap(h.gap); return; }
+      if (h.t === 'colB' || h.t === 'rowB') { drag = this.borderDrag(h, p); e.preventDefault(); return; }
       const multi = e.ctrlKey || e.metaKey || this.app.multiMode;
       if (h.t === 'col' && !this.app.pick?.active && !this.editing && !multi) { drag = { t: 'colMove', i: h.c, target: h.c, startX: p.x, moved: false }; e.preventDefault(); return; }
       if (h.t === 'filter') { e.preventDefault(); this.app.openFilter(h.c, h.tbl); return; }
@@ -547,7 +679,7 @@ class Grid {
     });
     addEventListener('mousemove', e => {
       const p = this.local(e);
-      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'pic' ? 'move' : h.t === 'picH' ? 'nwse-resize' : h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'col' ? 'grab' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
+      if (!drag) { if (e.target === sc || sc.contains(e.target) && !e.target.closest('.chart')) { const h = this.hit(p.x, p.y); sc.style.cursor = h.t === 'hidC' ? 'pointer' : h.t === 'pic' ? 'move' : h.t === 'picH' ? 'nwse-resize' : h.t === 'colB' ? 'col-resize' : h.t === 'rowB' ? 'row-resize' : h.t === 'col' ? 'grab' : h.t === 'handle' ? 'crosshair' : h.t === 'filter' || h.t === 'dv' ? 'pointer' : 'cell'; } return; }
       if (drag.t === 'picH') drag.shift = e.shiftKey;
       this.dragMove(drag, p);
     });
@@ -556,15 +688,17 @@ class Grid {
       if (e.target.closest('.chart')) return;
       const p = this.local(e); const h = this.hit(p.x, p.y);
       if (h.t === 'pic' || h.t === 'picH') return;
-      if (h.t === 'colB' || h.t === 'rowB') { this.app.fitBorder(h); return; }
+      if (h.t === 'hidC') return;
+      if (h.t === 'colB' || h.t === 'rowB') { if (Date.now() - (this._gapShown || 0) < 700) return; if (h.gap) { this.app.showGap(h.gap); return; } this.app.fitBorder(h); return; }
       if (h.t === 'handle' && !this.editing) { this.app.fillHandleDouble(); return; }
       if (h.t === 'cell') this.startEdit(null, 'edit');
     });
     sc.addEventListener('contextmenu', e => {
       if (e.target.closest('.chart')) return;
-      e.preventDefault(); const p = this.local(e); const h = this.hit(p.x, p.y);
+      e.preventDefault(); const p = this.local(e); let h = this.hit(p.x, p.y);
       if (h.t === 'pic' || h.t === 'picH') { if (this.editing) this.commitEdit(); this.app.selectPic(h.img); this.app.picMenu(e.clientX, e.clientY, h.img); return; }
       if (this.app.picSel) this.app.selectPic(null);
+      if (h.t === 'colB' || h.t === 'hidC') { const c = this.colAt(Math.max(this.hw() + 1, p.x)); h = { t: 'col', c: this.sh.hiddenC.has(c) && h.c != null ? h.c : c }; }
       if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) this.selectAt(h); }
       // satır / sütun başlığına sağ tık: tıklanan başlık seçimin dışındaysa önce o seçilir (ekle / sil yanlış satıra gitmesin)
       else if (h.t === 'row' || h.t === 'col') { if (this.editing) this.commitEdit(); const A = this.app, inSel = h.t === 'row' ? (A.inAnySel(h.r, 0) && A.inAnySel(h.r, this.nC - 1)) : (A.inAnySel(0, h.c) && A.inAnySel(this.nR - 1, h.c)); if (!inSel) this.selectAt(h); }
@@ -575,6 +709,14 @@ class Grid {
   picDragStart(h, p, shift, slop) {
     const img = this.picImg(h.img);
     return { t: h.t, img: h.img, x0: p.x, y0: p.y, dx: 0, dy: 0, q0: this.picRect(h.img), moved: false, shift: !!shift, slop: slop || 4, aspect: img ? img.naturalWidth / img.naturalHeight : 0 };
+  }
+  // sütun / satır kenarı sürükleme başlangıcı. Otomatik kaydırmayla büyümüş satırda sürükleme GÖRÜNEN yükseklikten başlar
+  // (yoksa saklı 26 px'ten başlayıp ilk santimlerde hiçbir şey olmuyordu); prev: geri al için saklı önceki değer.
+  borderDrag(h, p) {
+    const col = h.t === 'colB', m = col ? this.sh.colW : this.sh.rowH, i = col ? h.c : h.r;
+    let orig = m[i] || (col ? DEF_W : DEF_H);
+    if (!col && this.autoWrap) orig = Math.max(orig, this.rh(i) / this.z);
+    return { t: h.t, i, start: col ? p.x : p.y, orig, prev: m[i], had: i in m, gap: h.gap || null, moveD: 0 };
   }
   dragMove(d, p) {
     if (d.t === 'pic' || d.t === 'picH') {
@@ -588,6 +730,7 @@ class Grid {
       if (d.moved && p.y <= this.hh()) { d.target = this.colAt(Math.max(this.hw() + 1, Math.min(this.W - 1, p.x))); this.scroller.style.cursor = 'grabbing'; }
       return;
     }
+    if (d.t === 'colB' || d.t === 'rowB') d.moveD = Math.max(d.moveD || 0, Math.abs((d.t === 'colB' ? p.x : p.y) - d.start));
     if (d.t === 'colB') { const nw = Math.max(16, d.orig + (p.x - d.start) / this.z); this.sh.colW[d.i] = Math.round(nw); d.changed = true; this.geoKey = ''; this.render(); this.app.positionCharts(); return; }
     if (d.t === 'rowB') { const nh = Math.max(10, d.orig + (p.y - d.start) / this.z); this.sh.rowH[d.i] = Math.round(nh); d.changed = true; this.geoKey = ''; this.render(); return; }
     this.autoScroll(p);
@@ -618,12 +761,17 @@ class Grid {
       if (d.moved) this.app.moveColumn(d.i, d.target);
       else this.selectAt({ t: 'col', c: d.i }, e && e.shiftKey);
     }
+    if (d.t === 'colB' && d.gap && (d.moveD || 0) < 4) {   // gizli sütun işaretine tık (sürüklemeden): gizlileri göster
+      if (d.changed) { if (d.had) this.sh.colW[d.i] = d.prev; else delete this.sh.colW[d.i]; this.geoKey = ''; }
+      this._gapShown = Date.now(); this.app.showGap(d.gap); return;
+    }
     if ((d.t === 'colB' || d.t === 'rowB') && d.changed) {
       // genişlik / yükseklik değişikliği geri alınabilir: önceki değerle anlık görüntü, sonra yeni değer (önce Ctrl+Z bir önceki ilgisiz adımı geri alıyordu)
       const m = d.t === 'colB' ? this.sh.colW : this.sh.rowH, nv = m[d.i], wb = this.wb;
-      if (d.had) m[d.i] = d.orig; else delete m[d.i];
+      if (d.had) m[d.i] = d.prev; else delete m[d.i];
       wb.begin(); wb.snapSheet(this.si); m[d.i] = nv; wb.end();
       this.app.markGeo();
+      if (d.t === 'rowB' && this.autoWrap) { this.geo(); if (this.rh(d.i) > Math.round(nv * this.z) + 1) U.toast('Bu satırdaki yazı kaydırıldığı için satır daha çok küçülmez (Görünüm › Metni otomatik kaydır)'); }
     }
     if (d.t === 'fill' && d.dst) {
       if (!(d.dst.r1 === d.src.r1 && d.dst.r2 === d.src.r2 && d.dst.c1 === d.src.c1 && d.dst.c2 === d.src.c2)) this.app.fillHandleMenu(d.src, d.dst, e);
@@ -658,7 +806,8 @@ class Grid {
         return;
       }
       if (this.app.picSel) this.app.selectPic(null);
-      if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = { t: h.t, i: h.t === 'colB' ? h.c : h.r, start: h.t === 'colB' ? p.x : p.y, orig: h.t === 'colB' ? (this.sh.colW[h.c] || DEF_W) : (this.sh.rowH[h.r] || DEF_H), had: h.t === 'colB' ? h.c in this.sh.colW : h.r in this.sh.rowH }; e.preventDefault(); return; }
+      if (h.t === 'hidC') { T.mode = 'gap'; e.preventDefault(); return; }
+      if (h.t === 'colB' || h.t === 'rowB') { T.mode = 'drag'; T.d = this.borderDrag(h, p); e.preventDefault(); return; }
       if (h.t === 'handle') { T.mode = 'drag'; T.d = { t: 'fill', src: { ...this.app.sel } }; e.preventDefault(); return; }
       if (this.app.multiMode && !pickMode && (h.t === 'cell' || h.t === 'col' || h.t === 'row')) {
         // seçili parçaya dokunma: kısa → parçayı kaldır, uzun → menü (seçim bozulmaz); boş yere dokunma: yeni parça (+ sürükleyerek aralık)
@@ -674,7 +823,10 @@ class Grid {
         if (this.editing) this.commitEdit();
         this.selectAt(h); T.mode = 'drag'; T.d = { t: 'sel' }; return;
       }
-      if (h.t === 'col' || h.t === 'row') return; // dokunma ile başlıktan seçim (bırakınca)
+      if (h.t === 'col' || h.t === 'row') {   // dokunma ile başlıktan seçim (bırakınca); uzun basma = sütun / satır menüsü (gizle, yalnız seçilileri göster…)
+        T.timer = setTimeout(() => { if (!T || T.moved || T.mode) return; T.mode = 'long'; const A = this.app, inSel = h.t === 'row' ? (A.inAnySel(h.r, 0) && A.inAnySel(h.r, this.nC - 1)) : (A.inAnySel(0, h.c) && A.inAnySel(this.nR - 1, h.c)); if (!inSel) { if (this.editing) this.commitEdit(); this.selectAt(h); } navigator.vibrate && navigator.vibrate(15); }, 420);
+        return;
+      }
       T.timer = setTimeout(() => { if (!T || T.moved || T.mode) return; T.mode = 'long'; if (h.t === 'cell') { if (!this.app.inAnySel(h.r, h.c)) { if (this.editing) this.commitEdit(); this.selectAt(h); } } navigator.vibrate && navigator.vibrate(15); }, 420);
     }, { passive: false });
     sc.addEventListener('touchmove', e => {
@@ -687,7 +839,7 @@ class Grid {
         if (T.moved && T.mode === 'multi' && T.d) this.dragMove(T.d, p);
         return;
       }
-      if (!T.moved && Math.hypot(p.x - T.p0.x, p.y - T.p0.y) > 8) { T.moved = true; if (!T.mode) { clearTimeout(T.timer); T.mode = 'scroll'; } else if (T.mode === 'long') { T.mode = 'drag'; T.d = { t: T.h.t === 'cell' ? 'sel' : 'sel' }; } }
+      if (!T.moved && Math.hypot(p.x - T.p0.x, p.y - T.p0.y) > 8) { T.moved = true; if (!T.mode) { clearTimeout(T.timer); T.mode = 'scroll'; } else if (T.mode === 'long') { T.mode = 'drag'; T.d = { t: T.h.t === 'col' || T.h.t === 'row' ? T.h.t : 'sel' }; } }
       if (T.mode === 'drag' || T.mode === 'long') { e.preventDefault(); if (T.d) this.dragMove(T.d, p); }
     }, { passive: false });
     sc.addEventListener('touchend', e => {
@@ -703,6 +855,8 @@ class Grid {
         if (this._handleTap && now - this._handleTap < 450) { this._handleTap = 0; this.app.fillHandleDouble(); } else this._handleTap = now;
         return;
       }
+      if (t.mode === 'gap') { e.preventDefault(); if (this.editing) this.commitEdit(); this.app.showGap(t.h.gap); return; }
+      if (t.mode === 'drag' && t.d && t.d.t === 'colB' && t.d.gap && (t.d.moveD || 0) < 6) { e.preventDefault(); this.dragEnd(t.d); return; }   // gizli sütun işaretine dokunma = göster
       if (t.mode === 'drag' && t.d && (t.d.t === 'colB' || t.d.t === 'rowB') && !t.d.changed) {   // kenara çift dokunma = çift tık (sığdır)
         e.preventDefault(); const now = Date.now(), L = this._bTap;
         if (L && L.t === t.d.t && L.i === t.d.i && now - L.at < 450) { this._bTap = null; this.app.fitBorder(t.h); } else this._bTap = { t: t.d.t, i: t.d.i, at: now };
@@ -763,6 +917,10 @@ class Grid {
     const txt = initial != null ? initial : this.editing.orig;
     this.editor.value = txt; this.app.fInput.value = txt;
     const st = (cell && cell.s) || {};
+    // otomatik kaydırma açıkken, yazı kaydırılarak gösterilecek hücrede (sağ komşusu dolu / birleşik / ortalı / kaydırmalı) düzenleyici de
+    // metni hücre genişliğinde alt satıra indirir (fitEditor); sağı boşsa eskisi gibi sağa uzar (kayıttan sonra da sağa taşar)
+    this._edWrap = false;
+    if (this.autoWrap) { let nc = c + 1; while (nc < c + 50 && this.sh.hiddenC.has(nc)) nc++; this._edWrap = !!st.wrap || !!this.wb.mergeAt(this.si, r, c) || (!!st.ha && st.ha !== 'left') || this.wb.value(this.si, r, nc) != null; }
     this.editor.style.font = this.font(st); this.editor.style.textAlign = 'left'; this.editor.style.color = st.fc && !this.col.dark ? st.fc : '';
     this.editor.style.background = st.bg || '';
     this.wrap.classList.add('editing');
@@ -779,9 +937,12 @@ class Grid {
   }
   fitEditor() {
     if (!this.editing) return; const ctx = this.ctx; ctx.font = this.editor.style.font || this.font();
-    const lines = this.editor.value.split('\n'); const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 24;
-    const maxW = this.W - parseFloat(this.editor.style.left || 0) - 8;
-    this.editor.style.width = Math.min(maxW, Math.max(this._edMinW || 80, w)) + 'px';
+    const val = this.editor.value, maxW = this.W - parseFloat(this.editor.style.left || 0) - 8;
+    // otomatik kaydırma: metin (formül / sayı değil) hücre genişliğinde (en az 120 px) alt satıra iner, kutu aşağı büyür (Excel'de kaydırılan hücre gibi)
+    const wrapEd = this._edWrap && !/^[=+]/.test(val) && !/^[-\d.,\s%₺$€]*$/.test(val);
+    this.editor.style.whiteSpace = wrapEd ? 'pre-wrap' : ''; this.editor.style.overflowWrap = wrapEd ? 'anywhere' : '';
+    if (wrapEd) this.editor.style.width = Math.min(maxW, Math.max(this._edMinW || 80, 60)) + 'px';
+    else { const lines = val.split('\n'); const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 24; this.editor.style.width = Math.min(maxW, Math.max(this._edMinW || 80, w)) + 'px'; }
     this.editor.style.height = 'auto'; this.editor.style.height = Math.max(parseFloat(this.editor.style.minHeight) || 26, this.editor.scrollHeight) + 'px';
   }
   updateRefMarks() {

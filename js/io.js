@@ -49,7 +49,7 @@ function styleFromExcel(st) {
   if (fl && fl.type === 'pattern' && fl.pattern && fl.pattern !== 'none') { const bg = colorOf(fl.fgColor) || colorOf(fl.bgColor); if (bg) s.bg = bg; }
   else if (fl && fl.type === 'gradient' && fl.stops && fl.stops[0]) { const bg = colorOf(fl.stops[0].color); if (bg) s.bg = bg; }
   const al = st.alignment;
-  if (al) { if (al.horizontal && /left|center|right/.test(al.horizontal)) s.ha = al.horizontal.replace('centerContinuous', 'center'); if (al.vertical === 'top' || al.vertical === 'middle') s.va = al.vertical; if (al.wrapText) s.wrap = 1; }
+  if (al) { if (al.horizontal && /left|center|right/.test(al.horizontal)) s.ha = al.horizontal.replace('centerContinuous', 'center'); if (al.vertical === 'top' || al.vertical === 'middle' || al.vertical === 'bottom') s.va = al.vertical; else if (al.vertical === 'center') s.va = 'middle'; if (al.wrapText) s.wrap = 1; }
   if (st.numFmt && !/^General$/i.test(st.numFmt)) s.nf = st.numFmt;
   const bd = st.border;
   if (bd) { const o = {}; for (const [k, n] of [['top', 't'], ['bottom', 'b'], ['left', 'l'], ['right', 'r']]) { const e = bd[k]; if (e && e.style) o[n] = { s: BSTY[e.style] || 'thin', c: colorOf(e.color) || '#000000' }; } if (Object.keys(o).length) s.bd = o; }
